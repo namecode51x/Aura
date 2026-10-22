@@ -1,0 +1,26 @@
+{
+  "name": "Example skill",
+  "description": "A short, factual description of the capability.",
+  "aliases": {
+    "es": ["frase de ejemplo"],
+    "en": ["example phrase"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "The user-provided search phrase.",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "required": ["query"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 5,
+  "network_domains": []
+}

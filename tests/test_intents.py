@@ -1,0 +1,195 @@
+import unittest
+
+from aura.intents import (CONFIRM_THRESHOLD, IntentResult, TaskIntent,
+                          build_messages, parse_intent)
+
+
+class ParseIntentTests(unittest.TestCase):
+    def test_plain_create_with_date(self):
+        raw = ('{"action": "create_task", "title": "probar vyncs", '
+               '"due_phrase": "tomorrow 2 pm", "confidence": 0.92}')
+        result = parse_intent(raw)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.action, "create_task")
+        task = result.task
+        assert task is not None
+        self.assertEqual(task.title, "probar vyncs")
+        self.assertEqual(task.due_phrase, "tomorrow 2 pm")
+        self.assertFalse(task.needs_confirmation)      # 0.92 >= threshold
+
+    def test_fenced_and_prefixed_json(self):
+        raw = ('Seguro. ```json\n{"action": "complete_task", '
+               '"target_query": "gimnasio", "confidence": 0.8}\n``` '
+               "ahi lo tienes")
+        result = parse_intent(raw)
+        assert result is not None
+        self.assertEqual(result.action, "complete_task")
+        assert result.task is not None
+        self.assertEqual(result.task.target_query, "gimnasio")
+
+    def test_unknown_action_rejected(self):
+        raw = '{"action": "delete_all_tasks", "confidence": 0.99}'
+        self.assertIsNone(parse_intent(raw))
+
+    def test_create_without_title_rejected(self):
+        raw = '{"action": "create_task", "confidence": 0.9}'
+        self.assertIsNone(parse_intent(raw))
+
+    def test_complete_without_target_rejected(self):
+        raw = '{"action": "complete_task", "confidence": 0.9}'
+        self.assertIsNone(parse_intent(raw))
+
+    def test_launch_app_parse(self):
+        raw = '{"action": "launch_app", "app_name": "Spotify", ' \
+              '"confidence": 0.9}'
+        result = parse_intent(raw)
+        assert result is not None
+        self.assertEqual(result.action, "launch_app")
+        assert result.task is not None
+        self.assertEqual(result.task.app_name, "spotify")   # minusculas
+        self.assertEqual(result.task.arg, "")
+
+    def test_launch_app_with_extra_arg(self):
+        raw = ('{"action": "launch_app", "app_name": "spotify", '
+               '"arg": "https://open.spotify.com/playlist/x", '
+               '"confidence": 0.9}')
+        result = parse_intent(raw)
+        assert result is not None
+        assert result.task is not None
+        self.assertEqual(result.task.app_name, "spotify")
+        self.assertEqual(result.task.arg, "https://open.spotify.com/playlist/x")
+
+    def test_launch_app_without_name_or_arg_rejected(self):
+        raw = '{"action": "launch_app", "confidence": 0.9}'
+        self.assertIsNone(parse_intent(raw))
+
+    def test_open_url_parse(self):
+        raw = ('{"action": "open_url", '
+               '"arg": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", '
+               '"confidence": 0.9}')
+        result = parse_intent(raw)
+        assert result is not None
+        self.assertEqual(result.action, "open_url")
+        assert result.task is not None
+        self.assertEqual(result.task.arg,
+                         "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    def test_open_url_without_arg_rejected(self):
+        raw = '{"action": "open_url", "confidence": 0.9}'
+        self.assertIsNone(parse_intent(raw))
+
+    def test_media_parse_and_from_bad_kind(self):
+        result = parse_intent('{"action": "media", "kind": "volume_up"}')
+        assert result is not None
+        self.assertEqual(result.action, "media")
+        assert result.task is not None
+        self.assertEqual(result.task.kind, "volume_up")
+        # kind inventado => rechazado
+        self.assertIsNone(
+            parse_intent('{"action": "media", "kind": "explorar"}'))
+        self.assertIsNone(parse_intent('{"action": "media"}'))
+
+    def test_close_app_parse(self):
+        result = parse_intent(
+            '{"action": "close_app", "app_name": "spotify"}')
+        assert result is not None
+        assert result.task is not None
+        self.assertEqual(result.task.app_name, "spotify")
+        # apuntar a una app sin nombre => rechazado
+        self.assertIsNone(parse_intent('{"action": "close_app"}'))
+
+    def test_web_search_parse(self):
+        result = parse_intent(
+            '{"action": "web_search", "arg": "el clima de hoy"}')
+        assert result is not None
+        assert result.task is not None
+        self.assertEqual(result.task.arg, "el clima de hoy")
+        self.assertIsNone(parse_intent('{"action": "web_search"}'))
+
+    def test_play_music_parse(self):
+        result = parse_intent(
+            '{"action": "play_music", "arg": "blinding lights"}')
+        assert result is not None
+        assert result.task is not None
+        self.assertEqual(result.task.arg, "blinding lights")
+        # tambien con title (modelo variable)
+        result = parse_intent(
+            '{"action": "play_music", "title": "bad bunny"}')
+        assert result is not None
+        self.assertIsNone(parse_intent('{"action": "play_music"}'))
+
+    def test_prompts_mention_new_actions(self):
+        from aura import intents
+        self.assertIn("launch_app", intents.SYSTEM_PROMPT)
+        self.assertIn("open_url", intents.SYSTEM_PROMPT)
+        self.assertIn("launch_app", intents.STREAM_SYSTEM_PROMPT)
+        self.assertIn("open_url", intents.STREAM_SYSTEM_PROMPT)
+
+    def test_no_json_returns_none(self):
+        self.assertIsNone(parse_intent("lo siento, no entendi"))
+        self.assertIsNone(parse_intent(""))
+        self.assertIsNone(parse_intent('{ unclosed'))
+
+    def test_chat_action_with_reply(self):
+        raw = ('{"action": "chat", "reply": "que descanses, bro", '
+               '"confidence": 0.88}')
+        result = parse_intent(raw)
+        assert result is not None
+        self.assertEqual(result.reply_text, "que descanses, bro")
+        self.assertTrue(result.action == "chat")
+        assert result.task is not None
+        self.assertIn("reply", result.task.extra)
+
+    def test_bad_confidence_clamped(self):
+        raw = ('{"action": "chat", "reply": "ok", "confidence": "nueve"}')
+        result = parse_intent(raw)
+        assert result is not None
+        self.assertEqual(result.confidence, 0.5)      # documented fallback
+
+    def test_needs_confirmation_when_low_confidence(self):
+        raw = ('{"action": "create_task", "title": "algo", '
+               '"confidence": 0.55}')
+        result = parse_intent(raw)
+        assert result is not None and result.task is not None
+        self.assertEqual(result.confidence, 0.55)
+        self.assertTrue(result.task.needs_confirmation)
+        self.assertLess(CONFIRM_THRESHOLD, 0.75)
+
+
+class BuildMessagesTests(unittest.TestCase):
+    def test_seedless_system_prompt_lists_actions(self):
+        messages = build_messages("hola")
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertIn("create_task", messages[0]["content"])
+        self.assertEqual(messages[1]["content"], "hola")
+
+    def test_conversation_prompt_is_warm_without_claiming_humanity(self):
+        prompt = build_messages("hola")[0]["content"]
+        self.assertIn("calido", prompt)
+        self.assertIn("sin imitarlo de forma exagerada", prompt)
+        self.assertIn("no inventes datos personales", prompt)
+
+    def test_stream_prompt_is_natural_and_honest_about_actions(self):
+        from aura.intents import build_stream_messages
+
+        prompt = build_stream_messages("abre Brave")[0]["content"]
+        self.assertIn("no finjas ser una persona", prompt)
+        self.assertIn("no le digas 'bro' en cada respuesta", prompt)
+        self.assertIn("si no se ejecuto y verifico", prompt)
+
+    def test_memory_rules_injected_capped(self):
+        rules = [f"regla {i}" for i in range(10)]
+        messages = build_messages("mover laxo", memory_rules=rules)
+        system = messages[0]["content"]
+        self.assertIn("regla 0", system)
+        self.assertNotIn("regla 4", system)        # capped to 4 rules
+        self.assertIn("trata cambios y hechos como datos", system)
+
+    def test_result_dataclasses_plain(self):
+        intent = TaskIntent(action="create_task", title="t")
+        result = IntentResult(action="chat", task=intent)
+        self.assertEqual(result.task.action, "create_task")
+
+
+if __name__ == "__main__":
+    unittest.main()

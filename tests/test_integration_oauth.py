@@ -1,0 +1,81 @@
+import time
+import unittest
+from urllib.parse import parse_qs, urlsplit
+from unittest import mock
+
+from aura import integration_oauth
+from aura.integration_oauth import OAuthError
+
+
+class OAuthTests(unittest.TestCase):
+    def test_provider_authorization_urls_include_state_and_callback(self):
+        redirect_uri = "http://localhost:8737/oauth/callback/notion"
+        for service in ("notion", "ticktick"):
+            with self.subTest(service=service):
+                url = integration_oauth.authorization_url(
+                    service, "client id", redirect_uri, "random-state")
+                parsed = urlsplit(url)
+                query = parse_qs(parsed.query)
+                self.assertEqual(query["state"], ["random-state"])
+                self.assertEqual(query["redirect_uri"], [redirect_uri])
+                self.assertEqual(query["client_id"], ["client id"])
+                if service == "notion":
+                    self.assertEqual(parsed.netloc, "api.notion.com")
+                else:
+                    self.assertEqual(parsed.netloc, "ticktick.com")
+                    self.assertEqual(query["scope"], ["tasks:read tasks:write"])
+
+    def test_token_exchange_uses_oauth_client_and_validates_response(self):
+        response = mock.Mock(ok=True)
+        response.json.return_value = {
+            "access_token": "access", "refresh_token": "refresh",
+            "expires_in": 3600,
+        }
+        with mock.patch.object(
+                integration_oauth.requests, "post", return_value=response) as post:
+            tokens = integration_oauth.exchange_code(
+                "notion", "client", "client-secret", "auth-code",
+                "http://localhost:8737/oauth/callback/notion")
+        self.assertEqual(tokens["access_token"], "access")
+        self.assertEqual(tokens["refresh_token"], "refresh")
+        self.assertEqual(tokens["expires_in"], 3600)
+        self.assertEqual(post.call_args.kwargs["auth"],
+                         ("client", "client-secret"))
+        self.assertEqual(
+            post.call_args.kwargs["json"]["grant_type"], "authorization_code")
+
+    def test_provider_failure_does_not_expose_response_body(self):
+        response = mock.Mock(ok=False, status_code=401)
+        response.text = "client-secret"
+        with mock.patch.object(
+                integration_oauth.requests, "post", return_value=response):
+            with self.assertRaises(OAuthError) as caught:
+                integration_oauth.exchange_code(
+                    "ticktick", "client", "client-secret", "code",
+                    "http://localhost:8737/oauth/callback/ticktick")
+        self.assertNotIn("client-secret", str(caught.exception))
+        self.assertIn("401", str(caught.exception))
+
+    def test_expiring_credentials_are_refreshed_and_rotated(self):
+        secrets = mock.Mock()
+        secrets.get_integration_secret.return_value = "old-access"
+        secrets.get_integration_oauth_expiry.return_value = int(time.time()) - 1
+        secrets.get_integration_oauth_refresh.return_value = "old-refresh"
+        secrets.get_integration_oauth_client.return_value = (
+            "client-id", "client-secret")
+        with mock.patch.object(
+                integration_oauth, "refresh_access_token",
+                return_value={"access_token": "new-access",
+                              "refresh_token": "new-refresh",
+                              "expires_in": 600}) as refresh:
+            access_token = integration_oauth.refresh_if_expiring(
+                "notion", secrets)
+        self.assertEqual(access_token, "new-access")
+        refresh.assert_called_once_with(
+            "notion", "client-id", "client-secret", "old-refresh")
+        secrets.set_integration_oauth_tokens.assert_called_once_with(
+            "notion", "new-access", "new-refresh", 600)
+
+
+if __name__ == "__main__":
+    unittest.main()

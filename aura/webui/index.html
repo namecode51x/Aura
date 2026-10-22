@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>AURA</title>
+  <link rel="icon" href="/logo.ico">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- La ventana es la barra: sin marco, sin fondo alrededor, nada más -->
+  <div class="app" id="app">
+    <form class="composer" id="composer" autocomplete="off" novalidate>
+      <div class="bar" id="input-box">
+        <div class="bar-row">
+          <span class="bar-caret" aria-hidden="true">›</span>
+          <textarea id="input" rows="1" placeholder="Escribe a Aura…"
+                    aria-label="Comando para Aura"
+                    autocomplete="off" spellcheck="false"></textarea>
+          <span class="bar-actions">
+            <button type="button" class="icon-btn mic" id="mic"
+                    aria-label="Encender el micrófono" aria-pressed="false">🎙</button>
+            <button type="button" class="icon-btn stop" id="voice-stop"
+                    aria-label="Detener la voz">■</button>
+            <button type="submit" class="icon-btn send" id="send"
+                    aria-label="Enviar comando">↵</button>
+          </span>
+        </div>
+        <p class="bar-hint" aria-hidden="true">
+          <span>mis tareas</span><i>·</i><span>abre vscode</span><i>·</i>
+          <span>ayuda</span><i>·</i><span class="hl">/settings</span>
+        </p>
+      </div>
+
+      <!-- Panel: colgado de la barra, aparece solo cuando hay algo que mostrar -->
+      <section class="panel" id="panel" hidden aria-label="Panel de Aura">
+        <div class="settings" id="settings-view" hidden aria-label="Ajustes">
+          <div class="settings-head">
+            <h3>Ajustes</h3>
+            <button class="icon-btn tiny" id="settings-close" type="button"
+                    aria-label="Cerrar ajustes">✕</button>
+          </div>
+          <div class="settings-grid">
+            <section class="field">
+              <label for="theme">Tema</label>
+              <div class="select-wrap">
+                <select id="theme">
+                  <option value="night">Noche</option>
+                  <option value="amber">Ámbar</option>
+                  <option value="ocean">Océano</option>
+                  <option value="forest">Bosque</option>
+                  <option value="rose">Rosa</option>
+                </select>
+              </div>
+            </section>
+            <section class="field">
+              <label for="voice-color">Color de la voz</label>
+              <div class="color-wrap">
+                <input id="voice-color" type="color" value="#ffb457">
+                <output id="voice-color-value" class="mono">#ffb457</output>
+              </div>
+            </section>
+          </div>
+          <section class="voice-set" aria-label="Voz y animación">
+            <div class="settings-grid">
+              <section class="field">
+                <label for="tts-engine">Motor de voz</label>
+                <div class="select-wrap">
+                  <select id="tts-engine">
+                    <option value="edge">Neuronal Edge (gratis, online)</option>
+                    <option value="kokoro">Kokoro (local, ~5 s al cargar)</option>
+                    <option value="sapi">Voz de Windows (instantánea)</option>
+                    <option value="elevenlabs">ElevenLabs (solo con clave)</option>
+                    <option value="openai">OpenAI (solo con clave)</option>
+                    <option value="piper">Piper (local, con modelo)</option>
+                  </select>
+                </div>
+              </section>
+              <section class="field">
+                <label for="edge-voice">Voz (Edge)</label>
+                <div class="select-wrap">
+                  <select id="edge-voice">
+                    <option value="es-MX-DaliaNeural">Dalia (México)</option>
+                    <option value="es-ES-ElviraNeural">Elvira (España)</option>
+                    <option value="es-CL-CatalinaNeural">Catalina (Chile)</option>
+                    <option value="es-DO-RamonaNeural">Ramona (Rep. Dominicana)</option>
+                    <option value="es-MX-JorgeNeural">Jorge (México)</option>
+                    <option value="es-ES-AlvaroNeural">Álvaro (España)</option>
+                    <option value="es-CL-LorenzoNeural">Lorenzo (Chile)</option>
+                    <option value="es-DO-EmilioNeural">Emilio (Rep. Dominicana)</option>
+                  </select>
+                </div>
+              </section>
+              <section class="field">
+                <label for="edge-speed">Velocidad <output id="edge-speed-value" class="mono">1.0</output></label>
+                <input id="edge-speed" type="range" min="0.5" max="2" step="0.05" value="1">
+              </section>
+              <section class="field">
+                <label for="edge-pitch">Tono <output id="edge-pitch-value" class="mono">0</output></label>
+                <input id="edge-pitch" type="range" min="-50" max="50" step="1" value="0">
+              </section>
+              <section class="field">
+                <label for="tts-volume">Volumen <output id="tts-volume-value" class="mono">100</output></label>
+                <input id="tts-volume" type="range" min="0" max="1" step="0.05" value="1">
+              </section>
+              <section class="field">
+                <label for="overlay-style">Animación</label>
+                <div class="select-wrap">
+                  <select id="overlay-style">
+                    <option value="waveform">Ondas (barras)</option>
+                    <option value="orb">Esfera de voz</option>
+                  </select>
+                </div>
+              </section>
+              <section class="field">
+                <label for="overlay-position">Posición de la animación</label>
+                <div class="select-wrap">
+                  <select id="overlay-position">
+                    <option value="center">Centro de pantalla</option>
+                    <option value="taskbar">Barra de tareas (izquierda)</option>
+                  </select>
+                </div>
+              </section>
+            </div>
+          </section>
+          <section class="brain" aria-label="Onda de conexión">
+            <div class="settings-head"><h3>Onda de conexión</h3></div>            <div class="settings-grid">
+              <section class="field">
+                <label class="wave-toggle" for="connection-wave-enabled">
+                  <input id="connection-wave-enabled" type="checkbox">
+                  Activar onda
+                </label>
+              </section>
+              <section class="field">
+                <label for="connection-wave-play-on">Cuándo reproducir</label>
+                <div class="select-wrap">
+                  <select id="connection-wave-play-on">
+                    <option value="every_start">Cada inicio</option>
+                    <option value="windows_sign_in">Al iniciar sesión en Windows</option>
+                    <option value="reconnection">Tras reconectar</option>
+                    <option value="never">Nunca</option>
+                  </select>
+                </div>
+              </section>
+              <section class="field">
+                <label for="connection-wave-duration">Duración</label>
+                <div class="select-wrap">
+                  <select id="connection-wave-duration">
+                    <option value="short">Corta · 1,8 s</option>
+                    <option value="normal">Normal · 2,5 s</option>
+                  </select>
+                </div>
+              </section>
+              <section class="field">
+                <label for="connection-wave-origin">Origen</label>
+                <div class="select-wrap">
+                  <select id="connection-wave-origin">
+                    <option value="bar_position">Posición de la barra</option>
+                    <option value="center">Centro de pantalla</option>
+                  </select>
+                </div>
+              </section>
+              <section class="field">
+                <label for="connection-wave-monitors">Monitores</label>
+                <div class="select-wrap">
+                  <select id="connection-wave-monitors">
+                    <option value="all">Todos</option>
+                    <option value="cursor">Solo el del cursor</option>
+                  </select>
+                </div>
+              </section>
+              <section class="field">
+                <label class="wave-toggle" for="connection-wave-sound">
+                  <input id="connection-wave-sound" type="checkbox">
+                  Sonido suave
+                </label>
+              </section>
+              <section class="field">
+                <label class="wave-toggle" for="connection-wave-status-text">
+                  <input id="connection-wave-status-text" type="checkbox">
+                  Mostrar «Aura en línea»
+                </label>
+              </section>
+            </div>
+            <p class="brain-note">
+              Solo aparece tras registrar el atajo y validar el proveedor IA.
+              «Tras reconectar» significa que el inicio anterior falló y este
+              volvió a conectar; no se comprueba durante sincronizaciones.
+              El modo de inicio de sesión requiere `install.ps1 -Autostart`.
+            </p>
+          </section>
+          <section class="brain" aria-label="Spotify">
+            <div class="settings-head"><h3>Spotify</h3></div>
+            <div class="settings-grid">
+              <section class="field">
+                <label class="wave-toggle" for="spotify-integration-enabled">
+                  <input id="spotify-integration-enabled" type="checkbox">
+                  Integración de Spotify
+                </label>
+              </section>
+              <section class="field">
+                <label class="wave-toggle" for="spotify-ui-automation">
+                  <input id="spotify-ui-automation" type="checkbox">
+                  Automatizar el botón «Play» del cliente
+                </label>
+              </section>
+              <section class="field">
+                <label for="spotify-uri-variant">Variante de URI</label>
+                <div class="select-wrap">
+                  <select id="spotify-uri-variant">
+                    <option value="simple">spotify:playlist:ID</option>
+                    <option value="play">spotify:playlist:ID:play</option>
+                    <option value="user">spotify:user:NAME:playlist:ID</option>
+                  </select>
+                </div>
+              </section>
+            </div>
+            <p class="brain-note">
+              «Automatizar el botón Play» hace que AURA pulse el botón verde
+              de la página de la playlist en la ventana de Spotify (solo esa
+              ventana). Apagado por defecto. El Client ID y el Secret de la
+              app de Spotify se guardan en Credential Manager, no aquí.
+            </p>
+          </section>
+          <section class="brain" aria-label="Cerebro IA">
+            <div class="brain-row">
+              <div class="field">
+                <label for="brain-provider">Cerebro IA</label>
+                <div class="select-wrap">
+                  <select id="brain-provider">
+                    <option value="groq">Groq</option>
+                    <option value="openrouter">OpenRouter</option>
+                    <option value="elevenlabs">ElevenLabs (voz)</option>
+                    <option value="openai">OpenAI (voz)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="brain-key">Clave del proveedor</label>
+                <div class="key-wrap">
+                  <input id="brain-key" type="password" autocomplete="off"
+                         spellcheck="false" placeholder="gsk_…"
+                         aria-label="Clave del proveedor de IA">
+                  <button class="icon-btn tiny" id="brain-eye" type="button"
+                          aria-label="Mostrar u ocultar la clave"
+                          aria-pressed="false">👁</button>
+                  <button class="btn-save" id="brain-save" type="button">Guardar</button>
+                </div>
+              </div>
+            </div>
+            <div class="brain-state">
+              <span class="brain-pills" id="brain-status">leyendo…</span>
+              <span class="brain-actions">
+                <button class="link-btn" id="brain-test" type="button">Probar</button>
+                <button class="link-btn danger" id="brain-forget" type="button">Borrar</button>
+              </span>
+            </div>
+            <p class="brain-note">
+              Vive en el <strong>Administrador de credenciales</strong> de
+              Windows: nunca en archivos, ni en el chat, ni en el log.
+            </p>
+          </section>
+          <section class="brain" aria-label="Integraciones de tareas">
+            <div class="settings-head">
+              <h3>Notion y TickTick</h3>
+              <button class="btn-save" id="integration-sync" type="button">
+                Sincronizar
+              </button>
+            </div>
+            <div class="brain-state">
+              <span class="brain-pills" id="integration-status">leyendo…</span>
+            </div>
+            <section class="integration-provider" aria-label="Conexión con Notion">
+              <h4>Notion</h4>
+              <div class="settings-grid">
+                <section class="field">
+                  <label for="notion-target">ID de fuente de datos</label>
+                  <input id="notion-target" type="text" autocomplete="off"
+                         spellcheck="false" placeholder="ID de la base de tareas">
+                </section>
+                <section class="field">
+                  <label for="notion-client-id">Client ID</label>
+                  <input id="notion-client-id" type="text" autocomplete="off"
+                         spellcheck="false" placeholder="ID de tu app OAuth">
+                </section>
+                <section class="field">
+                  <label for="notion-client-secret">Client Secret</label>
+                  <input id="notion-client-secret" type="password"
+                         autocomplete="new-password" spellcheck="false"
+                         placeholder="Se guarda en Windows">
+                </section>
+              </div>
+              <div class="brain-state">
+                <span class="brain-actions">
+                <button class="btn-save" id="notion-oauth-save" type="button">
+                  Guardar configuración
+                </button>
+                <button class="btn-save" id="notion-oauth-start" type="button">
+                  Conectar con Notion
+                </button>
+                <button class="link-btn" id="notion-target-save" type="button">
+                  Guardar destino
+                </button>
+                <button class="link-btn" id="notion-test" type="button">Probar</button>
+                <button class="link-btn danger" id="notion-forget" type="button">Desconectar</button>
+                </span>
+              </div>
+              <details class="integration-manual">
+                <summary class="link-btn">Alternativa sin OAuth: pega el token interno</summary>
+                <section class="settings-grid">
+                  <section class="field">
+                    <label for="notion-token">Token de integración interna</label>
+                    <input id="notion-token" type="password"
+                           autocomplete="new-password" spellcheck="false"
+                           placeholder="ntn_… (se guarda en Windows)">
+                  </section>
+                </section>
+                <div class="brain-state">
+                  <span class="brain-actions">
+                  <button class="btn-save" id="notion-token-save" type="button">
+                    Guardar token interno
+                  </button>
+                  </span>
+                </div>
+                <p class="brain-note">Creas la integración en
+                  notion.so/profile/integraciones, conectas tu base de tareas
+                  (··· → Conexiones) y su Secret viene aquí. El ID de la fuente
+                  de datos es el de arriba.</p>
+              </details>
+            </section>
+            <section class="integration-provider" aria-label="Conexión con TickTick">
+              <h4>TickTick</h4>
+              <div class="settings-grid">
+                <section class="field">
+                  <label for="ticktick-target">ID de lista (opcional)</label>
+                  <input id="ticktick-target" type="text" autocomplete="off"
+                         spellcheck="false" placeholder="Vacío: usar la primera lista">
+                </section>
+                <section class="field">
+                  <label for="ticktick-client-id">Client ID</label>
+                  <input id="ticktick-client-id" type="text" autocomplete="off"
+                         spellcheck="false" placeholder="ID de tu app OAuth">
+                </section>
+                <section class="field">
+                  <label for="ticktick-client-secret">Client Secret</label>
+                  <input id="ticktick-client-secret" type="password"
+                         autocomplete="new-password" spellcheck="false"
+                         placeholder="Se guarda en Windows">
+                </section>
+              </div>
+              <div class="brain-state">
+                <span class="brain-actions">
+                <button class="btn-save" id="ticktick-oauth-save" type="button">
+                  Guardar configuración
+                </button>
+                <button class="btn-save" id="ticktick-oauth-start" type="button">
+                  Conectar con TickTick
+                </button>
+                <button class="link-btn" id="ticktick-target-save" type="button">
+                  Guardar destino
+                </button>
+                <button class="link-btn" id="ticktick-test" type="button">Probar</button>
+                <button class="link-btn danger" id="ticktick-forget" type="button">Desconectar</button>
+                </span>
+              </div>
+            </section>
+            <p class="brain-note" id="integration-oauth-help">
+              Crea una app OAuth en cada servicio y registra las URI de retorno
+              que aparecen aquí. Después guarda cada configuración una vez y
+              conecta desde el navegador.
+            </p>
+            <div class="settings-grid">
+              <p class="brain-note"><strong>Notion:</strong> <code id="notion-redirect-uri">leyendo…</code></p>
+              <p class="brain-note"><strong>TickTick:</strong> <code id="ticktick-redirect-uri">leyendo…</code></p>
+            </div>
+            <p class="brain-note">
+              Client secrets y tokens se guardan solo en el Administrador de
+              credenciales de Windows. AURA importa tareas nuevas y publica sus cambios
+              locales; las modificaciones remotas de tareas ya vinculadas no
+              reemplazan las de AURA.
+            </p>
+          </section>
+          <section class="readout" aria-label="Estado en vivo">
+            <div><span>Estado</span><strong id="drawer-state">—</strong></div>
+            <div><span>Atajo</span><strong id="drawer-hotkey" class="mono">—</strong></div>
+            <div><span>Cerebro</span><strong id="drawer-brain">—</strong></div>
+            <div><span>Versión</span><strong id="drawer-version" class="mono">—</strong></div>
+          </section>
+          <p class="settings-note">
+            <kbd>/settings</kbd> o <kbd>Ctrl</kbd><b>+</b><kbd>,</kbd> abren y
+            cierran esto · <kbd>Esc</kbd> limpia y esconde la barra.
+          </p>
+        </div>
+
+        <p class="bar-pending" id="think-line" aria-live="polite"></p>
+        <div class="stream" id="log">
+          <div class="inner" id="log-inner"></div>
+        </div>
+        <p class="t-error-msg" id="composer-error" role="alert"></p>
+        <div id="toasts" aria-live="polite"></div>
+      </section>
+    </form>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

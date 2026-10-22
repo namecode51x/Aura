@@ -1,0 +1,418 @@
+import unittest
+
+from aura import llm as llm_mod
+from aura.brain import ERROR_COPY, NO_KEY_COPY, Brain, FallbackResult
+from aura.llm import LLMClient, LLMError
+from aura.secrets import SecretStore
+
+
+class DictKeyring:
+    def __init__(self, store=None):
+        self.store = store or {}
+
+    def get_password(self, service, user):
+        return self.store.get(f"{service}:{user}")
+
+    def set_password(self, service, user, value):
+        self.store[f"{service}:{user}"] = value
+
+    def delete_password(self, service, user):
+        self.store.pop(f"{service}:{user}", None)
+
+
+class FakeLLM:
+    """Length-0 contract- compatible with llm.LLMClient for brain tests."""
+
+    def __init__(self, chat_results=None, ready=("groq",)):
+        self.chat_results = list(chat_results or [])
+        self.ready = list(ready)
+        self.chats = []
+
+    def has_brain(self):
+        return bool(self.ready)
+
+    def configured_providers(self):
+        return list(self.ready)
+
+    def chat(self, messages, **kwargs):
+        self.chats.append((messages, kwargs))
+        item = self.chat_results.pop(0) if self.chat_results else None
+        meta = {"provider": self.ready[0] if self.ready else "groq",
+                "fall_back": False, "errors": []}
+        if isinstance(item, LLMError):
+            raise item
+        if isinstance(item, Exception):
+            raise LLMError("network", str(item), "groq")
+        if item is None:
+            return ("{\"action\": \"chat\", \"reply\": \"de una\", "
+                    "\"confidence\": 0.9}"), meta
+        return item, meta
+
+    def ping(self):
+        return {"provider": "groq", "model": "m", "latency_ms": 5}
+
+
+def make_brain(ready=("groq",), llm_client=None):
+    ring = DictKeyring()
+    store = SecretStore(service="AURA", backend=ring)
+    fake_llm = llm_client or FakeLLM(ready=ready)
+    return Brain(fake_llm, memory_store=None, secret_store=store), ring
+
+
+class SpotifyUriLookupTests(unittest.TestCase):
+    """El URI es lo que AUTOPLAYEA en la app de escritorio."""
+
+    def _brain_with_search(self, reply):
+        class SearchLLM(FakeLLM):
+            def __init__(self):
+                super().__init__()
+                self.reply = reply
+                self.searched = []
+
+            def streamer(self, messages, *, temperature=0.3,
+                         max_tokens=400, timeout=12.0,
+                         browser_search=False):
+                self.searched.append((messages, browser_search))
+
+                class S:
+                    def __init__(self, r):
+                        self.partial = ""
+                        self._r = r
+
+                    def __iter__(self):
+                        self.partial = self._r
+                        yield self._r
+
+                return S(self.reply)
+
+        fake = SearchLLM()
+        brain = Brain(fake, memory_store=None,
+                      secret_store=SecretStore(service="AURA",
+                                               backend=DictKeyring()))
+        return brain, fake
+
+    def test_spotify_uri_of_normalizes_urls(self):
+        from aura.brain import spotify_uri_of
+        self.assertEqual(
+            spotify_uri_of(
+                "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=1"),
+            "spotify:track:4uLU6hMCjMI75M1A2tKUQC")
+        self.assertEqual(spotify_uri_of("spotify:playlist:37i9dQZ"),
+                         "spotify:playlist:37i9dQZ")
+        self.assertIsNone(spotify_uri_of("youtube.com/watch?v=x"))
+        self.assertIsNone(spotify_uri_of(""))
+
+    def test_find_spotify_uri_uses_browser_search(self):
+        brain, fake = self._brain_with_search(
+            "mira: https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC")
+        uri = brain.find_spotify_uri("blinding lights")
+        self.assertEqual(uri, "spotify:track:4uLU6hMCjMI75M1A2tKUQC")
+        self.assertEqual(len(fake.searched), 1)
+        self.assertTrue(fake.searched[0][1])
+
+    def test_find_spotify_uri_biases_search_to_owner(self):
+        brain, fake = self._brain_with_search("NO_ENCONTRADO")
+        brain.find_spotify_uri("coding session", owner="NameCode51")
+        prompt = fake.searched[0][0][0]["content"]
+        self.assertIn("NameCode51", prompt)
+        self.assertIn("owner", prompt)
+        # sin owner: el prompt no menciona perfiles
+        brain2, fake2 = self._brain_with_search("NO_ENCONTRADO")
+        brain2.find_spotify_uri("blinding lights")
+        self.assertNotIn("owner DEBE", fake2.searched[0][0][0]["content"])
+
+    def test_find_spotify_uri_none_when_not_found(self):
+        brain, _ = self._brain_with_search("NO_ENCONTRADO")
+        self.assertIsNone(brain.find_spotify_uri("cancion inventada x"))
+
+    def test_find_spotify_uri_none_without_brain(self):
+        fake = FakeLLM(ready=())
+        brain = Brain(fake, memory_store=None,
+                      secret_store=SecretStore(service="AURA",
+                                               backend=DictKeyring()))
+        self.assertIsNone(brain.find_spotify_uri("blinding lights"))
+
+
+class MusicQueryCleanTests(unittest.TestCase):
+    """La busqueda sale LIMPIA: nada de 'en spotify bro' ni relleno."""
+
+    def test_clean_music_query(self):
+        from aura.app import clean_music_query, _title_matches
+        self.assertEqual(clean_music_query("coding sesion en spotify bro"),
+                         "coding sesion")
+        self.assertEqual(clean_music_query("pon mi playlist coding session"),
+                         "pon mi playlist coding session")  # router ya limpio
+        self.assertEqual(clean_music_query("  cansionx  porfa  "), "cansionx")
+        self.assertEqual(clean_music_query("   "), "")
+        self.assertTrue(_title_matches(
+            {"title": "Blinding Lights", "artist": "The Weeknd",
+             "playing": True}, "pon la cancion blinding lights"))
+        self.assertFalse(_title_matches(
+            {"title": "Gasolina", "artist": "", "playing": True},
+            "blinding lights"))
+        self.assertFalse(_title_matches(None, "blinding lights"))
+
+
+class SecretCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.brain, self.ring = make_brain()
+
+    def test_save_key_masks_value_but_stores_it(self):
+        reply = self.brain.secret_command(
+            "guarda la clave de groq gsk_secretvalue123")
+        self.assertTrue(reply.handled)
+        self.assertNotIn("gsk_secretvalue123", reply.message)
+        self.assertEqual(self.ring.store["AURA:groq"], "gsk_secretvalue123")
+
+    def test_save_key_with_colon_separator(self):
+        reply = self.brain.secret_command(
+            "guarda la clave de openrouter: or-sk-98765432")
+        self.assertTrue(reply.handled)
+        self.assertEqual(self.ring.store["AURA:openrouter"],
+                         "or-sk-98765432")
+
+    def test_short_key_refused(self):
+        reply = self.brain.secret_command("guarda la clave de groq sk123")
+        self.assertTrue(reply.handled)
+        self.assertNotIn("AURA:groq", self.ring.store)
+
+    def test_remove_key(self):
+        self.ring.store["AURA:groq"] = "sk-000"
+        reply = self.brain.secret_command("borra la clave de groq")
+        self.assertTrue(reply.handled)
+        self.assertNotIn("AURA:groq", self.ring.store)
+
+    def test_status_lists_both_providers_without_leaking(self):
+        self.ring.store["AURA:groq"] = "sk-hidden"
+        reply = self.brain.secret_command("estado del cerebro")
+        self.assertTrue(reply.handled)
+        self.assertIn("Groq: con clave", reply.message)
+        self.assertNotIn("sk-hidden", reply.message)
+
+    def test_test_brain_flags_thread(self):
+        reply = self.brain.secret_command("prueba el cerebro")
+        self.assertTrue(reply.thread_needed)
+        self.assertEqual(reply.thread_step, "test_brain")
+
+    def test_save_key_without_value_refused(self):
+        reply = self.brain.secret_command("guarda la clave de groq")
+        self.assertTrue(reply.handled)
+        self.assertIn("Falta la clave", reply.message)
+        self.assertNotIn("AURA:groq", self.ring.store)
+
+    def test_status_alias_cerebro_question(self):
+        reply = self.brain.secret_command("cerebro?")
+        self.assertTrue(reply.handled)
+        self.assertIn("Cerebro", reply.message)
+
+    def test_random_text_not_handled(self):
+        self.assertFalse(self.brain.secret_command("hola como estas").handled)
+
+    def test_save_key_when_keyring_broken(self):
+        from aura.secrets import FailingKeyring
+
+        broken = Brain(FakeLLM(), memory_store=None, secret_store=SecretStore(
+            service="AURA", backend=FailingKeyring()))
+        reply = broken.secret_command("guarda la clave de groq gsk_goodkey12")
+        self.assertTrue(reply.handled)
+        self.assertIn("aura_groq_api_key", reply.message.lower())
+
+
+class FallbackRoutingTests(unittest.TestCase):
+    def _brain_with(self, llm_text, ready=("groq",)):
+        fake = FakeLLM(ready=ready)
+        fake.chat_results = [llm_text]
+        return Brain(fake, memory_store=None,
+                     secret_store=SecretStore(service="AURA",
+                                              backend=DictKeyring()))
+
+    def test_create_task_intent_maps_to_command(self):
+        brain = self._brain_with((
+            '{"action": "create_task", "title": "comprar pan", '
+            '"due_phrase": "tomorrow", "confidence": 0.9}'))
+        result = brain.handle_fallback("recuerdo comprar pan")
+        self.assertEqual(result.message, "")
+        self.assertIsNotNone(result.command)
+        self.assertEqual(result.command.intent, "create_task")
+        self.assertEqual(result.command.arg, "comprar pan")
+        self.assertEqual(result.command.slots["due_raw"], "tomorrow")
+
+    def test_reschedule_intent_maps_target_and_due(self):
+        brain = self._brain_with((
+            '{"action": "reschedule_task", "target_query": "gym", '
+            '"due_phrase": "el viernes", "confidence": 0.83}'))
+        result = brain.handle_fallback("mueve gym al viernes mejor")
+        self.assertEqual(result.command.intent, "reschedule_task")
+        self.assertEqual(result.command.slots["due_raw"], "el viernes")
+
+    def test_launch_app_intent_maps_to_open_app(self):
+        brain = self._brain_with(('{"action": "launch_app", '
+                                  '"app_name": "spotify", '
+                                  '"confidence": 0.9}'))
+        result = brain.handle_fallback("abre spotify")
+        self.assertEqual(result.command.intent, "open_app")
+        self.assertEqual(result.command.arg, "spotify")
+
+    def test_launch_app_intent_carries_url_arg(self):
+        brain = self._brain_with((
+            '{"action": "launch_app", "app_name": "spotify", '
+            '"arg": "https://open.spotify.com/playlist/mi-lista", '
+            '"confidence": 0.9}'))
+        result = brain.handle_fallback(
+            "abre spotify y pon la playlist mi-lista")
+        self.assertEqual(result.command.intent, "open_app")
+        self.assertEqual(result.command.slots.get("extra_args"),
+                         "https://open.spotify.com/playlist/mi-lista")
+
+    def test_launch_app_without_name_falls_to_open_url(self):
+        brain = self._brain_with(('{"action": "launch_app", '
+                                  '"arg": "https://ejemplo.com", '
+                                  '"confidence": 0.9}'))
+        result = brain.handle_fallback("abre https://ejemplo.com")
+        self.assertEqual(result.command.intent, "open_url")
+
+    def test_open_url_intent_maps(self):
+        brain = self._brain_with(('{"action": "open_url", '
+                                  '"arg": "https://www.youtube.com", '
+                                  '"confidence": 0.9}'))
+        result = brain.handle_fallback("abre youtube.com")
+        self.assertEqual(result.command.intent, "open_url")
+        self.assertEqual(result.command.arg, "https://www.youtube.com")
+
+    def test_close_app_media_websearch_map(self):
+        cases = (
+            ('{"action": "close_app", "app_name": "chrome"}',
+             "cierra chrome", "close_app", "chrome"),
+            ('{"action": "media", "kind": "mute"}',
+             "silencia el volumen", "media", "mute"),
+            ('{"action": "web_search", "arg": "precio del oro"}',
+             "busca el precio del oro", "web_search", "precio del oro"),
+            ('{"action": "play_music", "arg": "blinding lights"}',
+             "pon blinding lights", "play_music", "blinding lights"),
+        )
+        for llm_text, user_text, intent, arg in cases:
+            with self.subTest(user_text=user_text):
+                brain = self._brain_with(llm_text)
+                result = brain.handle_fallback(user_text)
+                self.assertEqual(result.command.intent, intent)
+                self.assertEqual(result.command.arg, arg)
+
+    def test_chat_action_returns_reply(self):
+        brain = self._brain_with((
+            '{"action": "chat", "reply": "descansa bro", '
+            '"confidence": 0.91}'))
+        result = brain.handle_fallback("estoy cansado hoy")
+        self.assertEqual(result.message, "descansa bro")
+        self.assertIsNone(result.command)
+        self.assertIn("brain_chat", result.audit)
+
+    def test_no_key_gives_honest_copy_with_instructions(self):
+        fake = FakeLLM(ready=[])     # no providers configured
+        brain = Brain(fake, memory_store=None,
+                      secret_store=SecretStore(service="AURA",
+                                               backend=DictKeyring()))
+        result = brain.handle_fallback("cual es el clima")
+        self.assertEqual(result.source, "no_key")
+        self.assertIn("guarda la clave de groq", result.message)
+        self.assertIn("Credential Manager", result.message)
+        self.assertNotIn("lista para todo", result.message.lower())
+
+    def test_llm_error_maps_to_category_copy(self):
+        fake = FakeLLM()
+        fake.chat_results = [LLMError("rate_limit", "429", "groq")]
+        brain = Brain(fake, memory_store=None,
+                      secret_store=SecretStore(service="AURA",
+                                               backend=DictKeyring()))
+        result = brain.handle_fallback("hola")
+        self.assertEqual(result.source, "llm_error")
+        self.assertIn("rate limit", result.message.lower())
+        self.assertIn("rate_limit", ERROR_COPY)
+
+    def test_unparseable_json_is_honest(self):
+        # el cerebro reintenta UNA vez por vacio/basura: scripteo 2 pasadas
+        fake = FakeLLM(ready=("groq",))
+        fake.chat_results = ["no json aqui", "no json aqui"]
+        brain = Brain(fake, memory_store=None,
+                      secret_store=SecretStore(service="AURA",
+                                               backend=DictKeyring()))
+        result = brain.handle_fallback("algo")
+        self.assertIn("no lo pillé", result.message.lower())
+        self.assertEqual(result.audit, "brain_bad_json")
+
+
+    def test_fallback_result_defaults(self):
+        fresh = FallbackResult()
+        self.assertEqual(fresh.source, "llm")
+        self.assertEqual(fresh.message, "")
+        self.assertIsNone(fresh.command)
+        self.assertEqual(fresh.spoken, "")
+
+    def test_no_key_result_carries_short_spoken_line(self):
+        fake = FakeLLM(ready=[])
+        brain = Brain(fake, memory_store=None,
+                      secret_store=SecretStore(service="AURA",
+                                               backend=DictKeyring()))
+        result = brain.handle_fallback("cual es el clima")
+        self.assertTrue(result.spoken)          # SIEMPRE contesta con voz
+        self.assertLess(len(result.spoken), 200)
+        self.assertNotIn("\n", result.spoken)
+
+
+class SpokenFallbackTests(unittest.TestCase):
+    def test_llm_error_result_has_spoken_line(self):
+        fake = FakeLLM()
+        fake.chat_results = [LLMError("auth", "401", "groq")]
+        brain = Brain(fake, memory_store=None,
+                      secret_store=SecretStore(service="AURA",
+                                               backend=DictKeyring()))
+        result = brain.handle_fallback("como estas")
+        self.assertEqual(result.source, "llm_error")
+        self.assertTrue(result.spoken)
+        self.assertIn("clave", result.spoken.lower())
+        self.assertEqual(result.message,
+                         ERROR_COPY["auth"])
+
+    def test_research_without_brain_is_spoken(self):
+        fake = FakeLLM(ready=[])
+        brain = Brain(fake, memory_store=None,
+                      secret_store=SecretStore(service="AURA",
+                                               backend=DictKeyring()))
+        reply = brain.research_reply("el pulso de europa")
+        listened = list(reply.sentences)
+        self.assertEqual(listened, [])          # sin cerebro: nada que hablar
+        self.assertEqual(reply.result.source, "no_key")
+        self.assertTrue(reply.result.spoken)
+
+
+class MemoryRulesTests(unittest.TestCase):
+    def test_rules_included_in_chat_messages(self):
+        from aura import memory as memory_mod
+        from aura import config as config_mod
+        from aura.db import Database
+
+        import tempfile
+        from pathlib import Path
+
+        tmp = tempfile.TemporaryDirectory()
+        config_mod.set_data_dir_for_tests(Path(tmp.name))
+        try:
+            db = Database(config_mod.db_path())
+            mem = memory_mod.MemoryStore(db)
+            mem.seed_builtin_rules()
+            ring = DictKeyring()
+            fake = FakeLLM(ready=("groq",))
+            brain = Brain(fake, memory_store=mem,
+                          secret_store=SecretStore(service="AURA",
+                                                   backend=ring))
+            brain.handle_fallback("que tengo hacer hoy")
+            messages, kwargs = fake.chats[0]
+            system = messages[0]["content"]
+            self.assertIn("TickTick", system)   # builtin rule injected
+        finally:
+            db.close()
+            config_mod.set_data_dir_for_tests(None)
+            tmp.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main()
