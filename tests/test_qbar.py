@@ -2,7 +2,7 @@
 
 Todo corre OFFSCREEN (QT_QPA_PLATFORM=offscreen) o con falsos de Windows:
 - maquina de estados y retencion de texto (BarState);
-- seleccion de efectos con dwm/gdi/user32 falsos (acrylic/blur/painted);
+- seleccion de efectos con dwm/gdi/user32 falsos (acrylic/painted);
 - geografia pura (posicion, clamp de ancho);
 - build del SO y "reducir animaciones";
 - ventana: ciclo completo con animaciones a 0 (offscreen).
@@ -68,7 +68,7 @@ class AnimationsTests(unittest.TestCase):
 
 
 class EffectSelectionTests(unittest.TestCase):
-    """Seleccion acrylic/blur/painted con falsos del DWM (como test_barwin)."""
+    """Seleccion acrylic/painted con falsos del DWM (como test_barwin)."""
 
     E_INVALIDARG = -2144927146
 
@@ -103,20 +103,18 @@ class EffectSelectionTests(unittest.TestCase):
         self.assertIn(33, dwm.attrs)          # esquinas
         self.assertIn(20, dwm.attrs)          # oscuro inmersivo
 
-    def test_win10_skips_acrylic_and_blurs(self):
+    def test_win10_goes_straight_to_painted(self):
+        """Win10 SIN blur DWM: la region GDI recorta sin anti-aliasing y
+        granula; la losa pintada propia es nitida (remodel 2026-10-22)."""
         dwm = mock.MagicMock()
-        # attr 38 falla (no existe en Win10) y el blur-behind SI funciona
         dwm.DwmSetWindowAttribute.return_value = self.E_INVALIDARG
         dwm.DwmEnableBlurBehindWindow.return_value = 0
         mode = qbar.select_effect(1234, 19044, 640, 58, dwm=dwm,
                                   gdi=self.FakeGdi(),
                                   user32=self.FakeUser32())
-        self.assertEqual(mode, "blur")
-        self.assertTrue(dwm.DwmEnableBlurBehindWindow.called)
-        # el intento de backdrop SI se hizo (y fue rechazado por el build)
-        dwm_calls = [c[0][1] for c in dwm.DwmSetWindowAttribute.call_args_list]
-        self.assertIn(38, dwm_calls)
-        self.assertNotIn(33, dwm_calls)       # sin esquinas DWM en Win10
+        self.assertEqual(mode, "painted")
+        # jamas vuelve a intentar blur-behind ni regiones de GDI
+        self.assertFalse(dwm.DwmEnableBlurBehindWindow.called)
 
     def test_everything_failing_falls_back_to_painted(self):
         dwm = mock.MagicMock()
@@ -127,14 +125,14 @@ class EffectSelectionTests(unittest.TestCase):
                                   user32=self.FakeUser32())
         self.assertEqual(mode, "painted")
 
-    def test_win11_backdrop_rejected_falls_back_to_blur(self):
+    def test_win11_backdrop_rejected_falls_back_to_painted(self):
         dwm = mock.MagicMock()
         dwm.DwmSetWindowAttribute.return_value = self.E_INVALIDARG
         dwm.DwmEnableBlurBehindWindow.return_value = 0
         mode = qbar.select_effect(1234, 22621, 640, 58, dwm=dwm,
                                   gdi=self.FakeGdi(),
                                   user32=self.FakeUser32())
-        self.assertEqual(mode, "blur")
+        self.assertEqual(mode, "painted")
 
 
 class BarStateTests(unittest.TestCase):
@@ -163,10 +161,10 @@ class BarStateTests(unittest.TestCase):
 
 class GeometryTests(unittest.TestCase):
     def test_clamp_width(self):
-        self.assertEqual(qbar.clamp_width(None), 430)      # default compacto
+        self.assertEqual(qbar.clamp_width(None), 420)      # default compacto
         self.assertEqual(qbar.clamp_width(700), 640)       # techo
         self.assertEqual(qbar.clamp_width(200), 380)       # piso
-        self.assertEqual(qbar.clamp_width("basura"), 430)
+        self.assertEqual(qbar.clamp_width("basura"), 420)
         self.assertEqual(qbar.clamp_width(430), 430)
 
     def test_position_upper_third_centered(self):
@@ -187,7 +185,7 @@ class GeometryTests(unittest.TestCase):
     def test_design_constants_in_spec_ranges(self):
         self.assertTrue(410 <= qbar.BAR_W_DEFAULT <= 470)
         self.assertTrue(380 <= qbar.BAR_W_MIN <= 420)
-        self.assertTrue(38 <= qbar.BAR_H <= 44)
+        self.assertTrue(33 <= qbar.BAR_H <= 40)
         self.assertTrue(10 <= qbar.RADIUS <= 16)
         self.assertTrue(qbar.PAD_X >= 10)
         self.assertTrue(115 <= qbar.OPEN_MS <= 140)

@@ -13,7 +13,7 @@ hardware de audio. Las mediciones de voz nuevas siguen pendientes de ejecutar.
 
 | Capacidad | Estado |
 |---|---|
-| **Barra rápida NATIVA (PySide6/Qt Widgets)**: tipo Spotlight, compacta (430×40 px, ajustable `bar_width` 380-640, se cambia EN VIVO desde su panel), pintada 100 % con QPainter (sin web, sin Tkinter, sin QtWebEngine/QML), acrílico del sistema en Win11 22H2+ y blur-behind del DWM en Win10 con caída a estilo pintado; abre al instante con animación (entrada fade+slide 120 ms ease-out / salida simétrica 85 ms) | ✅ (38 tests; el atajo la abre y el texto va al MISMO camino `handle_user_text`; **sin barra web de respaldo**: si Qt no arranca, aviso honesto en la bandeja y NUNCA lanza WebView2) |
+| **Barra rápida NATIVA (PySide6/Qt Widgets)**: tipo Spotlight, compacta premium (420×36 px, ajustable `bar_width` 380-640, se cambia EN VIVO desde su panel), losa de vidrio pintada 100 % con QPainter (sin web, sin Tkinter, sin QtWebEngine/QML) con sombra Gaussiana propia; acrílico del sistema en Win11 22H2+ y losa pintada en Win10 (el blur-behind de DWM se retiró: granulaba y cortaba sin antialias — «pixeleado»); abre al instante con animación (entrada fade+slide 130 ms OutQuart / salida simétrica 90 ms) | ✅ (48 tests; el atajo la abre y el texto va al MISMO camino `handle_user_text`; **sin barra web de respaldo**: si Qt no arranca, aviso honesto en la bandeja y NUNCA lanza WebView2) |
 | **Onda de conexión**: pulso Qt translúcido y click-through (1,8 o 2,5 s) después del registro del atajo y una respuesta autenticada `200` del endpoint `/models` del proveedor; nunca bloquea el arranque, usa la `QApplication` de la barra y omite fullscreen/reducir animaciones/cooldown/entrada del usuario | Implementada; la verificación visual nativa, foco/click-through, CPU/RAM, monitores y DPI todavía requiere prueba manual en escritorio |
 | **Interfaz web local (Fase UI)**: chat oscuro minimalista con halo de presencia, TTS conectado, transiciones honestas; **cero Tkinter** | ✅ (proceso AURA: stdlib + hilos; la página vive en tu navegador — tray "Abrir chat"; **la ventana WebView2 fue ELIMINADA**, sin `msedgewebview2.exe`) |
 | Ventana de chat oscura (Tkinter), historial persistente en SQLite | ♻️ reemplazada por la interfaz web (historial persistente igual, en SQLite) |
@@ -356,19 +356,23 @@ históricas de las fases anteriores no sustituyen esta lectura.
   adelante solo se muestra/oculta: abrir es instantáneo, sin proceso satélite
   ni `msedgewebview2`. **pywebview fue desinstalado del proyecto** y la rama
   `--bar-window` ya no existe (responde con un aviso honesto y termina).
-- Diseño tipo Spotlight **compacto: una sola línea, 430×40 px** (ancho ajustable
-  380–640, default 430), esquinas 11 px; tarjeta pintada con `QPainter`
-  (antialiasing, sin estilos de sistema ni bordes por defecto): base
-  casi-negra translúcida `#0E0F12`, hairline 1 px al 8 % de blanco, texto
-  `#ECEDEF`, placeholder gris apagado «Pregúntale a Aura…», UN acento ámbar solo
-  para el cursor y el «pensando». A la izquierda una marquita puntual; a la
-  derecha un «↵» apenas visible que aparece solo cuando hay texto.
+- Diseño tipo Spotlight **compacto: una sola línea, 420×36 px** (ancho ajustable
+  380–640, default 420), esquinas 10 px; tarjeta pintada con `QPainter`
+  (antialiasing, sin estilos de sistema ni bordes por defecto): **losa de
+  vidrio** casi sólida `#0B0C10` con degradado vertical interno (luz desde
+  arriba), hairline 1 px que se apaga hacia abajo, texto `#EDEEF2`, placeholder
+  gris apagado «Pregúntale a Aura…», UN acento ámbar solo para el cursor y el
+  «pensando». A la izquierda una marquita puntual; a la derecha un «↵» apenas
+  visible que aparece solo cuando hay texto. Tipografía Segoe UI Variable 13 px
+  con aire fino entre letras.
 - Comportamiento: el atajo la abre **centrada horizontal en el tercio superior del\n  monitor donde esté el cursor** (por monitor y DPI real) y **SIEMPRE enfocada**\n  (recuperación agresiva del foreground: lock-timeout a 0 + AttachThreadInput +\n  toque de ALT y, como última carta contra un CoreWindow que se queda con el\n  foco, minimizar+restaurar — los reintentos duran ~0,8 s y durante ellos la\n  barra NUNCA se esconde). Un **clic fuera de la barra** (escritorio, otra app,\n  hasta ventanas que no roban el foreground) la despide al instante (guard\n  WH_MOUSE_LL activo solo mientras está a la vista; el clic que la abrió desde\n  la bandeja queda exento por la gracia de 260 ms), igual que **perder el foco**\n  (alt-tab) y **Esc** — los tres conservan el borrador ~90 s por si reabres.\n  Enter envía y cierra (~85 ms de salida) y el texto entra al MISMO camino de\n  siempre (`handle_user_text`). Sin límite de texto: la línea se desplaza,\n  la barra no crece.
-- Movimiento: apertura con **fade + subida de 8 px en ~120 ms ease-out**;
-  salida **simétrica** (el mismo desliz al revés: baja y se desvanece en ~85 ms,
-  una sola animación de opacidad — sin doble-fade). El estado «pensando» dibuja
-  una línea fina ámbar recorriendo el borde inferior. **Cero temporizadores con
-  la barra oculta** y se respeta el «reducir animaciones» de Windows.
+- Movimiento minimalista: apertura con **fade + subida de 6 px en ~130 ms
+  OutQuart** (rápida y que «se asienta»); salida **simétrica** (el mismo
+  desliz al revés: baja y se desvanece en ~90 ms, una sola animación de
+  opacidad — sin doble-fade). El estado «pensando» tiñe la marquita de ámbar
+  y dibuja una línea fina ámbar recorriendo el borde inferior.
+  **Cero temporizadores con la barra oculta** y se respeta el «reducir
+  animaciones» de Windows.
 - **Ajustes NATIVOS en la barra**: escribe `/settings` (o `/ajustes`,
   `/config`, `/opciones`, `/configuracion`, `/preferencias`) y la propia barra
   se expande hacia abajo con un **panel de ajustes 100 % Qt** (scroll, filtro
@@ -385,9 +389,12 @@ históricas de las fases anteriores no sustituyen esta lectura.
 - Efectos nativos (detectados en TIEMPO DE EJECUCIÓN por build y con caída
   jamás fatal): material acrílico del DWM (`DWMWA_SYSTEMBACKDROP` +
   `DWMWA_WINDOW_CORNER_PREFERENCE` + oscuro inmersivo) en **Win11 22H2+**;
-  blur-behind redondeado del DWM en **Win10** (`aura/winglass.py`); y si el DWM
-  no da nada, **estilo pintado** completo (tarjeta antialiased + sombra suave
-  pre-renderizada). Nunca falla si un efecto falta.
+  en cualquier otro caso, **estilo pintado** completo: tarjeta antialiased con
+  sombra **Gaussiana** pre-renderizada (supersample 2× + box-blur separable,
+  sin bandas). Win10 ya NO usa blur-behind ni `SetWindowRgn`: el recorte GDI
+  no tiene antialiasing y el blur granulado se veía «pixeleado» — la losa
+  pintada propia es nítida en cualquier monitor. Nunca falla si un efecto
+  falta.
 
 ### Interfaz web local (Fase UI, hoy página en tu navegador)
 

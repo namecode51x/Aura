@@ -35,20 +35,21 @@ from typing import Any, Callable
 log = logging.getLogger("aura.qbar")
 
 # ── diseno: una sola fuente de verdad para medidas y paleta ─────────────────
-# Compacta a peticion del usuario (2026-10-22, segunda pasada): mmas estrecha,
-# mas baja y con texto un punto mas chico; sigue legible a 100 %.
-BAR_W_DEFAULT = 430             # px logicos compactos (pedido del dueno)
+# Remodel premium (2026-10-22, tercera pasada): losa compacta, tipografia
+# fina y sombra Gaussiana. En Win10 ya NO hay blur DWM ni region de GDI
+# (recortes dentados): todo se pinta con anti-aliasing real.
+BAR_W_DEFAULT = 420             # px logicos compactos (pedido del dueno)
 BAR_W_MIN, BAR_W_MAX = 380, 640
-BAR_H = 40                      # compacta, una sola linea de texto
-RADIUS = 11                     # radios acordes al nuevo alto
+BAR_H = 36                      # compacta, una sola linea de texto
+RADIUS = 10                     # radios acordes al nuevo alto
 PAD_X = 12                      # acolchado corto, sin aire quemado
 DOT_D = 4                       # marca de estado mas chiquita
 TEXT_RETENTION_S = 90.0         # texto no enviado se conserva "un rato"
 
-OPEN_MS = 120                   # fade 0->1 + subida (ease-out: se siente instantaneo)
-CLOSE_MS = 85                   # fade 1->0 + bajada simetrica
-SLIDE_PX = 8                    # desliz al abrir y al cerrar (simetrico)
-SCALE_FROM = 0.97               # escala muy leve (solo modo pintado)
+OPEN_MS = 130                   # fade 0->1 + subida (OutQuart: se siente instantaneo)
+CLOSE_MS = 90                   # fade 1->0 + bajada simetrica
+SLIDE_PX = 6                    # desliz al abrir y al cerrar (simetrico)
+SCALE_FROM = 0.98               # escala muy leve (solo modo pintado)
 HINT_FADE_MS = 110              # aparicion del "↵"
 FOCUS_GRACE_MS = 260            # tolerancia antes de esconder por foco ajeno
 REFOLLOW_WINDOW_S = 1.0         # ventana post-apertura donde forceForeground
@@ -69,28 +70,34 @@ _CLICK_DOWN = {_WM_LBUTTONDOWN, _WM_MBUTTONDOWN, _WM_RBUTTONDOWN,
                _WM_XBUTTONDOWN}
 
 # panel de ajustes (recentro de la barra: sin web, sin WebView2)
-PANEL_MAX_H = 340               # alto maximo del panel de ajustes (px logicos)
-PANEL_VPADDING = 10             # aire entre barra y primera fila
-PANEL_OPEN_MS = 160             # expansion del panel
-PANEL_CLOSE_MS = 120            # colapso del panel
+PANEL_MAX_H = 330               # alto maximo del panel de ajustes (px logicos)
+PANEL_VPADDING = 8              # aire entre barra y primera fila
+PANEL_OPEN_MS = 150             # expansion del panel
+PANEL_CLOSE_MS = 110            # colapso del panel
 
-# Paleta oscura premium (spec 4): base casi negra translucida, hairline al
-# 8% de blanco, texto casi blanco y placeholder gris apagado. UN acento
-# (ambar contenido de la identidad de AURA) solo para cursor y "thinking".
-BASE = (0x0E, 0x0F, 0x12, 0xE2)         # ~88% opaco
-BASE_ACRYLIC_ALPHA = 0x80               # con acrilico: tinte mas ligero
-BORDER = (255, 255, 255, 20)            # hairline 1px ~8%
-TEXT = (0xEC, 0xED, 0xEF, 255)
-PLACEHOLDER = (0x6E, 0x72, 0x7A, 255)
+# Paleta oscura premium (spec 4): losa casi SOLIDA de negro espacial, typo
+# fina casi blanca y placeholder gris cálido apagado. UN acento (ambar
+# contenido de la identidad de AURA) solo para cursor y "thinking".
+# El degradado vertical interno (BASE_TOP/BASE_BOTTOM) da la sensacion de
+# "losa de vidrio" iluminada desde arriba SIN depender de blur del DWM.
+BASE = (0x0B, 0x0C, 0x10, 0xF5)         # ~96% opaco (pintada: sin granos)
+BASE_ACRYLIC_ALPHA = 0x84               # con acrilico: tinte mas ligero
+BASE_TOP = (0x17, 0x18, 0x1E)           # gradiente interno: luz desde arriba
+BASE_BOTTOM = (0x0B, 0x0C, 0x10)
+BORDER = (255, 255, 255, 24)            # hairline 1px ~9% (fallback llano)
+BORDER_TOP_ALPHA = 42                   # borde gradiente: arriba mas luz
+BORDER_BOTTOM_ALPHA = 12                # abajo casi se disuelve
+TEXT = (0xED, 0xEE, 0xF2, 255)
+PLACEHOLDER = (0x77, 0x7B, 0x85, 255)
 PLACEHOLDER_ES = "Pregúntale a Aura…"
 ACCENT = (0xF2, 0xB3, 0x6B, 255)        # ambar AURA, uso restringido
 SELECTION_BG_PCT = 12                   # seleccion discreta (no es acento)
-DOT_IDLE = (255, 255, 255, 120)
+DOT_IDLE = (255, 255, 255, 105)
 
 FONT_STACK = ("Segoe UI Variable Display", "Segoe UI Variable Text",
               "Segoe UI", "Tahoma")
-FONT_PX = 14
-LETTER_SPACING_PCT = 103.0     # Qt: porcentaje TOTAL; 103 = aire +3% entre letras
+FONT_PX = 13
+LETTER_SPACING_PCT = 100.5     # Qt: porcentaje TOTAL; aire fino, tipografia compacta
 
 # ── efectos DWM: constantes y deteccion de build ────────────────────────────
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20    # 19 en builds viejos; 20 en 19041+
@@ -203,19 +210,19 @@ def apply_blur(hwnd: int, width: int, height: int,
 def select_effect(hwnd: int, build: int, width: int, height: int,
                   dwm: Any = None, gdi: Any = None,
                   user32: Any = None) -> str:
-    """Elige y aplica: 'acrylic' | 'blur' | 'painted' (testeable con fakes).
+    """Elige y aplica: 'acrylic' | 'painted' (testeable con fakes).
 
-    Win11 22H2+ prueba el backdrop del sistema; si el build no lo tiene o
-    el DWM lo rechaza, cae al blur-behind redondeado de Win10 (winglass);
-    si tampoco, 'painted' (todo pintado, con margenes para la sombra).
+    Win11 22H2+ prueba el backdrop del sistema (esquinas las redondea el
+    propio DWM con anti-aliasing). Si el build no lo tiene o el DWM lo
+    rechaza, la barra se PINTA ella misma: el blur-behind de Win10 pasa por
+    una region GDI (CreateRoundRectRgn) que recorta sin anti-aliasing y
+    granula el fondo — de ahi el "pixeleado" que el dueno reporto. La losa
+    pintada + sombra Gaussiana propia es limpia en cualquier monitor.
     """
     if build_supports_acrylic(build) and apply_acrylic(hwnd, dwm=dwm):
         immersive_dark_mode(hwnd, dwm=dwm)
         return "acrylic"
-    mode = apply_blur(hwnd, width, height, dwm=dwm, gdi=gdi, user32=user32)
-    if mode != "painted":
-        immersive_dark_mode(hwnd, dwm=dwm)
-    return mode
+    return "painted"
 
 
 # ── geografia: donde aparece la barra (funciones puras para tests) ──────────
@@ -393,6 +400,36 @@ def filter_settings(items: tuple[dict, ...] = SETTINGS_ITEMS,
 
 
 # ── fabrica de la clase ventana (importa Qt solo aqui) ───────────────────────
+def _box_blur_alpha1(a, radius: int):
+    """Una pasada de caja horizontal sobre el canal alfa (numpy float32).
+
+    Cumsum con cero prepended: ventana corrediza suma/resta exacta y
+    konserva la forma (sin crop accidental)."""
+    import numpy as np
+
+    if radius <= 0:
+        return a
+    k = 2 * radius + 1
+    if a.shape[1] <= k:
+        radius = max(0, a.shape[1] // 2 - 1)
+        if radius == 0:
+            return a
+        k = 2 * radius + 1
+    pad = np.pad(a, ((0, 0), (radius, radius + 1)), mode="edge")
+    cs = np.cumsum(pad, axis=1, dtype=np.float32)
+    return (cs[:, k:] - cs[:, :-k]) / k
+
+
+def _box_blur_alpha3(alpha, radius: int):
+    """3 pasadas de caja (x+y por pasada) ≈ Gaussiana de sigma ≈ radius."""
+    import numpy as np
+
+    for _ in range(3):
+        alpha = _box_blur_alpha1(alpha, radius)
+        alpha = np.transpose(_box_blur_alpha1(np.transpose(alpha), radius))
+    return alpha
+
+
 def build_bar_window(anim_ms: int | None = None,
                      forced_effect: str | None = None):
     """Construye la clase BarWindow. `anim_ms=0` apaga animaciones (tests
@@ -400,7 +437,8 @@ def build_bar_window(anim_ms: int | None = None,
     from PySide6.QtCore import (QEasingCurve, QEvent, QPoint, QPointF, QRect,
                                 QRectF, QPropertyAnimation, QSize, Qt, QTimer,
                                 QVariantAnimation, Signal, Slot)
-    from PySide6.QtGui import (QColor, QCursor, QFont, QGuiApplication,
+    from PySide6.QtGui import (QBrush, QColor, QCursor, QFont,
+                               QGuiApplication, QImage, QLinearGradient,
                                QPalette, QPainter, QPainterPath, QPen,
                                QPixmap, QTextCursor, QTextOption)
     from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox,
@@ -454,7 +492,7 @@ def build_bar_window(anim_ms: int | None = None,
                 "QTextEdit { background: transparent; border: none;"
                 " padding: 0; selection-background-color:"
                 f" rgba(255,255,255,{SELECTION_BG_PCT}%);"
-                " selection-color: #ECEDEF; }")
+                " selection-color: #EDEEF2; }")
             self.setFixedHeight(self.fontMetrics().height() + 6)
             self._blink_on = True
             self._blink = QTimer(self)
@@ -518,41 +556,41 @@ def build_bar_window(anim_ms: int | None = None,
     # ── panel de ajustes NATIVO: vive dentro de la ventana de la barra ─────
     PANEL_QSS = (
         "QScrollArea { background: transparent; }"
-        "QLabel [class=\"panelGroup\"] { color: rgba(255,255,255,128);"
-        " font-size: 11px; letter-spacing: 1px; padding: 5px 0 1px 0;"
+        "QLabel[class=\"panelGroup\"] { color: rgba(255,255,255,110);"
+        " font-size: 10px; letter-spacing: 1.4px; padding: 6px 0 2px 0;"
         " background: transparent; }"
-        "QLabel[class=\"panelHint\"] { color: rgba(255,255,255,70);"
-        " font-size: 11px; background: transparent; }"
+        "QLabel[class=\"panelHint\"] { color: rgba(255,255,255,66);"
+        " font-size: 10px; background: transparent; }"
         "QWidget#panelContent { background: transparent; }"
-        "QCheckBox { color: #ECEDEF; font-size: 13px; spacing: 8px;"
+        "QCheckBox { color: #EDEEF2; font-size: 12px; spacing: 9px;"
         " background: transparent; }"
-        "QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px;"
-        " border: 1px solid rgba(255,255,255,60);"
-        " background: rgba(255,255,255,16); }"
-        "QCheckBox::indicator:hover { border-color: rgba(255,255,255,110); }"
+        "QCheckBox::indicator { width: 15px; height: 15px; border-radius: 4px;"
+        " border: 1px solid rgba(255,255,255,52);"
+        " background: rgba(255,255,255,12); }"
+        "QCheckBox::indicator:hover { border-color: rgba(255,255,255,96); }"
         "QCheckBox::indicator:checked { background: #F2B36B;"
         " border-color: #F2B36B; }"
-        "QComboBox { background: rgba(255,255,255,18); color: #ECEDEF;"
-        " border: 1px solid rgba(255,255,255,32); border-radius: 6px;"
-        " padding: 2px 8px; min-height: 20px; max-width: 168px; }"
+        "QComboBox { background: rgba(255,255,255,13); color: #EDEEF2;"
+        " border: 1px solid rgba(255,255,255,26); border-radius: 6px;"
+        " padding: 2px 8px; min-height: 19px; max-width: 168px; }"
         "QComboBox::drop-down { width: 18px; border: none; }"
-        "QComboBox QAbstractItemView { background: #14151A; color: #ECEDEF;"
-        " selection-background-color: rgba(242,179,107,60);"
+        "QComboBox QAbstractItemView { background: #14151A; color: #EDEEF2;"
+        " selection-background-color: rgba(242,179,107,55);"
         " border-radius: 6px; outline: none; }"
-        "QSpinBox, QDoubleSpinBox { background: rgba(255,255,255,18);"
-        " color: #ECEDEF; border: 1px solid rgba(255,255,255,32);"
-        " border-radius: 6px; padding: 2px 6px; min-height: 20px;"
+        "QSpinBox, QDoubleSpinBox { background: rgba(255,255,255,13);"
+        " color: #EDEEF2; border: 1px solid rgba(255,255,255,26);"
+        " border-radius: 6px; padding: 2px 6px; min-height: 19px;"
         " max-width: 104px; }"
         "QSpinBox::up-button, QSpinBox::down-button,"
         "QDoubleSpinBox::up-button, QDoubleSpinBox::down-button"
-        " { background: rgba(255,255,255,22); border: none; width: 14px; }"
-        "QLineEdit { background: rgba(255,255,255,18); color: #ECEDEF;"
-        " border: 1px solid rgba(255,255,255,32); border-radius: 6px;"
-        " padding: 2px 8px; min-height: 20px; max-width: 220px;"
+        " { background: rgba(255,255,255,18); border: none; width: 14px; }"
+        "QLineEdit { background: rgba(255,255,255,13); color: #EDEEF2;"
+        " border: 1px solid rgba(255,255,255,26); border-radius: 6px;"
+        " padding: 2px 8px; min-height: 19px; max-width: 220px;"
         " selection-background-color: rgba(255,255,255,38); }"
         "QPushButton[class=\"panelAction\"] { text-align: center;"
-        " color: #0E0F12; background: #F2B36B; border: none;"
-        " border-radius: 7px; padding: 5px 12px; min-height: 22px;"
+        " color: #0B0C10; background: #F2B36B; border: none;"
+        " border-radius: 8px; padding: 5px 12px; min-height: 21px;"
         " font-size: 12px; font-weight: 600; }"
         "QPushButton[class=\"panelAction\"]:hover"
         " { background: #FFC887; }"
@@ -872,9 +910,9 @@ def build_bar_window(anim_ms: int | None = None,
 
             # animaciones: fade por propiedad + desliz por valor + hint
             self._fade = QPropertyAnimation(self, b"windowOpacity", self)
-            self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._fade.setEasingCurve(QEasingCurve.Type.OutQuart)
             self._slide = QVariantAnimation(self)
-            self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._slide.setEasingCurve(QEasingCurve.Type.OutQuart)
             self._slide.valueChanged.connect(self._apply_slide)
             self._slide.finished.connect(self._slide_done)
             self._hint = QVariantAnimation(self)
@@ -1634,8 +1672,8 @@ def build_bar_window(anim_ms: int | None = None,
             path.lineTo(x + w, y)
             path.closeSubpath()
             painter.setPen(Qt.PenStyle.NoPen)
-            # panel mas SOLIDO que la barra acrilica: texto legible siempre
-            painter.setBrush(rgba((0x0E, 0x0F, 0x12, 0xEE)))
+            # panel casi SOLIDO (losa continua bajo la barra): texto legible
+            painter.setBrush(rgba((0x0B, 0x0C, 0x10, 0xF4)))
             painter.drawPath(path)
             pen = QPen(rgba(BORDER), 1.0)
             pen.setCosmetic(True)
@@ -1656,9 +1694,58 @@ def build_bar_window(anim_ms: int | None = None,
 
         def _render_shadow(self):
             """Sombra suave pre-renderizada (pintada una vez, dibujada barato).
-            Se genera a resolucion FISICA (devicePixelRatio) para que en
-            pantallas HiDPI no salga pixeleada."""
+
+            Silueta de la tarjeta supersampleada 2x + box-blur separable en
+            3 pasadas (≈ Gaussiana): caí demetida continua, sin bandas
+            visible. Se genera a resolucion FISICA para que en HiDPI no
+            salga pixeleada."""
             dpr = self.devicePixelRatioF()
+            try:
+                import numpy as np
+            except ImportError:                 # pragma: no cover
+                return self._render_shadow_rings(dpr)
+            return self._render_shadow_gauss(np, dpr)
+
+        def _render_shadow_gauss(self, np, dpr: float):
+            ss = 2.0                            # supersample del paso de dibujo
+            s = max(1.0, dpr) * ss
+            w = max(2, round(self.width() * s))
+            h = max(2, round(self.height() * s))
+            img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(0)                          # todo transparente
+            p = QPainter(img)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.scale(s, s)
+            card = self._bar_rect()
+            silhouette = QPainterPath()
+            silhouette.addRoundedRect(card, float(RADIUS), float(RADIUS))
+            p.setBrush(QColor(0, 0, 0, 88))     # pico de sombra ~35%
+            p.drawPath(silhouette)
+            p.end()
+            # canal alfa a numpy: 3 pasadas de caja separable (x, y)
+            stride = img.bytesPerLine()
+            raw = img.constBits().tobytes()
+            arr = np.frombuffer(raw, dtype=np.uint8).reshape(h, stride)
+            alpha = arr[:, :w * 4:4].astype(np.float32) / 255.0
+            radius = 15                          # ≈ sigma 13 ss-px → ~24 px log. de caída
+            alpha = _box_blur_alpha3(alpha, radius)
+            alpha = (np.clip(alpha, 0.0, 1.0) * 255.0).astype(np.uint8)
+            out = np.zeros((h, w, 4), dtype=np.uint8)
+            out[:, :, 3] = alpha                 # rgb queda negro (glow neutro)
+            blurred = QImage(out.data, w, h, w * 4,
+                             QImage.Format.Format_ARGB32_Premultiplied)
+            physical = QSize(max(2, round(self.width() * dpr)),
+                             max(2, round(self.height() * dpr)))
+            final = blurred.scaled(physical,
+                                   Qt.AspectRatioMode.IgnoreAspectRatio,
+                                   Qt.TransformationMode.SmoothTransformation)
+            pixmap = QPixmap.fromImage(final)
+            pixmap.setDevicePixelRatio(dpr)
+            return pixmap
+
+        def _render_shadow_rings(self, dpr: float):
+            """Fallback sin numpy: anillos concentricos (menos suave)."""
             pixmap = QPixmap(self.size() * dpr)
             pixmap.setDevicePixelRatio(dpr)
             pixmap.fill(Qt.GlobalColor.transparent)
@@ -1680,16 +1767,30 @@ def build_bar_window(anim_ms: int | None = None,
 
         def _draw_card(self, painter: QPainter, card: QRectF,
                        mode: str) -> None:
+            """Los oscura de vidrio: gradiente vertical sutil (luz desde
+            arriba) + hairline que se apaga hacia abajo. Nada de blur DWM:
+            todo anti-aliased por Qt, nitido en cualquier monitor."""
             path = QPainterPath()
             path.addRoundedRect(card, float(RADIUS), float(RADIUS))
-            base = list(BASE)
+            alpha = BASE[3]
             if mode == "acrylic":
-                base[3] = BASE_ACRYLIC_ALPHA  # deja ver el acrilico del DWM
+                alpha = BASE_ACRYLIC_ALPHA  # deja ver el acrilico del DWM
+            top = QColor(*BASE_TOP, alpha)
+            bottom = QColor(*BASE_BOTTOM, alpha)
+            grad = QLinearGradient(card.left(), card.top(),
+                                   card.left(), card.bottom())
+            grad.setColorAt(0.0, top)
+            grad.setColorAt(1.0, bottom)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(rgba(tuple(base)))
+            painter.setBrush(QBrush(grad))
             painter.drawPath(path)
-            # hairline 1px: borde sutil al 8% de blanco
-            pen = QPen(rgba(BORDER), 1.0)
+            # hairline gradiente: arriba se ve la luz (9%), abajo se disuelve
+            bgrad = QLinearGradient(card.left(), card.top(),
+                                    card.left(), card.bottom())
+            bgrad.setColorAt(0.0, QColor(255, 255, 255, BORDER_TOP_ALPHA))
+            bgrad.setColorAt(1.0,
+                             QColor(255, 255, 255, BORDER_BOTTOM_ALPHA))
+            pen = QPen(QBrush(bgrad), 1.0)
             pen.setCosmetic(True)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -1714,9 +1815,9 @@ def build_bar_window(anim_ms: int | None = None,
                 return
             font = painter.font()
             font.setFamilies(list(FONT_STACK))
-            font.setPixelSize(13)
+            font.setPixelSize(12)
             painter.setFont(font)
-            painter.setPen(QColor(255, 255, 255, int(76 * self._hint_t)))
+            painter.setPen(QColor(255, 255, 255, int(88 * self._hint_t)))
             painter.drawText(
                 QRectF(card.right() - PAD_X - 18, card.y(), 24, card.height()),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
@@ -1725,12 +1826,12 @@ def build_bar_window(anim_ms: int | None = None,
         def _draw_thinking_line(self, painter: QPainter, card: QRectF) -> None:
             phase = (math.sin(self._think_phase * 2 * math.pi) + 1.0) / 2.0
             track_w = card.width() - 2 * RADIUS
-            seg_w = max(46.0, track_w * 0.22)
+            seg_w = max(42.0, track_w * 0.20)
             x = card.x() + RADIUS + phase * (track_w - seg_w)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(ACCENT[0], ACCENT[1], ACCENT[2], 200))
+            painter.setBrush(QColor(ACCENT[0], ACCENT[1], ACCENT[2], 185))
             painter.drawRoundedRect(
-                QRectF(x, card.bottom() - 2.0, seg_w, 2.0), 1.0, 1.0)
+                QRectF(x, card.bottom() - 1.6, seg_w, 1.6), 0.8, 0.8)
 
     return BarWindow
 
