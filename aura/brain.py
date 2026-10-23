@@ -30,11 +30,11 @@ log = logging.getLogger("aura.brain")
 
 _SAVE_KEY_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:la\s+)?clav[e]?[ae]?\s+de\s+"
-    r"(groq|openrouter|elevenlabs|openai)"
+    r"(groq|openrouter|elevenlabs|openai|github)"
     r"\s*[:;\s]*\s*(\S+)\s*$", re.IGNORECASE)
 _REMOVE_KEY_RE = re.compile(
     r"^\s*(?:borra(?:r)?|quita(?:me)?|elimina)\s+(?:la\s+)?clav[e]?[ae]?\s+de"
-    r"\s+(groq|openrouter|elevenlabs|openai)\s*$", re.IGNORECASE)
+    r"\s+(groq|openrouter|elevenlabs|openai|github)\s*$", re.IGNORECASE)
 _TEST_BRAIN_RE = re.compile(
     r"^\s*(?:prueba(?:me)?|test(?:ea)?|chequea)\s+(?:el\s+)?(?:cerebro|brain|"
     r"ia|llm)\s*\??$", re.IGNORECASE)
@@ -43,12 +43,14 @@ _BRAIN_STATUS_RE = re.compile(
     r"^\s*(?:cerebro|brain)\s*\?\s*$", re.IGNORECASE)
 _SAVE_KEY_MISSING_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:la\s+|mi\s+)?clave\s+de\s+"
-    r"(?:groq|openrouter|elevenlabs|openai)\s*[:;\s]*$", re.IGNORECASE)
+    r"(?:groq|openrouter|elevenlabs|openai|github)\s*[:;\s]*$",
+    re.IGNORECASE)
 
 # Proveedores con clave: los LLM viven en llm.PROVIDERS (su env var este ahi
-# definida); los de voz usan la convencion AURA_<NAME>_API_KEY.
+# definida); github protege las descargas de updates de un repo privado.
 _SECRET_PROVIDERS = (("groq", "Groq"), ("openrouter", "OpenRouter"),
-                     ("elevenlabs", "ElevenLabs"), ("openai", "OpenAI"))
+                     ("elevenlabs", "ElevenLabs"), ("openai", "OpenAI"),
+                     ("github", "GitHub"))
 
 
 def _env_fallback_for(provider: str) -> str:
@@ -490,9 +492,15 @@ class Brain:
                     "No pude escribir en Credential Manager; log tiene el "
                     "detalle. Alternativa dev: variable de entorno "
                     f"{_env_fallback_for(provider)}.")
-            return SecretReply(True, f"Clave de {provider} guardada en "
-                                     "Credential Manager. Escribe 'prueba "
-                                     "el cerebro' para chequear.")
+            response = f"Clave de {provider} guardada en Credential " \
+                       "Manager. Escribe 'prueba el cerebro' para chequear."
+            if provider == "github":
+                response = ("Clave de GitHub guardada (Credential "
+                            "Manager). La usare para BAJAR tus "
+                            "actualizaciones del repo privado; los "
+                            "updates nuevos llegan solos a partir de "
+                            "ahora. 'estado del cerebro' la lista.")
+            return SecretReply(True, response)
         remove = _REMOVE_KEY_RE.match(raw)
         if remove:
             provider = remove.group(1).lower()

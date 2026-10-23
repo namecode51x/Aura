@@ -154,6 +154,7 @@ HELP_TEXT = (
     "  - usa la voz de windows  vuelve a la voz SAPI del sistema\n"
     "  - detente / stop talking   cortan el habla al instante\n"
     "  - guarda la clave de groq <clave>   conecta el cerebro IA (Credential Manager)\n"
+    "  - guarda la clave de github <token>   updates de repo privado (Credential Manager)\n"
     "  - guarda que prefiero X en tu memoria   recuerdos aprobados y locales\n"
     "  - que recuerdas de mi / que hiciste hoy / olvida X de tu memoria\n"
     "  - estado del cerebro / prueba el cerebro\n"
@@ -945,7 +946,8 @@ class AuraApp:
 
     @staticmethod
     def _mask_secret_command(text: str) -> str:
-        return re.sub(r"(clave de (?:groq|openrouter))\s*[:;\s]*\s*\S+",
+        return re.sub(r"(clave de (?:groq|openrouter|elevenlabs|openai|"
+                      r"github))\s*[:;\s]*\s*\S+",
                       r"\1 ***", text, flags=re.IGNORECASE)
 
     def _handle_memory_command(self, request: memory.MemoryCommand) -> bool:

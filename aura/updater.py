@@ -27,6 +27,7 @@ import hashlib
 import io
 import json
 import logging
+import re
 import shutil
 import time
 import zipfile
@@ -40,6 +41,11 @@ STAGING_NAME = "update_staging"
 BACKUP_NAME = "update_backup"
 SWAP_ITEMS = ("aura", "scripts", "requirements.txt")
 MAX_ZIP_BYTES = 64 * 1024 * 1024
+
+# Alias de GitHub Releases (manifest / zip) que requieren sesion si el
+# repo es PRIVADO: "https://github.com/<owner>/<repo>/..."
+_GH_ALIAS_RE = re.compile(
+    r"https?://github\.com/([\w.-]+/[\w.-]+)/")
 
 
 @dataclass
@@ -100,7 +106,6 @@ class Updater:
     def _cfg(self, key: str, default):
         data = self.app.settings.get("update") or {}
         return data.get(key, default)
-
     def _set_cfg(self, key: str, value) -> None:
         data = dict(self.app.settings.get("update") or {})
         data[key] = value
@@ -120,11 +125,79 @@ class Updater:
         return self._root_override or app_root_from_package()
 
     def _get(self, url: str, timeout: float):
+        """GET honesto con fallback de GitHub PRIVADO.
+
+        Repo publico: GET directo al alias releases/latest/download/...
+        Repo PRIVADO: el alias exige sesion de navegador (pura 404). Si el
+        usuario guardo su token ('guarda la clave de github <token>'),
+        reintenta por la API de GitHub (releases/latest -> asset por
+        nombre -> octet-stream): mismo manifest, sha256 verificado igual.
+        """
         if self._transport is None:
             import requests
 
             self._transport = requests.get
+            self._real_transport = True
+        token = self._github_token() if _GH_ALIAS_RE.match(url) else None
+        if token:
+            try:
+                auth = self._transport(
+                    url, timeout=timeout,
+                    headers={"Authorization": f"Bearer {token}"})
+            except Exception:
+                auth = None
+            if auth is not None and getattr(auth, "status_code", 0) in (
+                    200, 302):
+                return auth
+            return self._github_api_get(url, token) or auth
         return self._transport(url, timeout=timeout)
+
+    # -- GitHub privado (token opcional en Credential Manager) --------------
+    def _github_token(self) -> str | None:
+        try:
+            from aura.secrets import SecretStore
+
+            return SecretStore().get_key("github") or None
+        except Exception:
+            return None
+
+    def _github_api_get(self, url: str, token: str):
+        """La misma URL pero por la API de GitHub con el token del usuario.
+
+        releases/latest -> asset con el nombre del alias -> octet-stream.
+        Devuelve la respuesta del asset, o None si nada cuadro (el
+        llamador informa el fallo original: nada de fingir exito).
+        """
+        match = _GH_ALIAS_RE.match(url)
+        if not match:
+            return None
+        repo = match.group(1)
+        filename = url.rsplit("/", 1)[-1].split("?")[0]
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            release = self._transport(
+                f"https://api.github.com/repos/{repo}/releases/latest",
+                timeout=10.0, headers=headers)
+            if release.status_code != 200:
+                return None
+            assets = release.json().get("assets") or []
+            asset = next((a for a in assets
+                          if a.get("name") == filename), None)
+            if not asset:
+                return None
+            first = self._transport(
+                asset["url"], timeout=60.0,
+                headers={**headers, "Accept": "application/octet-stream"})
+            if first.status_code in (301, 302, 303, 307, 308):
+                location = first.headers.get("Location") or ""
+                if not location:
+                    return None
+                # URL firmada de S3: SIN Authorization (la firma no aguanta
+                # cabeceras extra).
+                return self._transport(location, timeout=60.0, headers={})
+            return first
+        except Exception:
+            return None
 
     # -- manifest ----------------------------------------------------------
     def _manifest(self) -> dict:

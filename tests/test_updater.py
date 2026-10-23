@@ -40,22 +40,39 @@ class FakeSettings:
 
 
 class FakeResponse:
-    def __init__(self, status_code=200, text="", content=b""):
+    def __init__(self, status_code=200, text="", content=b"",
+                 headers=None, json_data=None):
         self.status_code = status_code
         self.text = text
         self.content = content
+        self.headers = dict(headers or {})
+        self._json = json_data
+
+    def json(self):
+        if self._json is None:
+            return {}
+        return self._json
 
 
 class FakeTransport:
-    """URL -> (status, text, content).__call__ records every request."""
+    """URL -> (status, text, content); soporta headers (GitHub private).
+
+    records every request (url + si llevo Authorization)."""
 
     def __init__(self, table):
         self.table = table
         self.calls = []
+        self.authed = []
 
-    def __call__(self, url, timeout=None):
+    def __call__(self, url, timeout=None, headers=None):
         self.calls.append(url)
-        status, text, content = self.table.get(url, (404, "", b""))
+        if headers and "Authorization" in headers:
+            self.authed.append(url)
+        value = self.table.get(url, (404, "", b""))
+        if isinstance(value, dict):          # {"status": n, "json": {...}}
+            return FakeResponse(value.get("status", 200), "", b"",
+                                json_data=value.get("json"))
+        status, text, content = value
         return FakeResponse(status, text, content)
 
 
@@ -95,6 +112,74 @@ class VersionMathTests(unittest.TestCase):
         self.assertTrue(updater_mod.is_newer("1.0.0", "0.9.9"))
         self.assertFalse(updater_mod.is_newer("0.6.0", "0.6.0-updates"))
         self.assertIsNone(updater_mod.is_newer("zzz", "0.6.0"))
+
+
+class PrivateGitHubTests(unittest.TestCase):
+    """Repo PRIVADO: alias de github.com responde 404 sin sesion; con
+    token en Credential Manager el updater baja igual por la API."""
+
+    GH_MANIFEST = ("https://github.com/nvx51x/Aura/releases/latest"
+                   "/download/manifest.json")
+    GH_ZIP = ("https://github.com/nvx51x/Aura/releases/latest"
+              "/download/aura-update.zip")
+    GH_REPO = "nvx51x/Aura"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="aura-gh-private-"))
+        import unittest.mock as mock
+        self._patch_key = mock.patch.object(
+            updater_mod.Updater, "_github_token", return_value="gh-token")
+        self._patch_key.start()
+
+    def tearDown(self):
+        self._patch_key.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _asset_url(self, alias: str) -> str:
+        return f"https://api.github.com/repos/{self.GH_REPO}" \
+               f"/releases/assets/{alias.rsplit('/', 1)[-1]}"
+
+    def _table(self, *, version="9.9.9"):
+        zip_bytes = make_zip_bytes({"aura/__init__.py": "#",
+                                    "scripts/install.ps1": "#",
+                                    "requirements.txt": "pystray\n"})
+        release_json = {"assets": [
+            {"name": "manifest.json", "url": self._asset_url(self.GH_MANIFEST)},
+            {"name": "aura-update.zip", "url": self._asset_url(self.GH_ZIP)}]}
+        latest_url = f"https://api.github.com/repos/{self.GH_REPO}" \
+                     "/releases/latest"
+        table = {
+            self.GH_MANIFEST: (404, "", b""),
+            self.GH_ZIP: (404, "", b""),
+            latest_url: {"status": 200, "json": release_json},
+            self._asset_url(self.GH_MANIFEST): (
+                200, json.dumps({"version": version,
+                                 "url": self.GH_ZIP}), b""),
+            self._asset_url(self.GH_ZIP): (200, "", zip_bytes),
+        }
+        return table
+
+    def test_repo_privado_con_token_baja_y_etapa(self):
+        up = updater_mod.Updater(
+            FakeApp(FakeSettings({"url": self.GH_MANIFEST,
+                                  "auto_download": True})),
+            FakeTransport(self._table()), self.tmp)
+        reply = up.check_now()
+        self.assertIn("9.9.9", reply.message)
+        self.assertTrue((self.tmp / updater_mod.MARKER_NAME).exists())
+
+    def test_sin_token_el_fallo_es_honesto(self):
+        import unittest.mock as mock
+
+        with mock.patch.object(updater_mod.Updater, "_github_token",
+                               return_value=None):
+            up = updater_mod.Updater(
+                FakeApp(FakeSettings({"url": self.GH_MANIFEST})),
+                FakeTransport({self.GH_MANIFEST: (404, "", b"")}),
+                self.tmp)
+            reply = up.check_now()
+        self.assertIn("HTTP 404", reply.message)
+
 
 
 class BaseTempTests(unittest.TestCase):
