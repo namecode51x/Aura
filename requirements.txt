@@ -44,4 +44,6 @@ piper-tts>=1.7
 # - winsdk    : la sesion multimedia de Windows (que esta sonando, play,
 #   pausa, siguiente) — la misma que usa la UI de volumen.
 pywinauto>=0.6.9
-winsdk>=1.0.0
+# Pin al beta EXISTENTE: winsdk no tiene release estable alguno (solo
+# 1.0.0b*); el >= hacia fallar cualquier instalacion nueva (CI/0.1).
+winsdk==1.0.0b10
