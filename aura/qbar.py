@@ -1893,10 +1893,11 @@ class BarController:
             app = QApplication.instance() or QApplication([])
             app.setQuitOnLastWindowClosed(False)
             self._app = app
-            from aura.connection_wave import ConnectionWaveManager
+            from aura.connection_wave import (ConnectionWaveManager,
+                                              WAVE_ACCENT)
 
             self._connection_wave = ConnectionWaveManager(
-                ACCENT, self._on_connection_wave_started, parent=app)
+                WAVE_ACCENT, self._on_connection_wave_started, parent=app)
             anim_ms = None
             if not animations_allowed():
                 anim_ms = 0                 # el usuario reduce animaciones

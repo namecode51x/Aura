@@ -189,7 +189,7 @@ class ConnectionWaveQtTests(unittest.TestCase):
     def test_progress_and_overlay_cleanup_after_animation(self):
         from PySide6.QtCore import QEvent
 
-        manager = connection_wave.ConnectionWaveManager((242, 179, 107, 255))
+        manager = connection_wave.ConnectionWaveManager(connection_wave.WAVE_ACCENT)
         with (patch.object(connection_wave, "foreground_is_fullscreen",
                            return_value=False),
               patch.object(connection_wave._WaveWindow,
@@ -218,7 +218,7 @@ class ConnectionWaveQtTests(unittest.TestCase):
     def test_recent_user_input_cancels_without_intercepting_it(self):
         from PySide6.QtCore import QEvent
 
-        manager = connection_wave.ConnectionWaveManager((242, 179, 107, 255))
+        manager = connection_wave.ConnectionWaveManager(connection_wave.WAVE_ACCENT)
         with (patch.object(connection_wave, "foreground_is_fullscreen",
                            return_value=False),
               patch.object(connection_wave._WaveWindow,
@@ -242,7 +242,7 @@ class ConnectionWaveQtTests(unittest.TestCase):
                                     Qt)
         from aura import qbar
 
-        manager = connection_wave.ConnectionWaveManager((242, 179, 107, 255))
+        manager = connection_wave.ConnectionWaveManager(connection_wave.WAVE_ACCENT)
         with (patch.object(connection_wave, "foreground_is_fullscreen",
                            return_value=False),
               patch.object(connection_wave._WaveWindow,

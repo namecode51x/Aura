@@ -14,7 +14,7 @@ import wave
 from ctypes import wintypes
 from typing import Any, Callable
 
-from PySide6.QtCore import (QEasingCurve, QObject, QPointF, Qt,
+from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, Qt,
                             QVariantAnimation, Signal, Slot)
 from PySide6.QtGui import (QBrush, QColor, QFont, QPaintEvent, QPainter,
                            QPainterPath, QPen, QPixmap, QScreen)
@@ -31,6 +31,12 @@ _WIN_EX_TRANSPARENT = 0x00000020
 _WIN_EX_NOACTIVATE = 0x08000000
 _WIN_EX_TOOLWINDOW = 0x00000080
 _GWL_EXSTYLE = -20
+
+# Paleta "tecnologia avanzada" (pedido del dueno 2026-10-22): cian electrico
+# sobre azul profundo, HUD militar premium (estilo Call of Duty). El frente
+# que se expande es cian casi blanco-electrico; el glow, azul profundo.
+WAVE_ACCENT = (0x53, 0xC3, 0xFF, 255)   # cian electrico del frente
+WAVE_HOT = (0xDD, 0xF6, 0xFF, 255)      # filo blanco-electrico del frente
 
 
 def decide_play(settings: dict[str, Any], *, connection_ok: bool,
@@ -165,15 +171,16 @@ def apply_click_through_styles(hwnd: int, user32: Any = None) -> bool:
 
 
 def _grid_tile(accent: QColor) -> QPixmap:
-    tile = QPixmap(32, 32)
+    """HUD militar: crucetas finas alineadas a rejilla (no puntos)."""
+    tile = QPixmap(36, 36)
     tile.fill(Qt.GlobalColor.transparent)
     painter = QPainter(tile)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     color = QColor(accent)
-    color.setAlpha(26)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(color)
-    painter.drawEllipse(QPointF(3, 3), 1.3, 1.3)
+    color.setAlpha(42)
+    painter.setPen(QPen(color, 1.0))
+    painter.drawLine(11.0, 18.0, 25.0, 18.0)      # cruceta horizontal
+    painter.drawLine(18.0, 11.0, 18.0, 25.0)      # cruceta vertical
     painter.end()
     return tile
 
@@ -246,21 +253,28 @@ class _WaveWindow(QWidget):
 
     def _paint_ring(self, painter: QPainter, radius: float, intensity: float,
                     quality: int) -> None:
+        """Frente de la onda, HUD: glow azul profundo, nucleo cian y
+        filo blanco-electrico (calidad recorta capas si el equipo va justo)."""
         if radius <= 0 or intensity <= 0:
             return
         center = QPointF(self._origin_global.x() - self.x(),
                          self._origin_global.y() - self.y())
-        rgb = self._accent
-        glow = [(8.0, 0.045), (4.5, 0.09), (2.0, 0.22)]
-        for width, opacity in glow[:quality]:
+        core = QColor(self._accent)
+        deep = QColor(core).darker(260)          # azul profundo del glow
+        glow = ((9.0, deep, 0.055), (4.5, deep, 0.11), (2.2, core, 0.17))
+        for width, rgb, opacity in glow[:quality]:
             color = QColor(rgb)
             color.setAlpha(round(255 * opacity * intensity))
             painter.setPen(QPen(color, width))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(center, radius, radius)
-        core = QColor(rgb)
-        core.setAlpha(round(175 * intensity))
-        painter.setPen(QPen(core, 1.35))
+        # nucleo cian electrico + filo casi blanco: el "cable de energia"
+        core.setAlpha(round(205 * intensity))
+        painter.setPen(QPen(core, 1.6))
+        painter.drawEllipse(center, radius, radius)
+        hot = QColor(WAVE_HOT)
+        hot.setAlpha(round(90 * intensity))
+        painter.setPen(QPen(hot, 0.7))
         painter.drawEllipse(center, radius, radius)
 
     def paintEvent(self, _event: QPaintEvent) -> None:
@@ -289,6 +303,20 @@ class _WaveWindow(QWidget):
             painter.fillRect(self.rect(), QBrush(self._grid))
             painter.restore()
 
+        # Barrido tipo radar (HUD militar): arco corto que rota mientras
+        # el frente crece, con estela de tres trazos. Silenciado si el
+        # equipo va justo (calidad adaptativa).
+        if self._quality >= 2 and intensity > 0.02:
+            rr = max(8.0, radius - 18.0)
+            sweep_rect = QRectF(center.x() - rr, center.y() - rr,
+                                2 * rr, 2 * rr)
+            start_angle = round(((eased * 1.6) % 1.0) * -360.0 * 16.0)
+            for width, alpha in ((8.0, 26), (3.0, 70), (1.0, 135)):
+                color = QColor(self._accent)
+                color.setAlpha(round(alpha * intensity))
+                painter.setPen(QPen(color, width))
+                painter.drawArc(sweep_rect, start_angle, -22 * 16)
+
         self._paint_ring(painter, radius, intensity, self._quality)
         echo_progress = max(0.0, p - 0.15 / max(1.0, self._animation.duration()))
         if echo_progress > 0:
@@ -299,14 +327,14 @@ class _WaveWindow(QWidget):
 
         if self._show_status_text and 0.76 <= p < 1.0:
             label_phase = (p - 0.76) / 0.24
-            alpha = round(85 * math.sin(math.pi * label_phase))
+            alpha = round(120 * math.sin(math.pi * label_phase))
             if alpha > 0:
-                color = QColor(self._accent)
+                color = QColor(WAVE_HOT)
                 color.setAlpha(alpha)
                 painter.setPen(color)
-                painter.setFont(QFont("Segoe UI", 9))
+                painter.setFont(QFont("Consolas", 9))
                 painter.drawText(QPointF(center.x() + 18, center.y() + 24),
-                                 "Aura en línea")
+                                 "AURA · EN LÍNEA")
         painter.end()
 
         elapsed = time.perf_counter() - started
@@ -324,14 +352,18 @@ class _WaveWindow(QWidget):
 
 
 def _make_soft_sound() -> bytes:
+    """Blip tecnologico: barrido agudo con curva electrica + 2o armonico."""
     sample_rate = 22050
     samples = int(sample_rate * 0.14)
     data = bytearray()
     for index in range(samples):
         t = index / sample_rate
         envelope = math.sin(math.pi * index / samples) ** 2
-        frequency = 420 + 520 * (index / samples)
-        value = int(2600 * envelope * math.sin(2 * math.pi * frequency * t))
+        progress = index / samples
+        frequency = 540 + 720 * progress ** 0.7
+        angle = 2 * math.pi * frequency * t
+        value = int(2200 * envelope * (math.sin(angle)
+                                       + 0.35 * math.sin(2 * angle)))
         data.extend(struct.pack("<h", value))
     stream = io.BytesIO()
     with wave.open(stream, "wb") as wav:
