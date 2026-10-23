@@ -215,6 +215,32 @@ class ConnectionWaveQtTests(unittest.TestCase):
         manager.deleteLater()
         self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
+    def test_paint_event_renders_all_hud_layers_without_exceptions(self):
+        """Gate anti-regresion: paintEvent se ejecuta DE VERDAD (render en
+        4 fases). Un QColor(tuple) muere silencioso en offscreen y deja la
+        onda invisible (bug real 2026-10-22 en pantalla real)."""
+        from PySide6.QtGui import QPixmap
+
+        manager = connection_wave.ConnectionWaveManager(connection_wave.WAVE_ACCENT)
+        with (patch.object(connection_wave, "foreground_is_fullscreen",
+                           return_value=False),
+              patch.object(connection_wave._WaveWindow,
+                           "_get_last_input_tick", return_value=None)):
+            manager._start_wave({
+                "connection_wave_duration": "normal",
+                "connection_wave_monitors": "cursor",
+            })
+            window = manager._windows[0]
+            pixmap = QPixmap(window.size())
+            for phase in (0.05, 0.3, 0.55, 0.8):
+                window._set_progress(phase)
+                window.render(pixmap)   # lanza si paintEvent explota
+            for phase in (0.5, 0.85):   # echo + readout + status text paths
+                window._set_progress(phase)
+                window.render(pixmap)
+            manager.stop()
+            self.app.processEvents()
+
     def test_recent_user_input_cancels_without_intercepting_it(self):
         from PySide6.QtCore import QEvent
 

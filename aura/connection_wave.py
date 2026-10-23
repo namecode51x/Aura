@@ -7,6 +7,7 @@ import io
 import logging
 import math
 import os
+import random
 import struct
 import threading
 import time
@@ -16,8 +17,9 @@ from typing import Any, Callable
 
 from PySide6.QtCore import (QEasingCurve, QObject, QPointF, QRectF, Qt,
                             QVariantAnimation, Signal, Slot)
-from PySide6.QtGui import (QBrush, QColor, QFont, QPaintEvent, QPainter,
-                           QPainterPath, QPen, QPixmap, QScreen)
+from PySide6.QtGui import (QBrush, QConicalGradient, QColor, QFont,
+                           QPaintEvent, QPainter, QPainterPath, QPen, QPixmap,
+                           QScreen)
 from PySide6.QtWidgets import QApplication, QWidget
 
 log = logging.getLogger("aura.connection_wave")
@@ -37,6 +39,11 @@ _GWL_EXSTYLE = -20
 # que se expande es cian casi blanco-electrico; el glow, azul profundo.
 WAVE_ACCENT = (0x53, 0xC3, 0xFF, 255)   # cian electrico del frente
 WAVE_HOT = (0xDD, 0xF6, 0xFF, 255)      # filo blanco-electrico del frente
+
+
+def hot_color(alpha: int) -> QColor:
+    """QColor desde la tupla WAVE_HOT (un QColor no acepta tuple en PySide6)."""
+    return QColor(WAVE_HOT[0], WAVE_HOT[1], WAVE_HOT[2], alpha)
 
 
 def decide_play(settings: dict[str, Any], *, connection_ok: bool,
@@ -252,7 +259,7 @@ class _WaveWindow(QWidget):
         return max(0.0, math.sin(math.pi * progress))
 
     def _paint_ring(self, painter: QPainter, radius: float, intensity: float,
-                    quality: int) -> None:
+                    quality: int, flicker: float = 1.0) -> None:
         """Frente de la onda, HUD: glow azul profundo, nucleo cian y
         filo blanco-electrico (calidad recorta capas si el equipo va justo)."""
         if radius <= 0 or intensity <= 0:
@@ -268,20 +275,77 @@ class _WaveWindow(QWidget):
             painter.setPen(QPen(color, width))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(center, radius, radius)
-        # nucleo cian electrico + filo casi blanco: el "cable de energia"
-        core.setAlpha(round(205 * intensity))
+        # nucleo cian electrico + filo casi blanco, con flicker electrico
+        core.setAlpha(round(205 * intensity * flicker))
         painter.setPen(QPen(core, 1.6))
         painter.drawEllipse(center, radius, radius)
-        hot = QColor(WAVE_HOT)
-        hot.setAlpha(round(90 * intensity))
+        hot = hot_color(255)
+        hot.setAlpha(round(95 * intensity * flicker))
         painter.setPen(QPen(hot, 0.7))
         painter.drawEllipse(center, radius, radius)
+
+    def _paint_reticle(self, painter: QPainter, center: QPointF, p: float,
+                       intensity: float) -> None:
+        """Retina de origen HUD: arcos dobles que rotan, brackets de
+        esquina y punto central (mira de targeting militar)."""
+        pulse = 1.0 + 0.09 * math.sin(2 * math.pi * p)
+        rr = 30.0 * pulse
+        rect = QRectF(center.x() - rr, center.y() - rr, 2 * rr, 2 * rr)
+        rot = round(p * 700.0 * 16.0) % (360 * 16)
+        arc_color = hot_color(255)
+        arc_color.setAlpha(round(115 * intensity))
+        painter.setPen(QPen(arc_color, 1.4))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawArc(rect, rot, 80 * 16)
+        painter.drawArc(rect, rot + 180 * 16, 80 * 16)
+        b = 46.0 * pulse
+        arm = 9.0
+        color = QColor(self._accent)
+        color.setAlpha(round(105 * intensity))
+        painter.setPen(QPen(color, 1.2))
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                x = center.x() + sx * b
+                y = center.y() + sy * b
+                painter.drawLine(QPointF(x, y), QPointF(x - sx * arm, y))
+                painter.drawLine(QPointF(x, y), QPointF(x, y - sy * arm))
+        hot = hot_color(255)
+        hot.setAlpha(round(175 * intensity))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(hot)
+        painter.drawEllipse(center, 2.2, 2.2)
+
+    def _paint_front_ticks(self, painter: QPainter, center: QPointF,
+                           radius: float, intensity: float,
+                           sweep_deg: float) -> None:
+        """Anillo de ticks tipo brujula justo tras el frente; los que
+        estan cerca del barrido se encienden como fosforo."""
+        count = 72
+        for index in range(count):
+            tick_deg = index * 360.0 / count
+            distance = abs((tick_deg - sweep_deg + 180.0) % 360.0 - 180.0)
+            boost = max(0.0, 1.0 - distance / 55.0)
+            alpha = (26.0 + 155.0 * boost * boost) * intensity
+            if alpha < 4.0:
+                continue
+            rad = math.radians(tick_deg)
+            dx = math.cos(rad)
+            dy = -math.sin(rad)
+            color = (hot_color(255) if boost > 0.55
+                     else QColor(self._accent))
+            color.setAlpha(round(alpha))
+            painter.setPen(QPen(color, 1.0))
+            painter.drawLine(QPointF(center.x() + dx * (radius + 4.0),
+                                     center.y() + dy * (radius + 4.0)),
+                             QPointF(center.x() + dx * (radius + 10.0),
+                                     center.y() + dy * (radius + 10.0)))
 
     def paintEvent(self, _event: QPaintEvent) -> None:
         started = time.perf_counter()
         p = self._progress
         eased = 1.0 - (1.0 - p) ** 2
         intensity = self._fade(p)
+        flicker = 0.85 + 0.15 * random.random()   # chispa electrica
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setCompositionMode(
@@ -290,11 +354,43 @@ class _WaveWindow(QWidget):
         center = QPointF(self._origin_global.x() - self.x(),
                          self._origin_global.y() - self.y())
         radius = (self._max_radius + 16.0) * eased
-        if intensity > 0.02 and self._quality >= 2:
+        outer = radius + 10.0
+        if intensity > 0.02 and self._quality >= 3:
             inner = max(0.0, radius - 88.0)
             clip = QPainterPath()
             clip.setFillRule(Qt.FillRule.OddEvenFill)
-            clip.addEllipse(center, radius + 10.0, radius + 10.0)
+            clip.addEllipse(center, outer, outer)
+            if inner > 0:
+                clip.addEllipse(center, inner, inner)
+            painter.save()
+            painter.setClipPath(clip)
+            painter.setOpacity(min(1.0, intensity * 0.9))
+            # rejilla polar tipo radar (reemplaza la cuadricula simple):
+            # circulos concentricos cada 90 px + 24 radiales finos
+            radar = QColor(self._accent)
+            radar.setAlpha(20)
+            painter.setPen(QPen(radar, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            circles = 15
+            for index in range(1, circles + 1):
+                rr = index * 90.0
+                if rr > outer:
+                    break
+                painter.drawEllipse(center, rr, rr)
+            spoke_color = QColor(self._accent)
+            spoke_color.setAlpha(13)
+            painter.setPen(QPen(spoke_color, 1.0))
+            for index in range(24):
+                rad = math.radians(index * 15.0)
+                painter.drawLine(center,
+                                 QPointF(center.x() + math.cos(rad) * outer,
+                                         center.y() - math.sin(rad) * outer))
+            painter.restore()
+        elif intensity > 0.02:
+            inner = max(0.0, radius - 88.0)
+            clip = QPainterPath()
+            clip.setFillRule(Qt.FillRule.OddEvenFill)
+            clip.addEllipse(center, outer, outer)
             if inner > 0:
                 clip.addEllipse(center, inner, inner)
             painter.save()
@@ -303,21 +399,51 @@ class _WaveWindow(QWidget):
             painter.fillRect(self.rect(), QBrush(self._grid))
             painter.restore()
 
-        # Barrido tipo radar (HUD militar): arco corto que rota mientras
-        # el frente crece, con estela de tres trazos. Silenciado si el
-        # equipo va justo (calidad adaptativa).
-        if self._quality >= 2 and intensity > 0.02:
-            rr = max(8.0, radius - 18.0)
+        sweep_deg = -((eased * 1.6) % 1.0) * 360.0   # negativo = horario
+        # Barrido tipo radar: calidad 3 = cuña con degradado conico (estela
+        # que se desvanece) + linea brillante; calidad 2 = arco con estela
+        # de tres trazos. Silenciado si el equipo va REALMENTE justo.
+        if self._quality >= 3 and intensity > 0.02:
+            rr = max(10.0, radius - 16.0)
+            wedge = QPainterPath()
+            wedge.moveTo(center)
+            wedge.arcTo(QRectF(center.x() - rr, center.y() - rr,
+                               2 * rr, 2 * rr), sweep_deg, 64.0)
+            wedge.closeSubpath()
+            gradient = QConicalGradient(center.x(), center.y(), -sweep_deg)
+            near = QColor(self._accent)
+            near.setAlpha(round(105 * intensity))
+            far = QColor(self._accent)
+            far.setAlpha(0)
+            gradient.setColorAt(0.0, near)
+            gradient.setColorAt(0.18, far)
+            gradient.setColorAt(1.0, far)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(gradient))
+            painter.drawPath(wedge)
+            line_color = hot_color(255)
+            line_color.setAlpha(round(140 * intensity * flicker))
+            painter.setPen(QPen(line_color, 1.5))
+            rad = math.radians(sweep_deg)
+            painter.drawLine(center,
+                             QPointF(center.x() + math.cos(rad) * rr,
+                                     center.y() - math.sin(rad) * rr))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+        elif self._quality >= 2 and intensity > 0.02:
+            rr = max(10.0, radius - 16.0)
             sweep_rect = QRectF(center.x() - rr, center.y() - rr,
                                 2 * rr, 2 * rr)
-            start_angle = round(((eased * 1.6) % 1.0) * -360.0 * 16.0)
             for width, alpha in ((8.0, 26), (3.0, 70), (1.0, 135)):
                 color = QColor(self._accent)
                 color.setAlpha(round(alpha * intensity))
                 painter.setPen(QPen(color, width))
-                painter.drawArc(sweep_rect, start_angle, -22 * 16)
+                painter.drawArc(sweep_rect, round(sweep_deg * 16.0), -22 * 16)
 
-        self._paint_ring(painter, radius, intensity, self._quality)
+        self._paint_ring(painter, radius, intensity, self._quality, flicker)
+        if self._quality >= 2:
+            self._paint_front_ticks(painter, center, radius, intensity,
+                                    sweep_deg)
+            self._paint_reticle(painter, center, p, intensity)
         echo_progress = max(0.0, p - 0.15 / max(1.0, self._animation.duration()))
         if echo_progress > 0:
             echo_eased = 1.0 - (1.0 - echo_progress) ** 2
@@ -325,24 +451,37 @@ class _WaveWindow(QWidget):
                              self._fade(echo_progress) * 0.25,
                              min(2, self._quality))
 
+        # readout digital tipo terminal: SYS//LINK 067%
+        if self._quality >= 2 and intensity > 0.02:
+            label = f"SYS//LINK {min(100, round(eased * 100)):03d}%"
+            color = hot_color(255)
+            alpha = 150 * intensity * (0.8 + 0.2 * random.random())
+            color.setAlpha(round(alpha))
+            painter.setPen(color)
+            painter.setFont(QFont("Consolas", 8))
+            painter.drawText(QPointF(center.x() + 14, center.y() + 76), label)
+
         if self._show_status_text and 0.76 <= p < 1.0:
             label_phase = (p - 0.76) / 0.24
             alpha = round(120 * math.sin(math.pi * label_phase))
             if alpha > 0:
-                color = QColor(WAVE_HOT)
+                color = hot_color(255)
                 color.setAlpha(alpha)
                 painter.setPen(color)
                 painter.setFont(QFont("Consolas", 9))
-                painter.drawText(QPointF(center.x() + 18, center.y() + 24),
+                painter.drawText(QPointF(center.x() + 18, center.y() + 96),
                                  "AURA · EN LÍNEA")
         painter.end()
 
         elapsed = time.perf_counter() - started
         interval = time.perf_counter() - self._last_paint_at
         self._last_paint_at = time.perf_counter()
-        if elapsed > 0.010 or interval > 0.045:
+        # Piso en calidad 2: el HUD (ticks, retina, barrido, readout) es la
+        # identidad de la onda — solo se degrada la rejilla/barrido si el
+        # equipo va DE VERDAD justo (< ~12 fps).
+        if elapsed > 0.012 or interval > 0.080:
             self._slow_frames += 1
-            if self._slow_frames >= 3 and self._quality > 1:
+            if self._slow_frames >= 4 and self._quality > 2:
                 self._quality -= 1
                 self._slow_frames = 0
                 log.info("connection wave adaptive quality reduced to %s",
