@@ -362,10 +362,6 @@ SETTINGS_ITEMS: tuple[dict, ...] = (
     {"key": "grants", "sub": "screen_watch",
      "label": "Modo vigia (mirar la pantalla de vez en cuando)",
      "type": "toggle"},
-    {"group": "Tareas conectadas"},
-    {"key": "open_web_integrations",
-     "label": "Notion / TickTick: conectar (abre la web)",
-     "type": "action"},
 )
 
 
@@ -588,14 +584,6 @@ def build_bar_window(anim_ms: int | None = None,
         " border: 1px solid rgba(255,255,255,26); border-radius: 6px;"
         " padding: 2px 8px; min-height: 19px; max-width: 220px;"
         " selection-background-color: rgba(255,255,255,38); }"
-        "QPushButton[class=\"panelAction\"] { text-align: center;"
-        " color: #0B0C10; background: #F2B36B; border: none;"
-        " border-radius: 8px; padding: 5px 12px; min-height: 21px;"
-        " font-size: 12px; font-weight: 600; }"
-        "QPushButton[class=\"panelAction\"]:hover"
-        " { background: #FFC887; }"
-        "QPushButton[class=\"panelAction\"]:pressed"
-        " { background: #D99B55; }"
     )
 
     class SettingsPanel(QScrollArea):
@@ -606,12 +594,10 @@ def build_bar_window(anim_ms: int | None = None,
         re-nunca lanza: si persistir falla, el panel sigue vivo.
         """
 
-        def __init__(self, get_setting, on_change, open_web=None,
-                     parent=None) -> None:
+        def __init__(self, get_setting, on_change, parent=None) -> None:
             super().__init__(parent)
             self._get = get_setting
             self._on_change = on_change
-            self._open_web = open_web
             self._rows: list[dict] = []     # {match, key, frame, refresh}
             self.setWidgetResizable(True)
             self.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -711,13 +697,6 @@ def build_bar_window(anim_ms: int | None = None,
                     control.toggled.connect(
                         lambda checked, k=key, s=sub:
                         self._emit(k, s, checked))
-                elif kind == "action":
-                    control = QPushButton(label, self._content)
-                    control.setProperty("class", "panelAction")
-                    if self._open_web:
-                        control.clicked.connect(self._open_web)
-                    frame = control          # el boton YA trae el texto
-                    refresh = None           # fila de accion: sin estado
                 elif kind == "choice":
                     options = list(spec.get("options") or ())
                     control = QComboBox(self._content)
@@ -858,14 +837,12 @@ def build_bar_window(anim_ms: int | None = None,
         def __init__(self, on_submit: Callable[[str], None] | None = None,
                      bar_w: Any = None,
                      on_setting: Callable[[str, Any], None] | None = None,
-                     get_setting: Callable[[str], Any] | None = None,
-                     open_web: Callable[[], None] | None = None) -> None:
+                     get_setting: Callable[[str], Any] | None = None) -> None:
             QWidget.__init__(self)
             BarState.__init__(self)
             self._on_submit = on_submit
             self._on_setting = on_setting
             self._get_setting = get_setting
-            self._open_web = open_web
             self._bar_w = clamp_width(bar_w)
             self._anim_enabled = anim_ms is None or anim_ms > 0
             scale = (anim_ms / OPEN_MS) if (anim_ms and anim_ms > 0) else 1.0
@@ -1031,19 +1008,10 @@ def build_bar_window(anim_ms: int | None = None,
         def _ensure_panel(self):
             if self._panel is None:
                 self._panel = SettingsPanel(
-                    self._get_setting, self._on_setting_change,
-                    self._open_web_setting, self)
+                    self._get_setting, self._on_setting_change, self)
                 self._panel.setVisible(False)
                 self._layout()
             return self._panel
-
-        def _open_web_setting(self) -> None:
-            """El dueno pide la web completa (Notion/TickTick viven ahi)."""
-            try:
-                if self._open_web:
-                    self._open_web()
-            except Exception:               # pragma: no cover
-                log.warning("abrir ajustes web fallo", exc_info=True)
 
         def _panel_done(self) -> None:
             """Termina el despliegue: si quedo a mitad, ciérralo de una."""
@@ -1858,14 +1826,12 @@ class BarController:
                  bar_w: Any = None,
                  on_connection_wave_started: Callable[[float], None] | None = None,
                  on_setting: Callable[[str, Any], None] | None = None,
-                 get_setting: Callable[[str], Any] | None = None,
-                 open_web: Callable[[], None] | None = None) -> None:
+                 get_setting: Callable[[str], Any] | None = None) -> None:
         self._on_submit = on_submit
         self._bar_w = bar_w
         self._on_connection_wave_started = on_connection_wave_started
         self._on_setting = on_setting
         self._get_setting = get_setting
-        self._open_web = open_web
         self._ready = threading.Event()
         self._failed = False
         self._thread: threading.Thread | None = None
@@ -1904,8 +1870,7 @@ class BarController:
             BarWindow = build_bar_window(anim_ms=anim_ms)
             win = BarWindow(on_submit=self._on_submit, bar_w=self._bar_w,
                             on_setting=self._on_setting,
-                            get_setting=self._get_setting,
-                            open_web=self._open_web)
+                            get_setting=self._get_setting)
             self._window = win
             self._ready.set()
             autoshow = os.environ.get("AURA_QBAR_AUTOSHOW", "")

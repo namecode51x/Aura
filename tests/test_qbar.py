@@ -414,8 +414,7 @@ class SettingsSpecTests(unittest.TestCase):
             try:
                 self.assertNotIn(ident, seen)
                 self.assertIn(item["type"],
-                              ("toggle", "choice", "number", "text",
-                               "action"))
+                              ("toggle", "choice", "number", "text"))
                 if item["type"] == "choice":
                     self.assertTrue(item.get("options"))
             finally:
@@ -424,8 +423,8 @@ class SettingsSpecTests(unittest.TestCase):
         self.assertIn("spotify_ui_automation", seen)
         self.assertIn("tts_engine", seen)
         self.assertIn("hotkey", seen)
-        # la puerta a las integraciones SIEMPRE visible en el panel
-        self.assertIn("open_web_integrations", seen)
+        # cero webs: la fila que abria la web de integraciones YA NO existe
+        self.assertNotIn("open_web_integrations", seen)
 
     def test_filter_settings(self):
         todos = qbar.filter_settings()
@@ -718,7 +717,7 @@ class FocusRefollowTests(unittest.TestCase):
 
 
 class NativePanelActionTests(unittest.TestCase):
-    """El panel nativo tiene la PUERTA hacia Notion/TickTick (la web)."""
+    """Cero webs: el panel NO abre ningun navegador ni tiene el wire."""
 
     @classmethod
     def setUpClass(cls):
@@ -726,21 +725,19 @@ class NativePanelActionTests(unittest.TestCase):
 
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_open_integrations_button_calls_the_callback(self):
-        opened = mock.Mock()
+    def test_panel_no_tiene_integraciones_ni_web(self):
         Win = qbar.build_bar_window(anim_ms=0, forced_effect="painted")
-        win = Win(on_submit=None, open_web=opened)
+        win = Win(on_submit=None)  # sin ningun wire web
         self.addCleanup(win.close_without_send)
         win.open_settings()
         self.app.processEvents()
         panel = win._panel
-        self.assertIsNotNone(panel._open_web)   # wire pasado al panel
-        row = next(row for row in panel._rows
-                   if row.get("key") == "open_web_integrations")
-        row["control"].click()
-        opened.assert_called_once()
-        # la fila es de ACCION: no persiste ajustes y no refresca estado
-        self.assertIsNone(row.get("refresh"))
+        # el constructor del panel ni siquiera acepta open_web: la instancia
+        # existente no trae ningun callback web y no hay fila de accion
+        self.assertNotIn("open_web_integrations",
+                         [row.get("key") for row in panel._rows])
+        self.assertTrue(all(row.get("frame") is not None
+                            for row in panel._rows))
         win._input.escape.emit()
         self.app.processEvents()
         win.close_without_send()

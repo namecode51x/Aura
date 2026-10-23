@@ -98,8 +98,9 @@ class Tray:
             pystray.MenuItem("Abrir chat", lambda *_: app.show_chat(), default=True),
             pystray.MenuItem("Ayuda rapida", lambda *_: app.show_help()),
             pystray.MenuItem(
-                "Ajustes web (Notion / TickTick)",
-                lambda *_: app.open_web_settings(),
+                "Ajustes (panel de la barra)",
+                lambda *_: app.bar.show_settings_panel()
+                if app.bar is not None and app.bar.ready else None,
             ),
             pystray.MenuItem(
                 "Buscar actualizaciones",

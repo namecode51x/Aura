@@ -419,8 +419,7 @@ class AuraApp:
                 bar_w=self.settings.get("bar_width"),
                 on_connection_wave_started=self._connection_wave_started,
                 on_setting=self._apply_native_setting,
-                get_setting=self._get_native_setting,
-                open_web=self.open_web_settings)
+                get_setting=self._get_native_setting)
             if controller.start():
                 self.bar = controller
                 self.log.info("barra nativa lista (PySide6)")
@@ -582,24 +581,6 @@ class AuraApp:
         singleinstance.release()
 
     # -- tray actions -----------------------------------------------------------
-    def open_web_settings(self) -> None:
-        """Abre la web de ajustes (ahoran: Notion / TickTick / claves API).
-
-        Es la puerta desde la barra nativa y la bandeja: la web SI tiene
-        las secciones de integraciones; el panel nativo la enlaza.
-        """
-        port = int(self.settings.get("web_port") or 8737)
-        url = f"http://localhost:{port}/#settings"
-        try:
-            import webbrowser
-
-            if not webbrowser.open(url, new=2):
-                raise RuntimeError("no navegador")
-            self.db.audit("web_settings_open", "ok=true")
-        except Exception:
-            self.log.warning("ajustes web no se pudieron abrir", exc_info=True)
-            self.tray.notify(f"Abre manualmente: {url}")
-
     def show_chat(self) -> None:
         self.window.open_or_wake()
 
