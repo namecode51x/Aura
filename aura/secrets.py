@@ -12,7 +12,7 @@ keyring is somehow unavailable, so the app never hard-fails over secrets.
 from __future__ import annotations
 
 SERVICE = "AURA Desktop"
-PROVIDER_IDS = ("groq", "openrouter", "elevenlabs", "openai")
+PROVIDER_IDS = ("groq", "openrouter", "elevenlabs", "openai", "github")
 INTEGRATION_IDS = ("notion", "ticktick", "spotify")
 
 
