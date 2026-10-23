@@ -35,9 +35,17 @@ _GWL_EXSTYLE = -20
 
 def decide_play(settings: dict[str, Any], *, connection_ok: bool,
                 previous_connection_ok: bool | None, windows_sign_in: bool,
-                now: float, fullscreen: bool, animations_allowed: bool
+                now: float, fullscreen: bool
                 ) -> tuple[bool, str]:
-    """Pure startup gate, kept separate so connection failures never look successful."""
+    """Pure startup gate, kept separate so connection failures never look successful.
+
+    La onda es un efecto que el usuario ACTIVA en AURA (su propio toggle):
+    el ajuste de accesibilidad "reducir animaciones" de Windows sigue
+    manejando la barra, pero NO veta este pulso deliberado de arranque
+    (si no, en equipos con animaciones off la onda jamas saldria — bug
+    reportado por el dueno el 2026-10-22). Cortesias que SI quedan:
+    conexion real, no interrumpir fullscreen (presentaciones/juegos).
+    """
     if not settings.get("connection_wave_enabled", True):
         return False, "disabled"
     mode = settings.get("connection_wave_play_on", "every_start")
@@ -51,8 +59,6 @@ def decide_play(settings: dict[str, Any], *, connection_ok: bool,
         return False, "invalid_mode"
     if not connection_ok:
         return False, "connection_failed"
-    if not animations_allowed:
-        return False, "reduced_animations"
     if fullscreen:
         return False, "fullscreen"
     try:
@@ -65,14 +71,6 @@ def decide_play(settings: dict[str, Any], *, connection_ok: bool,
     if last_played and now - last_played < COOLDOWN_S:
         return False, "cooldown"
     return True, "play"
-
-
-def windows_animations_allowed() -> bool:
-    if os.name != "nt":
-        return True
-    from aura.qbar import animations_allowed
-
-    return animations_allowed()
 
 
 def foreground_is_fullscreen() -> bool:
@@ -390,7 +388,7 @@ class ConnectionWaveManager(QObject):
     def _start_wave(self, settings: dict[str, Any]) -> None:
         if self._animation is not None:
             return
-        if (not windows_animations_allowed() or foreground_is_fullscreen()):
+        if foreground_is_fullscreen():
             return
         now = time.time()
         try:

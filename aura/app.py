@@ -475,8 +475,7 @@ class AuraApp:
             previous_connection_ok=previous,
             windows_sign_in=bool(self.args.windows_sign_in),
             now=time.time(),
-            fullscreen=connection_wave.foreground_is_fullscreen(),
-            animations_allowed=connection_wave.windows_animations_allowed())
+            fullscreen=connection_wave.foreground_is_fullscreen())
         if not play:
             self.log.info("connection wave skipped reason=%s", reason)
             return
@@ -488,6 +487,7 @@ class AuraApp:
         wave_settings["voice_muted_user"] = bool(
             self.settings.get("voice_muted_user", False))
         bar.play_connection_wave(wave_settings)
+        self.log.info("connection wave started")
 
     def _connection_wave_started(self, started_at: float) -> None:
         self.settings.set("connection_wave_last_played_at", started_at)

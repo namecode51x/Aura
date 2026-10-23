@@ -24,7 +24,6 @@ class ConnectionWaveDecisionTests(unittest.TestCase):
             "windows_sign_in": False,
             "now": 1000,
             "fullscreen": False,
-            "animations_allowed": True,
         }
 
     def decide(self, **overrides):
@@ -41,10 +40,20 @@ class ConnectionWaveDecisionTests(unittest.TestCase):
         self.assertEqual(self.decide(), (False, "disabled"))
         self.settings["connection_wave_enabled"] = True
         self.assertEqual(self.decide(fullscreen=True), (False, "fullscreen"))
-        self.assertEqual(self.decide(animations_allowed=False),
-                         (False, "reduced_animations"))
         self.settings["connection_wave_play_on"] = "never"
         self.assertEqual(self.decide(), (False, "never"))
+
+    def test_the_wave_owes_nothing_to_system_reduced_animations(self):
+        """El veto por 'reducir animaciones' de Windows FUE RETIRADO: es un
+        efecto que el usuario activa en AURA (su toggle propio); el gate
+        sistematico bloqueaba la onda SIEMPRE en equipos con animaciones
+        off (bug reportado 2026-10-22). Fullscreen sigue vetando."""
+        self.assertEqual(
+            connection_wave.decide_play(
+                self.settings, connection_ok=True,
+                previous_connection_ok=None, windows_sign_in=False,
+                now=1000, fullscreen=False),
+            (True, "play"))
 
     def test_cooldown_and_trigger_modes(self):
         self.settings["connection_wave_last_played_at"] = 950
@@ -95,10 +104,8 @@ class StartupConnectionGateTests(unittest.TestCase):
 
     def test_failed_provider_check_never_requests_success_wave(self):
         app = self.make_app(False)
-        with (patch.object(connection_wave, "foreground_is_fullscreen",
-                           return_value=False),
-              patch.object(connection_wave, "windows_animations_allowed",
-                           return_value=True)):
+        with patch.object(connection_wave, "foreground_is_fullscreen",
+                          return_value=False):
             app._check_connection_and_play_wave()
         app.brain.llm.check_connection.assert_called_once_with(timeout=3.0)
         app.bar.play_connection_wave.assert_not_called()
@@ -106,10 +113,8 @@ class StartupConnectionGateTests(unittest.TestCase):
 
     def test_registered_hotkey_and_live_provider_request_wave(self):
         app = self.make_app(True)
-        with (patch.object(connection_wave, "foreground_is_fullscreen",
-                           return_value=False),
-              patch.object(connection_wave, "windows_animations_allowed",
-                           return_value=True)):
+        with patch.object(connection_wave, "foreground_is_fullscreen",
+                          return_value=False):
             app._check_connection_and_play_wave()
         app.bar.play_connection_wave.assert_called_once()
         self.assertTrue(app.settings.get("connection_wave_last_connection_ok"))
@@ -185,9 +190,7 @@ class ConnectionWaveQtTests(unittest.TestCase):
         from PySide6.QtCore import QEvent
 
         manager = connection_wave.ConnectionWaveManager((242, 179, 107, 255))
-        with (patch.object(connection_wave, "windows_animations_allowed",
-                           return_value=True),
-              patch.object(connection_wave, "foreground_is_fullscreen",
+        with (patch.object(connection_wave, "foreground_is_fullscreen",
                            return_value=False),
               patch.object(connection_wave._WaveWindow,
                            "_get_last_input_tick", return_value=None)):
@@ -216,9 +219,7 @@ class ConnectionWaveQtTests(unittest.TestCase):
         from PySide6.QtCore import QEvent
 
         manager = connection_wave.ConnectionWaveManager((242, 179, 107, 255))
-        with (patch.object(connection_wave, "windows_animations_allowed",
-                           return_value=True),
-              patch.object(connection_wave, "foreground_is_fullscreen",
+        with (patch.object(connection_wave, "foreground_is_fullscreen",
                            return_value=False),
               patch.object(connection_wave._WaveWindow,
                            "_get_last_input_tick", side_effect=[10, 11])):
@@ -242,9 +243,7 @@ class ConnectionWaveQtTests(unittest.TestCase):
         from aura import qbar
 
         manager = connection_wave.ConnectionWaveManager((242, 179, 107, 255))
-        with (patch.object(connection_wave, "windows_animations_allowed",
-                           return_value=True),
-              patch.object(connection_wave, "foreground_is_fullscreen",
+        with (patch.object(connection_wave, "foreground_is_fullscreen",
                            return_value=False),
               patch.object(connection_wave._WaveWindow,
                            "_get_last_input_tick", return_value=None)):
