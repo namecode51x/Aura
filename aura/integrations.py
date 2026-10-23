@@ -800,3 +800,76 @@ class IntegrationSync:
                 "INSERT INTO sync_state (key, last_error) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET last_error=excluded.last_error",
                 (key, error))
+
+
+# -- catalogos para "conectar por cuenta" (eleccion por NOMBRE, sin IDs) -----
+
+def _notion_plain_text(value: Any) -> str:
+    """Concatena los trozos de titulo de Notion ("rich_text" -> plano)."""
+    if not isinstance(value, list):
+        return ""
+    parts: list[str] = []
+    for chunk in value:
+        if not isinstance(chunk, dict):
+            continue
+        text = chunk.get("plain_text")
+        if not text and isinstance(chunk.get("text"), dict):
+            text = chunk["text"].get("content")
+        if text:
+            parts.append(str(text))
+    return "".join(parts)
+
+
+def list_notion_data_sources(token: str) -> list[dict[str, str]]:
+    """Fuentes de datos de las bases where el usuario dio acceso.
+
+    Usa POST /v1/search: solo devuelve bases donde concediste acceso en
+    la ventana de autorizacion (paso "Seleccion de paginas"), asi el
+    catalogo que AURA te muestra en el chat es exactamente lo jugable.
+    Una pagina de 100 basa sobra para una cuenta personal.
+    """
+    session = requests.Session()
+    session.headers.update({
+        "Authorization": f"Bearer {token}",
+        "Notion-Version": NOTION_VERSION,
+    })
+    payload = {"filter": {"property": "object", "value": "database"},
+               "page_size": 100}
+    data = _request(session, "Notion", "POST", NOTION_API + "/search",
+                    json=payload)
+    results = data.get("results") or []
+    sources: list[dict[str, str]] = []
+    for item in results:
+        if not isinstance(item, dict) or item.get("object") != "database":
+            continue
+        name = _notion_plain_text(item.get("title")) or "(sin nombre)"
+        declared = item.get("data_sources")
+        if isinstance(declared, list) and declared:
+            for src in declared:
+                if isinstance(src, dict) and src.get("id"):
+                    sources.append({"id": str(src["id"]),
+                                    "name": name,
+                                    "data_source_id": str(src["id"]),
+                                    "database_id": str(item.get("id") or "")})
+        elif item.get("id"):
+            # modelo antiguo de API: la propia base es la fuente de datos
+            sources.append({"id": str(item["id"]),
+                            "name": name,
+                            "data_source_id": str(item["id"]),
+                            "database_id": str(item["id"])})
+    return sources
+
+
+def list_ticktick_projects(token: str) -> list[dict[str, str]]:
+    """Listas de TickTick accesible (id + nombre + kind) para elegir chateando."""
+    adapter = TickTickAdapter(token)
+    options: list[dict[str, str]] = []
+    for project in adapter.projects():
+        if not isinstance(project, dict) or not project.get("id"):
+            continue
+        options.append({
+            "id": str(project["id"]),
+            "name": str(project.get("name") or "(sin nombre)"),
+            "kind": str(project.get("kind") or ""),
+        })
+    return options

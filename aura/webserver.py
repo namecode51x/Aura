@@ -550,6 +550,15 @@ class Handler(BaseHTTPRequestHandler):
                     target_id if service == "notion" else True)
             app.settings.set("integrations", integration_settings)
             app.db.audit("integration_connect", f"service={service} oauth=true")
+            if service in ("notion", "ticktick"):
+                # Cierre de la conexion por cuenta: el token ya quedo
+                # guardado; AURA pregunta por el CHAT cual base/lista
+                # sincronizar (eleccion por nombre, sin IDs a mano).
+                try:
+                    app.after_integration_oauth(service)
+                except Exception:
+                    log.warning("post-connect setup failed for %s", service,
+                                exc_info=True)
         except Exception as exc:
             from aura.integration_oauth import OAuthError
 

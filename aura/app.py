@@ -79,6 +79,20 @@ _SPOTIFY_FAVORITES_RE = re.compile(
     r"^\s*(?:mis\s+favoritos|que\s+tengo\s+guardado|"
     r"lo\s+que\s+(?:tengo\s+)?(?:guardado|saved))\s*[.?]?\s*$",
     re.IGNORECASE)
+# -- integraciones POR CUENTA (Notion/TickTick: OAuth como Spotify) ----------
+# spotify tiene su bloque propio; estos cubren solo notion/ticktick
+_INTEGRATION_CLIENT_RE = re.compile(
+    r"^\s*(notion|ticktick)\s+(?:cliente|client)\s+(\S+)\s+(\S+)\s*$",
+    re.IGNORECASE)
+_INTEGRATION_CONNECT_RE = re.compile(
+    r"^\s*(?:conecta|conectar|autoriza|autorizar|vincula)\s+"
+    r"(notion|ticktick)\s*\.?\??$", re.IGNORECASE)
+_INTEGRATION_DISCONNECT_RE = re.compile(
+    r"^\s*(?:desconecta|desconectar|desvincula|salir\s+de)\s+"
+    r"(notion|ticktick)\s*\.?\??$", re.IGNORECASE)
+_INTEGRATION_FORGET_RE = re.compile(
+    r"^\s*(?:borra|elimina|olvida|quita)\s+(?:las\s+)?credenciales\s+"
+    r"(?:de\s+)?(notion|ticktick)\s*\.?\??$", re.IGNORECASE)
 # 'busca la playlist X y guardala como Y' -> buscar por web + guardar
 _SPOTIFY_SEARCH_SAVE_RE = re.compile(
     r"^\s*busca\s+(?P<q>.+?)\s+y\s+guarda(?:la|lo|me\s+lo)?\s+como\s+"
@@ -158,6 +172,9 @@ HELP_TEXT = (
     "  - busca actualizaciones    revisa el manifest configurado\n"
     "  - actualiza ahora          descarga la version nueva y la deja lista\n"
     "  - sincroniza ahora      sincroniza tareas conectadas en Ajustes\n"
+    "  - conecta notion / ticktick   autorizacion POR CUENTA (una ventana del\n"
+    "                            propio servicio y listo; 'notion cliente <id>\n"
+    "                            <secreto>' las credenciales de tu app, 1 vez)\n"
     "  - conecta spotify       autorizo a Aura para buscar y guardar en tus favoritos\n"
     "  - agrega la playlist X a mis favoritos   busca en Spotify y la guarda\n"
     "  - mis favoritos         lo que tienes guardado en Spotify\n"
@@ -250,6 +267,7 @@ class AuraApp:
         self._pending_spotify_action = "play"
         self._pending_spotify_delete: str | None = None
         self._pending_spotify_save: tuple[str, str] | None = None
+        self._pending_integration_pick: dict | None = None
         self._spotify_seed_library()
 
     # -- state read by the web UI ----------------------------------------------
@@ -865,6 +883,12 @@ class AuraApp:
                 return
             cleaned = memory_request.remaining_text
 
+        if getattr(self, "_pending_integration_pick", None) is not None:
+            self._handle_integration_pick(cleaned)
+            self._audit("intent_decision",
+                        "intent=integration_pick decision=fast_path")
+            return
+
         if self._pending_spotify and self._spotify_pick_candidate(cleaned):
             self._audit("intent_decision",
                         "intent=spotify_choice decision=fast_path")
@@ -873,6 +897,11 @@ class AuraApp:
         if self._spotify_library_command(cleaned):
             self._audit("intent_decision",
                         "intent=spotify_library decision=fast_path")
+            return
+
+        if self._integration_account_command(cleaned):
+            self._audit("intent_decision",
+                        "intent=integration_account decision=fast_path")
             return
 
         if self._pending_dup is not None:
@@ -1886,6 +1915,281 @@ class AuraApp:
 
         threading.Thread(target=worker, name="aura-spotify-play",
                          daemon=True).start()
+
+    # -- integraciones por cuenta (Notion/TickTick: OAuth como Spotify) ------
+    def _integration_display(self, service: str) -> str:
+        return {"notion": "Notion", "ticktick": "TickTick"}.get(
+            service, service.capitalize())
+
+    def _integration_guidance(self, service: str) -> str:
+        """Donde registrar la app (client id/secret) para conectar por cuenta."""
+        if service == "notion":
+            return ("Registra la app UNA vez en notion.so -> Mi integraciones "
+                    "(nueva integracion publica) y copia el Client ID y el "
+                    "Client Secret. Luego escribeme: "
+                    f"notion cliente <id> <secreto>. Es lo mismo que AURA ya "
+                    "te pide para Spotify: lo pegas una vez y nunca mas.")
+        return ("Registra la app UNA vez en el portal de TickTick "
+                "(developer.ticktick.com -> TickTick API) y copia el "
+                "Client ID y el Secret. Luego escribeme: "
+                f"ticktick cliente <id> <secreto>. Es lo mismo que AURA ya "
+                "te pide para Spotify: lo pegas una vez y nunca mas.")
+
+    def _set_integration_target(self, service: str, key: str,
+                                value: str) -> None:
+        cfg = dict(self.settings.get("integrations", {}))
+        cfg[key] = value
+        cfg[service] = True
+        self.settings.set("integrations", cfg)
+
+    def _integration_account_command(self, text: str) -> bool:
+        """Alta/baja/conexion POR CUENTA de Notion y TickTick (con OAuth).
+
+        Mirrors the spotify client flow: credentials once (Credential
+        Manager), 'conecta X' opens the SERVICE'S OWN consent page (the
+        browser window the service requires; AURA never opens a web UI),
+        and the post-connection destination is chosen chatting, by name.
+        """
+        match = _INTEGRATION_CLIENT_RE.match(text)
+        if match:
+            service, client_id, client_secret = (
+                match.group(1).lower(), match.group(2), match.group(3))
+            display = self._integration_display(service)
+            if len(client_id) < 8 or len(client_secret) < 8:
+                self._chat_message(
+                    "system",
+                    f"Ese client id o ese secreto de {display} se ven muy "
+                    "cortos; copialos tal cual del portal de "
+                    "desarrollador.", speak=True)
+                return True
+            try:
+                self.secrets.set_integration_oauth_client(
+                    service, client_id, client_secret)
+            except Exception:
+                self.log.warning("%s client save failed", service,
+                                 exc_info=True)
+                self._chat_message(
+                    "system",
+                    "No pude guardar las credenciales (Credential "
+                    "Manager).", speak=True)
+                return True
+            self.db.audit("integration_client", f"service={service} saved=true")
+            self._chat_message(
+                "system",
+                f"Credenciales de {display} guardadas. Escribe "
+                f"'conecta {service}' y en la ventana del propio {display} "
+                "dale Permitir. Nunca mas pegar una API a mano.", speak=True)
+            return True
+        match = _INTEGRATION_CONNECT_RE.match(text)
+        if match:
+            service = match.group(1).lower()
+            display = self._integration_display(service)
+            client = self.secrets.get_integration_oauth_client(service)
+            if not client:
+                self.db.audit("integration_oauth", f"service={service} "
+                              "started=false reason=no-client")
+                self._chat_message(
+                    "system",
+                    f"Para conectar {display} por CUENTA (como conecta "
+                    "Claude/ChatGPT, sin API a mano) primero necesito el "
+                    "client id y el secret de tu app. " +
+                    self._integration_guidance(service), speak=True)
+                return True
+            try:
+                server = getattr(self.window, "server", None)
+                if server is None:
+                    raise RuntimeError("web ui sin servidor")
+                import webbrowser
+                _flow, url = server.begin_oauth(service, client[0])
+                if not webbrowser.open(url, new=2):
+                    raise RuntimeError("no navegador")
+            except Exception:
+                self.log.warning("%s oauth start failed", service,
+                                 exc_info=True)
+                self._chat_message(
+                    "system",
+                    f"No pude abrir la ventana de autorizacion de {display}; "
+                    "intentalo otra vez.", speak=True)
+                return True
+            self.db.audit("integration_oauth", f"service={service} started=true")
+            self._chat_message(
+                "system",
+                f"Te abri la ventana del propio {display} para que des "
+                "Permitir. Al volver te pregunto aqui mismo, por el chat, "
+                "que base/lista quieres sincronizar.", speak=True)
+            return True
+        match = _INTEGRATION_DISCONNECT_RE.match(text)
+        if match:
+            service = match.group(1).lower()
+            display = self._integration_display(service)
+            try:
+                self.secrets.delete_integration_secret(service)
+                self.secrets.delete_integration_oauth_client(service)
+            except Exception:
+                self.log.warning("%s disconnect failed", service,
+                                 exc_info=True)
+            cfg = dict(self.settings.get("integrations", {}))
+            cfg[service] = False
+            self.settings.set("integrations", cfg)
+            self._pending_integration_pick = None
+            self.db.audit("integration_oauth",
+                          f"service={service} disconnected=true")
+            self._chat_message(
+                "system",
+                f"Listo, ya no estoy conectado a tu {display}.", speak=True)
+            return True
+        match = _INTEGRATION_FORGET_RE.match(text)
+        if match:
+            service = match.group(1).lower()
+            display = self._integration_display(service)
+            try:
+                removed = self.secrets.delete_integration_oauth_client(service)
+            except Exception:
+                self.log.warning("%s client delete failed", service,
+                                 exc_info=True)
+                self._chat_message("system",
+                                   "No pude borrar las credenciales.",
+                                   speak=True)
+                return True
+            self.db.audit("integration_client",
+                          f"service={service} deleted="
+                          f"{str(bool(removed)).lower()}")
+            self._chat_message(
+                "system",
+                "Credenciales borradas." if removed
+                else "No tenia credenciales guardadas.", speak=True)
+            return True
+        return False
+
+    def after_integration_oauth(self, service: str) -> None:
+        """Paso final del 'conectar por cuenta' (lo llama el webserver).
+
+        La ventana del servicio ya concedio permiso y el token quedo
+        guardado: solo falta el DESTINO. Lo pregunto por el chat desde
+        un catalogo en vivo (bases puestas a disposicion en Notion,
+        listas de TickTick), eleccion por nombre, sin IDs a mano.
+        """
+        display = self._integration_display(service)
+        token = self.secrets.get_integration_secret(service)
+        if not token:
+            self._chat_message(
+                "system",
+                f"{display} quedo autorizado, pero no encontre el token de "
+                f"acceso; escribe 'conecta {service}' otra vez.", speak=True)
+            return
+        key = ("notion_data_source_id" if service == "notion"
+               else "ticktick_project_id")
+        try:
+            if service == "notion":
+                options = integrations_mod.list_notion_data_sources(token)
+            else:
+                options = integrations_mod.list_ticktick_projects(token)
+        except Exception as exc:
+            self.log.warning("%s catalog failed post-oauth", service,
+                             exc_info=True)
+            self._chat_message(
+                "system",
+                f"{display} quedo autorizado y guardado. No pude ver su "
+                f"catalogo ({str(exc)[:120]}); intenta 'sincroniza ahora' "
+                "y te digo exactamente lo que falta.", speak=True)
+            return
+        tasks = [o for o in options if o.get("kind") == "TASK"]
+        if service == "ticktick" and tasks:
+            options = tasks
+        integrations = dict(self.settings.get("integrations", {}))
+        if not options:
+            if service == "notion":
+                self._chat_message(
+                    "system",
+                    f"{display} quedo autorizado, pero no me compartiste "
+                    "ninguna base de datos. En la ventana de Notion existe "
+                    "el paso 'Seleccion de paginas': escribe "
+                    f"'conecta {service}' otra vez y elige ahi tu base de "
+                    "tareas; despues la elijo yo por nombre.", speak=True)
+            else:
+                self._chat_message(
+                    "system",
+                    "Listo: puedo sincronizar tu lista por defecto de "
+                    "TickTick (la de tareas). Prueba 'sincroniza ahora'.",
+                    speak=True)
+            return
+        current = str(integrations.get(key) or "")
+        if len(options) == 1:
+            option = options[0]
+            self._set_integration_target(service, key, option["id"])
+            self.db.audit("integration_target",
+                          f"service={service} auto=only-one")
+            self._chat_message(
+                "system",
+                f"Listo: {display} conectado ({option['name']}). Prueba "
+                "'sincroniza ahora'.", speak=True)
+            return
+        if current:
+            self._chat_message(
+                "system",
+                f"{display} quedo autorizado; mantengo la configuracion "
+                "que ya tenias. ", speak=True)
+            return
+        shown = options[:8]
+        lines = "\n".join(f"{i + 1}. {o['name']}"
+                          for i, o in enumerate(shown))
+        self._pending_integration_pick = {
+            "service": service, "key": key, "options": options}
+        self._chat_message(
+            "system",
+            f"{display} quedo conectado. Que destino sincronizo?\n"
+            f"{lines}"
+            + ("\n(tengo mas; respondeme por nombre)"
+               if len(options) > len(shown) else "")
+            + "\nResponde con el numero o el nombre (o 'ninguna' para "
+              "dejarlo sin destino).", speak=True)
+
+    def _handle_integration_pick(self, cleaned: str) -> None:
+        """Respuesta del usuario al 'que destino sincronizo?'."""
+        pending = self._pending_integration_pick
+        if not pending:
+            return
+        normalized = prompt.normalize(cleaned)
+        if normalized in {"no", "ninguna", "ninguno", "cancela", "cancelar",
+                          "deja asi", "dejalo", "nada"}:
+            self._pending_integration_pick = None
+            display = self._integration_display(pending["service"])
+            self._chat_message(
+                "system",
+                f"Vale, {display} queda autorizado pero sin destino; escribe "
+                f"'conecta {pending['service']}' cuando quieras elegir.",
+                speak=True)
+            return
+        chosen: dict | None = None
+        digits = re.match(r"^\s*(?:la\s+|el\s+)?(?:lista\s+|opcion\s+|base\s+)?"
+                          r"(\d+)", cleaned, re.IGNORECASE)
+        if digits:
+            index = int(digits.group(1)) - 1
+            if 0 <= index < len(pending["options"]):
+                chosen = pending["options"][index]
+        else:
+            candidate = prompt.normalize(cleaned)
+            for option in pending["options"]:
+                name = prompt.normalize(option.get("name", ""))
+                if name and (name == candidate or name in candidate
+                             or candidate in name):
+                    chosen = option
+                    break
+        if not chosen or not chosen.get("id"):
+            self._chat_message(
+                "system",
+                "No te entendi: respondeme el numero o el nombre de la "
+                "lista (o 'ninguna').", speak=True)
+            return
+        self._pending_integration_pick = None
+        self._set_integration_target(pending["service"], pending["key"],
+                                     chosen["id"])
+        self.db.audit("integration_target",
+                      f"service={pending['service']} pick=true")
+        self._chat_message(
+            "system",
+            f"Listo: uso '{chosen['name']}'. Prueba 'sincroniza ahora'.",
+            speak=True)
 
     # -- comandos de biblioteca ---------------------------------------------
     def _spotify_library_command(self, text: str) -> bool:
