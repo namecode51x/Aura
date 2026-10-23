@@ -124,7 +124,12 @@ class OverlayRectTests(unittest.TestCase):
 
         screen = FakeScreen(QRect(0, 0, 1920, 1080),
                             QRect(0, 0, 1920, 1032))
-        with mock.patch.object(ov, 'pick_screen', lambda mode: screen):
+        # dock determinista: el hueco real entre botones de apps y bandeja
+        # depende del taskbar FISICO de la maquina (Win11/Server/traylab);
+        # se stuba None para probar SIEMPRE el desenlace clasico (margen).
+        with mock.patch.object(ov, 'pick_screen', lambda mode: screen), \
+                mock.patch.object(ov, 'taskbar_dock',
+                                  lambda m, dpr: None):
             rect = ov.overlay_rect(self._cfg('taskbar'))
         self.assertEqual(rect.width(), 120)
         self.assertEqual(rect.height(), 32)
