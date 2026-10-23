@@ -1,0 +1,102 @@
+# Release automatico de AURA Desktop.
+#
+# Al pushear un tag `vX.Y.Z(-sufijo)`, se corre LA SUITE COMPLETA (gate
+# profesional: no sale un release si algo rompe) y se publican tres
+# assets en el GitHub Release:
+#   - aura-update.zip          paquete que COME el updater de AURA
+#                              (raiz del zip: aura/, scripts/,
+#                              requirements.txt) — el usuario conectado
+#                              recibe "hay actualizacion" -> baja ->
+#                              swap en el proximo boot. SIN reinstalar
+#                              el setup nunca.
+#   - Aura-Desktop-Setup-<tag>.zip   setup completo (instalador
+#                              scripts/install.ps1 + fuente) para
+#                              instalar AURA desde cero.
+#   - manifest.json            version + url del paquete + sha256.
+#                              La URL que recibe el usuario es la
+#                              alias ESTABLE
+#                              .../releases/latest/download/manifest.json
+#                              — nunca cambia, siempre apunta al
+#                              ultimo release publicado asi el
+#                              updater no necesita reconfigurarse.
+#
+# Para publicar: bump de aura/version.py, commit, y
+#   git tag v<VERSION>; git push origin v<VERSION>
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dependencias
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+
+      - name: El tag debe coincidir con aura/version.py
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          python -c "import sys; sys.path.insert(0, '.'); from aura.version import VERSION; from aura.updater import parse_version; ok = parse_version('$tag') == parse_version(VERSION); print(f'tag=$tag version={VERSION}'); sys.exit(0 if ok else 2)"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "El tag no coincide con aura/version.py. Haz bump de VERSION, commit, y etiqueta de nuevo (git tag v<VERSION>)."
+          }
+
+      - name: Suite completa antes de publicar (gate)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
+        run: python -m pytest tests -q
+
+      - name: Paquete de actualizacion (aura-update.zip)
+        shell: pwsh
+        run: |
+          git archive HEAD aura scripts requirements.txt -o aura-update.zip
+          $hash = (Get-FileHash -Algorithm SHA256 aura-update.zip).Hash.ToLower()
+          "AURA_UPDATE_SHA256=$hash" >> $env:GITHUB_ENV
+          Write-Host "sha256: $hash"
+
+      - name: Paquete de instalacion (setup)
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          git archive HEAD -o "Aura-Desktop-Setup-$tag.zip"
+          Write-Host "setup: Aura-Desktop-Setup-$tag.zip"
+
+      - name: manifest.json (alias estable del updater)
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = python -c "import sys; sys.path.insert(0, '.'); from aura.version import VERSION; print(VERSION)"
+          $manifest = [ordered]@{
+            version = "$ver"
+            url = "https://github.com/${{ github.repository }}/releases/latest/download/aura-update.zip"
+            sha256 = "$env:AURA_UPDATE_SHA256"
+            notes = "AURA Desktop $tag"
+          }
+          ($manifest | ConvertTo-Json) | Set-Content manifest.json -Encoding utf8
+          Get-Content manifest.json
+
+      - name: Publicar el release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            aura-update.zip
+            Aura-Desktop-Setup-${{ github.ref_name }}.zip
+            manifest.json

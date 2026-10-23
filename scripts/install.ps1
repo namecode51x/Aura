@@ -6,8 +6,11 @@
 #      "installed mode" and the updater is allowed to swap updates there)
 #   2) finds a working Python 3 (py launcher, python.org install, ...)
 #   3) creates %LOCALAPPDATA%\Programs\AURA Desktop\.venv and installs deps
-#   4) optionally writes the update manifest URL into
-#      %LOCALAPPDATA%\AURA Desktop\settings.json (update.url)
+#   4) writes the update manifest URL into
+#      %LOCALAPPDATA%\AURA Desktop\settings.json (update.url): por defecto
+#      el manifest ESTABLE del ultimo release de GitHub, asi las versiones
+#      nuevas llegan solas (tray/chat -> download -> swap al proximo boot)
+#      sin volver a correr el setup. -UpdateUrl "" para apagarlo.
 #   5) creates the Start Menu shortcut (+ optional Desktop shortcut and
 #      autostart entry). Shortcuts run .venv\Scripts\pythonw.exe with
 #      run_aura.py, which applies staged updates before importing the app.
@@ -24,7 +27,11 @@ param(
     [switch]$Desktop,
     [switch]$Launch,
     [switch]$Kokoro,
-    [string]$UpdateUrl = "",
+    # Updates AUTOMATICOS por defecto: manifest ESTABLE del ultimo release
+    # (alias latest/download de GitHub, siempre vigente). Instalar una vez
+    # y las siguientes versiones llegan solas ( updater: tray + chat ->
+    # download -> swap en el proximo boot ). Pasa -UpdateUrl "" para apagar.
+    [string]$UpdateUrl = "https://github.com/namecode51x/Aura/releases/latest/download/manifest.json",
     [string]$Python = ""
 )
 

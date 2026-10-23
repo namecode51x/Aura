@@ -117,15 +117,43 @@ título, descripción, fecha y estado.
 
 ## Setup (instalador)
 
+### Instalar desde GitHub Releases (recomendado, sin GitHub)
+
+1. Ve a la pagina de releases del repo:
+   `https://github.com/namecode51x/Aura/releases`
+2. Descarga el asset **`Aura-Desktop-Setup-vX.Y.Z.zip`** de la ultima version.
+3. Boton derecho -> Extraer todo.
+4. En la carpeta extraida:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Desktop -Autostart
+```
+
+Listo: ahi queda instalado PARA SIEMPRE. El instalador ya deja configurado
+el manifest ESTABLE de releases de GitHub, asi que **las versiones nuevas
+llegan A SOLAS** (globito en la bandeja + mensaje del chat -> descarga
+verificada por sha256 -> swap en el proximo arranque). Nunca mas corras el
+setup de nuevo salvo que quieras.
+
+El pipeline que publica esos assets vive en
+`.github/workflows/release.yml`: corre LA SUITE COMPLETA antes de
+publicar (no sale un release roto), empaqueta `aura-update.zip` (lo que
+come el updater), el setup completo y un `manifest.json` con version +
+sha256. Para sacar version nueva: bump de `aura/version.py`, commit, y
+`git tag vX.Y.Z && git push origin vX.Y.Z` — el resto es automatico.
+
+### Instalar desde el repo (desarrollador o copia local)
+
 La forma "app de escritorio" de siempre:
 
 ```powershell
 # instala en %LOCALAPPDATA%\Programs\AURA Desktop (app + .venv + accesos directos)
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 
-# extra: acceso en el Escritorio, arrancar con Windows, y el manifest de updates del servidor
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Desktop -Autostart `
-    -UpdateUrl "https://ejemplo.com/aura-manifest.json"
+# extra: acceso en el Escritorio, arrancar con Windows y el manifest de updates
+# (por defecto ya apunta al manifest estable de GitHub Releases; -UpdateUrl ""
+# para apagar los updates automaticos)
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Desktop -Autostart
 ```
 
 Lo que hace de verdad: copia el código a `Programs\AURA Desktop\app`
