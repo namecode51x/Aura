@@ -657,6 +657,11 @@ class ConnectionWaveManager(QObject):
             window.hide()
             window.close()
             window.deleteLater()
+        # El wave pinta pantallas completas 2,5 s: soltar sus ciclos de
+        # crear pintura/pixmaps YA, o el recolector los retiene hasta muy
+        # despues (RAM residente inflada justo tras cada arranque).
+        import gc
+        gc.collect()
 
     def active_window_count(self) -> int:
         return sum(1 for window in self._windows if not window.isHidden())

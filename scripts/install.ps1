@@ -149,8 +149,17 @@ function New-Shortcut {
 }
 
 Write-Host "-- creando accesos directos..." -ForegroundColor Yellow
-$pythonw = "$venvDir\Scripts\pythonw.exe"
-$scriptArgs = "`"$appRoot\run_aura.py`""
+# Interprete BASE (el `home` de pyvenv.cfg) + scripts/boot_aura.py: el .lnk
+# ya no apunta al shim del venv (que dejaba un pythonw extra residente por
+# lanzamiento). Stub monta sys.path del venv y corre run_aura en su proceso.
+$pycfg = (Select-String -Path (Join-Path $venvDir "pyvenv.cfg") `
+    -Pattern '^\s*home\s*=\s*(.+)$').Matches[0].Groups[1].Value.Trim()
+$pythonw = Join-Path $pycfg "pythonw.exe"
+if (-not (Test-Path $pythonw)) {
+    Write-Warning "pythonw base no encontrado ($pycfg); fallback al shim del venv."
+    $pythonw = "$venvDir\Scripts\pythonw.exe"
+}
+$scriptArgs = "`"$appRoot\scripts\boot_aura.py`""
 $auraIcon = "$appRoot\assets\logo.ico"      # logo real de AURA, no el de python
 $startMenu = [Environment]::GetFolderPath("Programs")
 $desktopFolder = [Environment]::GetFolderPath("Desktop")

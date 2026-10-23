@@ -92,8 +92,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "edge_speed": 1.0,                  # 0.5 .. 2.0
     "edge_pitch": 0.0,                  # Hz sobre la voz base, -50 .. 50
     "tts_volume": 1.0,                  # 0 .. 1
-    "tts_warmup": True,                 # carga el motor al arrancar: la primera frase no espera
-    "tts_idle_release_seconds": 600.0,  # 10 min sin hablar antes de soltar el motor (recrear Kokoro cuesta ~5 s)
+    "tts_warmup": False,  # Precarga del motor de voz: costaba ~170 MB privados SIEMPRE residente; off arranca ligero (la 1ra frase tarda ~5 s una vez por sesion). Kokoro se libera en idle igualmente (tts_idle_release_seconds)                 # carga el motor al arrancar: la primera frase no espera
+    "tts_idle_release_seconds": 240.0,  # 4 min sin hablar antes de soltar el motor (recrear Kokoro cuesta ~5 s); antes 600 — retenia el modelo pesado en RAM 10 min
     # ---- provedores de voz extra (activos con su clave/modelo) --------------
     "elevenlabs_voice": "21m00Tcm4TlvDq8ikWAM",   # Rachel, voz publica de ElevenLabs
     "elevenlabs_model": "eleven_multilingual_v2",

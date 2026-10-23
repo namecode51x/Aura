@@ -278,6 +278,7 @@ class AuraApp:
         self._start_overlay()          # animacion de voz (proceso aparte)
         self.tray.start()
         self._late(1500, self._log_hotkey_registration)
+        self._late(25000, self._trim_resident_memory)
         if self.settings.get("tts_warmup", True):
             self._late(2500, self._warm_voice)
         if self.args.show_window:
@@ -296,6 +297,28 @@ class AuraApp:
         # main thread parks here; worker threads wake it on exit
         self._shutdown_event.wait()
         self._shutdown()
+
+    def _trim_resident_memory(self) -> None:
+        """Recorta la RAM residente tras el boot (25 s: onda y barra listas).
+
+        PySide6+numpy dejan paginas sucias (buffers de supersample de la
+        sombra, tiles del wave) que el recolector suelta pero el working
+        set no devuelve: el usuario ve memoria inflada en Task Manager.
+        gc + SetProcessWorkingSetSize(-1,-1) la devuelve al sistema.
+        """
+        import gc
+
+        gc.collect()
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                kernel32 = ctypes.windll.kernel32
+                kernel32.SetProcessWorkingSetSize(
+                    kernel32.GetCurrentProcess(), -1, -1)
+                self.log.info("resident memory trimmed after boot")
+            except Exception:
+                self.log.warning("working set trim failed", exc_info=True)
 
     def _start_overlay(self) -> None:
         """Lanza el overlay de audio: proceso aparte, invisible hasta que Aura habla.
