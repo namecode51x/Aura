@@ -1,1 +1,1 @@
-VERSION = "0.6.0-updates"
+VERSION = "0.6.1"
