@@ -1,0 +1,26 @@
+{
+  "name": "Aprobar una carpeta para el índice",
+  "description": "Añade una carpeta (con ruta completa) a tu índice local de archivos. Los próximos re-indexados leerán sus documentos de texto. Requiere tu confirmación por escrito; la voz sola no puede aprobar carpetas.",
+  "aliases": {
+    "es": ["aprueba la carpeta", "indexa la carpeta", "agrega carpeta al índice"],
+    "en": ["approve folder", "add folder to knowledge index"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Ruta completa de la carpeta (ej. C:/Proyectos/Algo).",
+        "minLength": 2,
+        "maxLength": 300
+      }
+    },
+    "required": ["path"],
+    "additionalProperties": false
+  },
+  "risk_level": 1,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "timeout_seconds": 10,
+  "network_domains": []
+}

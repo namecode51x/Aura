@@ -1,0 +1,19 @@
+{
+  "name": "Borrar todo el índice local",
+  "description": "Vacía por completo el índice de tus carpetas aprobadas: quita las aprobaciones y borra por completo el texto indexado. Tus archivos reales nunca se tocan. Requiere tu confirmación por escrito.",
+  "aliases": {
+    "es": ["borra el índice", "vacia el índice", "borra el índice de archivos"],
+    "en": ["clear knowledge index", "wipe local index"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+  },
+  "risk_level": 1,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "timeout_seconds": 10,
+  "network_domains": []
+}
