@@ -14,6 +14,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Optional
 
+from aura.db import MAX_INFERRED_ITEMS
+
 BUILTIN_TASK_RULE = (
     "Cuando el usuario pida crear, organizar, programar, actualizar o "
     "completar una tarea, actualizar TickTick y Notion cuando ambas "
@@ -73,12 +75,41 @@ _FORGET_RE = re.compile(
     r"^\s*(?:olvida|borra|elimina)\s+(?:que\s+)?(?P<content>.+?)\s+"
     r"(?:de|en)\s+(?:(?:tu|mi)\s+)?memoria(?:\s+bro)?\s*[.!?]*\s*$"
 )
+# Buscar en lo que YA hablamos (memoria episodica, no solo hechos).
+_CONVERSATION_SEARCH_RE = re.compile(
+    r"^\s*(?:que\s+)?(?:hablamos|hemos\s+hablado)\s+(?:de|sobre)\s+"
+    r"(?P<content>.+?)\s*[.!?]*\s*$|"
+    r"^\s*(?:te\s+)?(?:acuerdas|recuerdas)\s+(?:cuando\s+)?"
+    r"(?:lo\s+que\s+)?(?:hablamos|te\s+(?:dije|comente))\s+(?:de|sobre)\s+"
+    r"(?P<asked>.+?)\s*[.!?]*\s*$|"
+    r"^\s*busca\s+en\s+(?:nuestras?\s+)?"
+    r"(?:conversaciones|chats?|historial)\s+(?:(?:sobre|de)\s+)?"
+    r"(?P<in_history>.+?)\s*[.!?]*\s*$"
+)
+# Borrado de memoria: el historial de charla y la memoria completa se
+# separan a proposito (uno es evidencia, el otro son hechos aprendidos).
+_WIPE_CHAT_RE = re.compile(
+    r"^\s*(?:borra(?:me)?|elimina(?:me)?|limpia(?:me)?)\s+"
+    r"(?:el\s+|mi\s+|tus\s+|nuestras\s+|todas\s+(?:nuestras\s+)?)?"
+    r"(?:historial(?:\s+de\s+(?:conversaciones|chats?))?|"
+    r"conversaciones|chats?)\s*[.!?]*\s*$"
+)
+_WIPE_ALL_RE = re.compile(
+    r"^\s*(?:borra(?:me)?|elimina(?:me)?|olvida(?:te)?)\s+"
+    r"(?:toda\s+(?:tu|mi)\s+memoria|todo\s+lo\s+que\s+(?:recuerdas|sabes)"
+    r"(?:\s+de\s+mi)?|todo)\s*[.!?]*\s*$"
+)
+# Ademas de la primera persona (lo que escribe el usuario) se reconocen
+# las formas en tercera persona que produce la extraccion automatica
+# ("Prefiere...", "Trabaja en...").
 _PREFERENCE_RE = re.compile(
-    r"\b(?:prefiero|me\s+gusta|no\s+me\s+gusta|llamame|mi\s+nombre\s+es|"
-    r"quiero\s+que\s+me\s+llames)\b"
+    r"\b(?:prefiero|prefiere|me\s+gusta|le\s+gusta|no\s+le\s+gusta|"
+    r"odia|evita|no\s+me\s+gusta|llamame|mi\s+nombre\s+es|"
+    r"se\s+llama|su\s+nombre\s+es|quiero\s+que\s+me\s+llames)\b"
 )
 _PROJECT_RE = re.compile(
-    r"\b(?:mi\s+proyecto|estoy\s+trabajando\s+en|proyecto\s+actual)\b"
+    r"\b(?:mi\s+proyecto|su\s+proyecto|estoy\s+trabajando\s+en|"
+    r"trabaja\s+en|proyecto\s+actual)\b"
 )
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
 
@@ -129,6 +160,20 @@ def parse_memory_command(text: str) -> MemoryCommand | None:
         if action_text:
             return MemoryCommand("save_then_act", action_text, action_text)
 
+    wipe_chat = _WIPE_CHAT_RE.fullmatch(normalized)
+    if wipe_chat:
+        return MemoryCommand("wipe", "chat")
+    if _WIPE_ALL_RE.fullmatch(normalized):
+        return MemoryCommand("wipe", "all")
+
+    match = _CONVERSATION_SEARCH_RE.fullmatch(normalized)
+    if match:
+        group = next((name for name in ("content", "asked", "in_history")
+                      if match.group(name) is not None), "")
+        query = _original_capture(raw, offsets, *match.span(group))
+        if query:
+            return MemoryCommand("search_conversations", query)
+
     if _LIST_RE.fullmatch(normalized):
         return MemoryCommand("list")
     if _ACTIVITY_RE.fullmatch(normalized):
@@ -173,6 +218,7 @@ class MemoryItem:
     active: bool
     created_at: float
     updated_at: float
+    source: str = ""
 
 
 @dataclass
@@ -201,15 +247,75 @@ class MemoryStore:
                 "1, ?, ?)", (BUILTIN_TASK_RULE, now, now))
 
     # -- CRUD ------------------------------------------------------------------
-    def add(self, kind: str, content: str, approved: bool = True) -> int:
+    def add(self, kind: str, content: str, approved: bool = True,
+            source: str = "") -> int:
         if kind not in KINDS:
             raise ValueError(f"kind invalido: {kind}")
         content = self._validate_content(content)
         now = time.time()
         return self.db.execute(
             "INSERT INTO preferences (kind, content, status, active, "
-            "created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)",
-            (kind, content, "approved" if approved else "inferred", now, now))
+            "created_at, updated_at, source) VALUES (?, ?, ?, 1, ?, ?, ?)",
+            (kind, content, "approved" if approved else "inferred", now, now,
+             (source or "").strip()[:80]))
+
+    # -- memoria semantica automatica ---------------------------------------
+    def add_inferred_facts(self, facts: list[str],
+                           source: str = "charla") -> int:
+        """Guarda hechos aprendidos de la charla, sin duplicar ni crecer sin tope."""
+        saved = 0
+        existing = [self._normalized_content(item.content)
+                    for item in self.items(active_only=True)]
+        for fact in facts or []:
+            try:
+                content = self._validate_content(fact)
+            except ValueError:
+                continue
+            normalized = self._normalized_content(content)
+            if any(self._same_fact(normalized, other) for other in existing):
+                continue
+            self.add(infer_kind(content), content, approved=False,
+                     source=source)
+            existing.append(normalized)
+            saved += 1
+        if saved:
+            self._trim_inferred()
+        return saved
+
+    @staticmethod
+    def _same_fact(left: str, right: str) -> bool:
+        if not left or not right:
+            return False
+        if left == right:
+            return True
+
+        def tokens(text: str) -> set[str]:
+            return {word.strip(".,;:!?¡¿\"'()[]") for word in text.split()
+                    if word.strip(".,;:!?¡¿\"'()[]")}
+
+        left_tokens, right_tokens = tokens(left), tokens(right)
+        if not left_tokens or not right_tokens:
+            return False
+        overlap = (len(left_tokens & right_tokens)
+                   / len(left_tokens | right_tokens))
+        return overlap >= 0.70
+
+    def _trim_inferred(self) -> None:
+        rows = self.db.query(
+            "SELECT id FROM preferences WHERE status='inferred' "
+            "ORDER BY updated_at DESC")
+        for row in rows[MAX_INFERRED_ITEMS:]:
+            self.db.execute("DELETE FROM preferences WHERE id=?", (row["id"],))
+
+    def wipe(self) -> int:
+        """Borra TODO lo aprendido (hechos aprobados e inferidos + acciones)."""
+        rows = self.db.query(
+            "SELECT COUNT(*) AS n FROM preferences WHERE kind!='task_rule'")
+        total = rows[0]["n"] if rows else 0
+        self.db.execute("DELETE FROM preferences")
+        self.db.execute("DELETE FROM memory_actions")
+        self.seed_builtin_rules()
+        return total
 
     def remember(self, content: str) -> tuple[int, bool]:
         """Persist an explicitly approved memory; return (item id, created)."""
@@ -220,12 +326,14 @@ class MemoryStore:
                 return item.id, False
         return self.add(infer_kind(content), content, approved=True), True
 
-    def relevant_items(self, query: str, limit: int = 4) -> list[MemoryItem]:
+    def relevant_items(self, query: str, limit: int = 4,
+                       include_inferred: bool = False) -> list[MemoryItem]:
         """Return global preferences plus lexical matches for this request."""
         if limit <= 0:
             return []
         all_approved = [
-            item for item in self.items(active_only=True) if item.approved
+            item for item in self.items(active_only=True)
+            if item.approved or include_inferred
         ]
         global_items = [
             item for item in all_approved
@@ -378,7 +486,8 @@ class MemoryStore:
         sql += " ORDER BY updated_at DESC"
         return [MemoryItem(r["id"], r["kind"], r["content"],
                            r["status"] == "approved", bool(r["active"]),
-                           r["created_at"], r["updated_at"])
+                           r["created_at"], r["updated_at"],
+                           r["source"] if "source" in r.keys() else "")
                 for r in self.db.query(sql, tuple(params))]
 
     @staticmethod

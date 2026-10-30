@@ -154,7 +154,9 @@ class MemoryCommandAppTests(unittest.TestCase):
         app = AuraApp.__new__(AuraApp)
         app.SETTINGS_COMMANDS = set()
         app.brain = SimpleNamespace(secret_command=lambda _text:
-                                    SimpleNamespace(handled=False))
+                                    SimpleNamespace(handled=False),
+                                    remember=Mock(), recall=None,
+                                    conversation=SimpleNamespace(clear=Mock()))
         app.memory = self.store
         app._chat_message = Mock()
         app._audit = Mock()
@@ -257,6 +259,139 @@ class MemoryCommandAppTests(unittest.TestCase):
         self.assertEqual(recorded[0].action, "task_created")
         self.assertEqual(recorded[0].subject, "plan gimnasio")
         self.assertEqual(app.tasks.list_pending()[0].title, "plan gimnasio")
+
+
+class MemoryWipeTests(unittest.TestCase):
+    """Borrar memoria: dos pasos, y cada alcance dice la verdad."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        from aura import config
+        from aura.db import Database
+
+        self.tmp = tempfile.TemporaryDirectory()
+        config.set_data_dir_for_tests(Path(self.tmp.name))
+        self.db = Database(config.db_path())
+        self.store = memory.MemoryStore(self.db)
+        self.app = AuraApp.__new__(AuraApp)
+        self.app.db = self.db
+        self.app.memory = self.store
+        self.app.brain = SimpleNamespace(
+            recall=None, conversation=SimpleNamespace(clear=Mock()))
+        self.app._chat_message = Mock()
+        self.app._audit = Mock()
+        self.app._fact_turns = 4
+        self.app.log = Mock()
+
+    def tearDown(self):
+        self.db.close()
+        config.set_data_dir_for_tests(None)
+        self.tmp.cleanup()
+
+    def test_wipe_asks_before_deleting(self):
+        self.app._handle_memory_command(memory.MemoryCommand("wipe", "all"))
+        self.assertEqual(self.app._pending_memory_wipe, "all")
+        self.assertIn("no se puede deshacer",
+                      self.app._chat_message.call_args[0][1].lower())
+        self.db.add_message("user", "hola")
+        self.assertEqual(self.db.message_stats()["total"], 1)   # no borro nada
+
+    def test_wipe_can_be_declined(self):
+        self.app._pending_memory_wipe = "all"
+        self.assertTrue(self.app._handle_memory_wipe_answer("mejor no"))
+        self.assertIsNone(self.app._pending_memory_wipe)
+
+    def test_talking_about_something_else_cancels_the_confirmation(self):
+        self.app._pending_memory_wipe = "all"
+        self.assertFalse(self.app._handle_memory_wipe_answer("que hora es"))
+        self.assertIsNone(self.app._pending_memory_wipe)
+
+    def test_wipe_all_erases_messages_facts_and_short_term_memory(self):
+        self.db.add_message("user", "charla vieja")
+        self.store.add_inferred_facts(["Prefiere respuestas cortas"])
+        self.app._wipe_memory("all")
+        self.assertEqual(self.db.message_stats()["total"], 0)
+        self.assertEqual(self.store.items(kind="preference"), [])
+        self.app.brain.conversation.clear.assert_called_once()
+        self.assertIn("Empezamos de cero",
+                      self.app._chat_message.call_args[0][1])
+
+    def test_wipe_chat_keeps_saved_facts(self):
+        self.db.add_message("user", "charla vieja")
+        item = self.store.add("preference", "prefiero respuestas cortas")
+        self.app._wipe_memory("chat")
+        self.assertEqual(self.db.message_stats()["total"], 0)
+        self.assertEqual(len(self.store.items(kind="preference")), 1)
+        self.assertEqual(self.store.items(kind="preference")[0].id, item)
+
+    def test_conversation_search_reports_honestly_when_empty(self):
+        self.app._reply_conversation_search("ornitorrinco")
+        message = self.app._chat_message.call_args[0][1]
+        self.assertIn("No encontré nada", message)
+
+    def test_conversation_search_finds_old_turns(self):
+        from aura.recall import ConversationRecall
+
+        self.db.add_message("user", "la reunion con Ana es el martes")
+        self.app.brain.recall = ConversationRecall(self.db)
+        self.app._reply_conversation_search("cuando es la reunion con ana")
+        message = self.app._chat_message.call_args[0][1]
+        self.assertIn("Ana", message)
+        self.assertIn("De nuestras conversaciones", message)
+
+
+class FactLearningTriggerTests(unittest.TestCase):
+    """El aprendizaje automatico corre cada N turnos, nunca de mas."""
+
+    class NoThread:
+        def __init__(self, target=None, name=None, daemon=None):
+            self.target = target
+
+        def start(self):
+            FactLearningTriggerTests.started += 1
+
+    started = 0
+
+    def _app(self, config_dict, has_brain=True):
+        app = AuraApp.__new__(AuraApp)
+        app.settings = SimpleNamespace(
+            get=lambda key, default=None: config_dict
+            if key == "memory" else default)
+        app.brain = SimpleNamespace(
+            llm=SimpleNamespace(has_brain=lambda: has_brain))
+        app._facts_running = False
+        app._fact_turns = 0
+        app.log = Mock()
+        return app
+
+    def setUp(self):
+        FactLearningTriggerTests.started = 0
+
+    def test_learns_every_batch_of_turns(self):
+        app = self._app({"auto_facts": True, "fact_batch": 2})
+        with patch("aura.app.threading.Thread", self.NoThread):
+            app._maybe_learn_facts()
+            self.assertEqual(self.started, 0)
+            app._maybe_learn_facts()
+        self.assertEqual(self.started, 1)
+        self.assertEqual(app._fact_turns, 0)
+
+    def test_disabled_in_settings_never_learns(self):
+        app = self._app({"auto_facts": False, "fact_batch": 2})
+        with patch("aura.app.threading.Thread", self.NoThread):
+            for _ in range(5):
+                app._maybe_learn_facts()
+        self.assertEqual(self.started, 0)
+
+    def test_without_brain_never_learns(self):
+        app = self._app({"auto_facts": True, "fact_batch": 2},
+                        has_brain=False)
+        with patch("aura.app.threading.Thread", self.NoThread):
+            for _ in range(5):
+                app._maybe_learn_facts()
+        self.assertEqual(self.started, 0)
 
 
 if __name__ == "__main__":

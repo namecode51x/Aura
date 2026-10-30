@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import parse_qs, urlsplit
 
+from aura import persona
+
 log = logging.getLogger("aura.web")
 
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -134,6 +136,14 @@ class WebBridge:
     def listening(self, on: bool) -> None:
         """Drive the mic indicator while STT is listening."""
         self.broadcast.send("listening", {"on": bool(on)})
+
+    def activity(self, item: dict) -> None:
+        """Compact live activity feed (work steps, narration, proactive)."""
+        self.broadcast.send("activity", dict(item or {}))
+
+    def narration(self, line: str) -> None:
+        """Live narration status line (separate from the hotkey status)."""
+        self.broadcast.send("narration", {"line": line or ""})
 
     # -- "abrir chat": el navegador del usuario (SIN WebView2) -----------------
     def open_or_wake(self) -> None:
@@ -327,6 +337,9 @@ class Handler(BaseHTTPRequestHandler):
                 "brain_ready": self.server.bridge.app.brain_ready})
         elif path == "/api/integrations":
             self._integration_status(self.server.bridge.app)
+        elif path == "/api/pronunciations":
+            self._send_json({"items": self.server.bridge.app.
+                             _pronunciation_store().entries()})
         else:
             self._send_error_json(404, "no existe")
 
@@ -355,8 +368,24 @@ class Handler(BaseHTTPRequestHandler):
             bridge.app.stop_voice()
             self._send_204()
         elif path == "/api/test_voice":
-            bridge.app.tts.say("Hola, soy Aura. ¿Se escucha bien mi voz?")
+            # Audicion de voz: texto opcional (max 300, se normaliza para
+            # hablar), la frase de siempre si no se mando nada.
+            sample = (payload.get("text") or "").strip()
+            if len(sample) > 300:
+                self._send_error_json(400, "texto muy largo")
+                return
+            spoken = (persona.spoken_version(sample, max_sentences=2)
+                      if sample
+                      else "Hola, soy Aura. ¿Se escucha bien mi voz?")
+            bridge.app.tts.say(spoken or
+                               "Hola, soy Aura. ¿Se escucha bien mi voz?")
             self._send_204()
+        elif path == "/api/persona_reset":
+            bridge.app.reset_persona()
+            self._send_204()
+        elif path == "/api/pronunciations":
+            self._pronunciations(bridge, payload)
+            return
         elif path == "/api/window":
             # NO-OP honesto: la ventana WebView2 fue eliminada (la barra es
             # nativa). El endpoint queda para no romper pestañas del
@@ -382,7 +411,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             allowed = {"ui_mode", "theme", "voice_color", "hotkey", "voice_muted_user",
                        "tts_engine", "edge_voice", "edge_speed", "edge_pitch",
-                       "tts_volume", "overlay_enabled", "overlay_style",
+                       "tts_volume", "tts_slow_for_clarity",
+                       "voice_reply_style", "persona_sociability",
+                       "persona_humor",
+                       "overlay_enabled", "overlay_style",
                        "overlay_position", "overlay_color", "overlay_screen",
                        "user_name", "persona_prompt", "voice_input_mode",
                        "voice_hotkey", "push_to_talk_enabled",
@@ -401,6 +433,10 @@ class Handler(BaseHTTPRequestHandler):
                      "overlay_screen": ("primary", "cursor"),
                      "tts_engine": ("edge", "sapi", "kokoro",
                                     "elevenlabs", "openai", "piper"),
+                     "voice_reply_style": ("short", "chatty"),
+                     "persona_sociability": ("reserved", "normal",
+                                             "expressive"),
+                     "persona_humor": ("off", "light", "normal"),
                      "voice_input_mode": ("off", "push_to_talk",
                                           "wake_word"),
                      "search_provider": ("groq",),
@@ -435,6 +471,7 @@ class Handler(BaseHTTPRequestHandler):
                 value = bool(value)
             if key in ("voice_muted_user", "push_to_talk_enabled",
                        "wake_word_enabled", "power_commands_enabled",
+                       "tts_slow_for_clarity",
                        "connection_wave_enabled", "connection_wave_sound",
                        "connection_wave_status_text") \
                     and not isinstance(value, bool):
@@ -784,6 +821,34 @@ class Handler(BaseHTTPRequestHandler):
             }
             for service in ("notion", "ticktick")
         }
+
+    def _pronunciations(self, bridge, payload: dict) -> None:
+        """GET: lista del diccionario; POST: alta/baja (Ajustes)."""
+        app = bridge.app
+        action = (payload.get("action") or "").strip().lower()
+        if action in ("", "list"):
+            self._send_json({"items": app._pronunciation_store().entries()})
+            return
+        term = (payload.get("term") or "").strip()
+        spoken = (payload.get("spoken") or "").strip()
+        if action == "set":
+            if not term or not spoken:
+                self._send_error_json(400, "faltan term y spoken")
+                return
+            try:
+                app._pronunciation_store().set_term(term, spoken)
+            except ValueError as exc:
+                self._send_error_json(400, str(exc))
+                return
+            app.db.audit("pronunciation", "set_term")
+            self._send_json({"ok": True})
+            return
+        if action == "delete":
+            deleted = app._pronunciation_store().delete_term(term)
+            app.db.audit("pronunciation", "delete_term")
+            self._send_json({"ok": True, "deleted": bool(deleted)})
+            return
+        self._send_error_json(400, "accion no permitida")
 
     def _api_key(self, bridge, payload: dict) -> None:
         """Guarda o borra una clave de IA desde el panel de ajustes.

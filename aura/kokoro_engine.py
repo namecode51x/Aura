@@ -117,6 +117,9 @@ class KokoroEngine:
         except (TypeError, ValueError):
             speed = 1.0
         speed = min(2.0, max(0.5, speed))
+        if bool(self.settings.get("tts_slow_for_clarity")):
+            # Preset "habla clara": un pelin mas lento (inteligibilidad).
+            speed = max(0.5, min(2.0, round(speed * 0.92, 3)))
         try:
             volume = max(0.0, min(1.0,
                                   float(self.settings.get("tts_volume")

@@ -59,6 +59,9 @@ class EdgeEngine:
         self._stop = threading.Event()
         self._stream: Any = None
         self._analyzer = AudioAnalyzer(bands=7)
+        # Per-utterance volume (proactive lines). None = use settings; the
+        # SpeechWorker clears it right after runAndWait().
+        self.volume_override: float | None = None
 
     # -- contrato duck-type usado por SpeechWorker -----------------------------
     def say(self, text: str) -> None:
@@ -145,11 +148,19 @@ class EdgeEngine:
             return max(lo, min(hi, value))
 
         voice = str(self.settings.get('edge_voice') or DEFAULT_VOICE).strip()
+        volume = num('tts_volume', 1.0, 0.0, 1.0)
+        if self.volume_override is not None:
+            volume = max(0.0, min(1.0, float(self.volume_override)))
+        speed = num('edge_speed', 1.0, 0.5, 2.0)
+        if bool(self.settings.get('tts_slow_for_clarity')):
+            # Preset "habla clara": 8% mas lento a proposito (inteligibilidad
+            # sobre velocidad); nunca baja del minimo del motor.
+            speed = max(0.5, round(speed * 0.92, 3))
         return VoiceOptions(
             voice=voice,
-            speed=num('edge_speed', 1.0, 0.5, 2.0),
+            speed=speed,
             pitch=num('edge_pitch', 0.0, -50.0, 50.0),
-            volume=num('tts_volume', 1.0, 0.0, 1.0))
+            volume=volume)
 
     def _produce(self, provider: TTSProvider, sentences: list,
                  out: 'queue.Queue[Any]') -> None:

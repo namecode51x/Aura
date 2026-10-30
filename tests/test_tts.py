@@ -153,15 +153,37 @@ class SpeechWorkerTests(unittest.TestCase):
         self.assertEqual(engine.spoken, ["uno"])
         self.assertGreaterEqual(engine.stops, 1)
 
+    def test_barge_in_drops_only_low_priority_items(self):
+        engine = self.make_engine()
+        worker = self._worker(engine, [])
+        worker._queue.put(("narracion vieja", None, "low"))
+        worker._queue.put(("respuesta importante", None, "normal"))
+        dropped = worker.drop_low_priority()
+        self.assertEqual(dropped, 1)
+        text, _volume, priority = tts._unpack(worker._queue.get_nowait())
+        self.assertEqual(text, "respuesta importante")
+        self.assertEqual(priority, "normal")
+        worker._queue.task_done()
+
+    def test_a_mixed_group_is_not_marked_disposable(self):
+        engine = self.make_engine()
+        worker = self._worker(engine, [])
+        worker._last_feed = time.monotonic()
+        worker._queue.put(("respuesta", None, "normal"))
+        group = worker._collect(("narracion", None, "low"))
+        self.assertEqual(group, ["narracion", "respuesta"])
+        self.assertEqual(worker._pending_priority, "normal")
+
     def test_enqueued_items_all_spoken(self):
-        """Con streaming activo las frases se AGRUPAN en una emision
-        (el motor recibe 'uno dos tres' corrido, sin silencios); el
-        contenido completo se dice tal cual."""
+        """Con streaming activo las frases se AGRUPAN en una emision; el
+        contenido completo se dice tal cual, ahora separadas por linea
+        (pausa de frase: la voz corrida 'uno dos tres' se ajetra)."""
         engine = self.make_engine()
         worker = self._worker(engine, [])
         for text in ("uno", "dos", "tres"):
             worker.say(text)
-        if not _wait_until(lambda: " ".join(engine.spoken) == "uno dos tres"):
+        if not _wait_until(lambda: "\n".join(engine.spoken)
+                           == "uno\ndos\ntres"):
             self.fail("unexpected speech order: " + repr(engine.spoken))
         worker._queue.join()
 

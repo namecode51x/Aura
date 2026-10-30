@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict
 
-from aura import launcher_defaults
+from aura import launcher_defaults, stt as stt_mod, workmode
 from aura.persona import DEFAULT_PERSONA_PROMPT
 
 APP_DIR_NAME = "AURA Desktop"
@@ -54,13 +54,15 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # ---- hotkey -----------------------------------------------------------
     # Format: "Ctrl+Alt+J". Parts: Ctrl/Alt/Shift/Win + key (letter, digit, F1..F24).
     "hotkey": "Ctrl+Alt+J",
+    # Freno de emergencia global: corta voz, narración y cola proactiva.
+    "stop_hotkey": "Ctrl+Alt+Shift+J",
     # ---- web UI (pagina en el navegador del usuario: SIN WebView2) --------
     "web_port": 8737,                   # 127.0.0.1 only, token-guarded POSTs
     # ---- barra nativa tipo "spotlight" (PySide6, la que abre el atajo) ----
     # La barra es NATIVA (aura.qbar, pintada con QPainter): compacta por
     # defecto y el usuario la ajusta desde el panel de ajustes (/settings)
     # o aqui; bar_height ya no existe (es fija, una sola linea).
-    "bar_width": 430,                   # ancho de la barra en px logicos
+    "bar_width": 440,                   # ancho de la barra en px logicos
     # ---- Spotify (playlists del usuario) ----------------------------------
     # La integracion se puede apagar; la automatizacion de la interfaz
     # (boton "Play" del cliente) va APAGADA por defecto: es el paso que
@@ -94,6 +96,14 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "tts_volume": 1.0,                  # 0 .. 1
     "tts_warmup": False,  # Precarga del motor de voz: costaba ~170 MB privados SIEMPRE residente; off arranca ligero (la 1ra frase tarda ~5 s una vez por sesion). Kokoro se libera en idle igualmente (tts_idle_release_seconds)                 # carga el motor al arrancar: la primera frase no espera
     "tts_idle_release_seconds": 240.0,  # 4 min sin hablar antes de soltar el motor (recrear Kokoro cuesta ~5 s); antes 600 — retenia el modelo pesado en RAM 10 min
+    # ---- voz natural (suena y conversa mejor; fase actual) ------------------
+    # Texto hablado: normalizacion + diccionario de pronunciacion (SQLite).
+# Solo el camino del oido usa esto: la charla escrita queda intacta.
+    "voice_reply_style": "short",       # short | chatty (modo charla)
+    "persona_sociability": "normal",    # reserved | normal | expressive
+    "persona_humor": "light",           # off | light | normal
+    # Preset "habla clara": un pelin mas lento y separado a proposito.
+    "tts_slow_for_clarity": False,
     # ---- provedores de voz extra (activos con su clave/modelo) --------------
     "elevenlabs_voice": "21m00Tcm4TlvDq8ikWAM",   # Rachel, voz publica de ElevenLabs
     "elevenlabs_model": "eleven_multilingual_v2",
@@ -104,9 +114,17 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "open_apps_full": False,
         "screen_vision": False,
         "screen_watch": False,
+        # Modo Jarvis (OpenJarvis): terminal/escritura apagadas por defecto.
+        "jarvis_shell": False,
+        "jarvis_files": False,
     },
     "screen_watch_seconds": 8.0,        # cada cuanto mira el modo vigia
 
+    # ---- cerebros de agente (OpenJarvis dentro de Aura) --------------------
+    # Vacio: se elige solo segun el proveedor con clave (Groq u OpenRouter).
+    # Formatos: "openai/gpt-oss-120b" o "openrouter:openai/gpt-4o-mini".
+    "jarvis_model": "",
+    "jarvis_max_turns": 8,              # pasos maximos del agente (1..20)
     # ---- cerebro ------------------------------------------------------------
     "llm_streaming": True,              # hablar la primera frase mientras el cerebro escribe
     # ---- animacion de audio (overlay sin ventana) ---------------------------
@@ -123,10 +141,79 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "followup_window_seconds": 8,
     "voice_input_mode": "push_to_talk", # off | push_to_talk | wake_word
     "voice_hotkey": "Ctrl+Alt+K",
+    # ---- oído (STT) -------------------------------------------------------
+    # Prompt corto de vocabulario: Whisper lo usa como texto previo y acierta
+    # más con nombres propios. Vacío = sin sesgo. Para máxima precisión con
+    # acentos fuertes o ruido, `stt_model` acepta "whisper-large-v3" (algo
+    # más lento y caro que turbo, pero con menor tasa de error).
+    "stt_model": stt_mod.GROQ_MODEL,
+    "stt_language": "es",
+    "stt_context_prompt": stt_mod.DEFAULT_CONTEXT_PROMPT,
+    "stt_pause_threshold": 0.7,        # segundos de silencio que cierran frase
     "power_commands_enabled": True,
+    # ---- sesión de trabajo ("es hora de trabajar" / "finalizar tarea") ----
+    # Abre el entorno y cierra lo que distrae; editable aquí sin tocar código.
+    # El cierre es SUAVE (WM_CLOSE): una app con cambios sin guardar puede
+    # preguntar antes de cerrarse.
+    "work_session": dict(workmode.DEFAULT_WORK_SESSION),
     "user_name": "",
     "persona_prompt": DEFAULT_PERSONA_PROMPT,
     "acknowledgements": ["Dale", "Listo", "Va, ya lo hago", "Un segundo"],
+    # ---- memoria de conversaciones (permanente y LOCAL) ---------------------
+    # La tabla `messages` guarda toda la charla; `messages_fts` la indexa para
+    # recuperar fragmentos cuando vengan al caso (presupuesto acotado).
+    "memory": {
+        "enabled": True,        # recuperar charlas pasadas en cada mensaje
+        "recall_items": 4,      # fragmentos maximos por mensaje
+        "recall_chars": 1200,   # presupuesto de caracteres para esos fragmentos
+        "auto_facts": True,     # aprender hechos duraderos (usa el cerebro)
+        "fact_batch": 6,        # cada cuantos turnos revisa la charla
+    },
+    # ---- narracion del trabajo en curso (Parte A) ---------------------------
+    # silent = nada | minimal = inicio de trabajos largos + resultado final |
+    # normal = hallazgos importantes + pasos clave | chatty = mas comentario.
+    # Las frases salen de plantillas (cero llamadas al LLM).
+    "narration": {
+        "verbosity": "normal",
+        "min_gap_seconds": 7.0,      # separacion minima entre lineas de un trabajo
+        "max_midtask_lines": 4,      # tope de lineas a mitad de tarea
+        "start_expected_seconds": 3.0,   # no narro arranques instantaneos
+        "stale_after_seconds": 55.0,     # "sigo en eso" si el trabajo calla
+        "stale_max": 1,
+        "speak_trivial_finals": False,
+    },
+    # ---- voz proactiva (Parte B): APAGADA hasta que el usuario la active ----
+    # Ningun disparador corre con esto en false. Ver aura/proactive.py.
+    "proactive": {
+        "enabled": False,               # first-run notice explains; never auto-on
+        "onboarded": False,             # one-time, privacy-first explanation
+        "talkativeness": "normal",       # less | normal | more
+        "daily_cap": 6,
+        "min_gap_seconds": 900.0,
+        "quiet_hours": {"enabled": True, "start": "22:30", "end": "07:30"},
+        "dnd_until": 0.0,
+        "away_threshold_seconds": 600.0,
+        "followup_seconds": 10.0,
+        "fullscreen_suppression": True,
+        "sound_cue": False,
+        "voice_volume": 1.0,
+        "gmail_interval_minutes": 15,
+        "gmail_vip_rules": [],
+        "muted_triggers": [],
+        "delivered": {},
+        "watches": [],
+        "triggers": {
+            "reminders": {"enabled": True, "speak": True},
+            "background_results": {"enabled": True, "speak": True},
+            "integration_signals": {"enabled": True, "speak": True},
+            "gmail_vip": {"enabled": False, "speak": False},
+            "daily_briefing": {"enabled": True, "speak": True,
+                               "time": "08:00", "llm_summary": False},
+            "return_away": {"enabled": True, "speak": True},
+            "wellness": {"enabled": False, "speak": True,
+                         "interval_minutes": 90, "max_per_day": 3},
+        },
+    },
     "search_provider": "groq",
     # ---- integrations (all OFF until the user connects them) ---------------
     "integrations": {
@@ -134,6 +221,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "ticktick": False,
         "gmail": False,
         "notion_data_source_id": "",
+        # pagina (no base de datos) donde caen las notas de "apunta en notion"
+        "notion_notes_page_id": "",
         "ticktick_project_id": "",
     },
     # ---- sync --------------------------------------------------------------

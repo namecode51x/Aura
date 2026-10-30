@@ -65,6 +65,45 @@ _MUTE = re.compile(
     r"^(?:silenciate|silencial[oa]|silenciar|mutea?te?|mute\b|unmute|"
     r"desmuteate?|hablame)$")
 _STOP = re.compile(r"^(?:detente|para\s+de\s+hablar|stop\s+talking)$")
+# "para" sola: freno de emergencia de narracion + voz proactiva + cola.
+_STOP_ALL = re.compile(
+    r"^(?:para|para\s+ya|para\s+todo|detente|cancela\s+todo|"
+    r"silencio\s+total|emergency\s+stop|stop)\s*[.?!]*\s*$")
+# Como va el trabajo en curso (respuesta hablada, sin LLM).
+_HOW_GOING = re.compile(
+    r"^(?:como\s+vas(?:\s+con\s+eso)?|como\s+va(?:\s+eso)?|"
+    r"en\s+que\s+vas|que\s+tal\s+va(?:\s+eso)?|como\s+va\s+la\s+tarea|"
+    r"que\s+estas\s+haciendo|en\s+que\s+andas|status)\s*[.?!]*\s*$")
+# No molestar: "no me molestes (por una hora / hoy)".
+_DND = re.compile(
+    r"^(?:no\s+me\s+molestes|modo\s+no\s+molestar|no\s+molestar)"
+    r"(?P<tail>\s+.*)?$")
+_DND_OFF = re.compile(
+    r"^(?:(?:desactiva|quita|apaga|termina|cancela|sal\s+de)\s+"
+    r"(?:el\s+|del\s+)?(?:modo\s+)?(?:no\s+molestar|no\s+molestes)"
+    r"|vuelve\s+a\s+avisarme|ya\s+(?:puedes|puede)\s+avisarme)$")
+# Hablar menos / mas (narracion + frecuencia proactiva, un paso).
+_TALK_LESS = re.compile(
+    r"^(?:habla(?:me)?\s+menos|habla\s+mas\s+bajo|menos\s+charla|"
+    r"baja(?:le)?\s+(?:la\s+)?(?:charla|voz)|se\s+mas\s+callad[ao]|"
+    r"no\s+hables\s+tanto)$")
+_TALK_MORE = re.compile(
+    r"^(?:habla(?:me)?\s+mas|mas\s+charla|sube(?:le)?\s+(?:la\s+)?(?:charla|voz)|"
+    r"sigue\s+hablando|comenta(?:me)?\s+mas)$")
+_NEVER_THIS = re.compile(
+    r"^(?:ya\s+no\s+me\s+avises(?:\s+mas)?(?:\s+de\s+esto)?|"
+    r"no\s+me\s+avises(?:\s+mas)?(?:\s+de\s+esto)?|"
+    r"deja\s+de\s+avisarme(?:\s+de\s+esto)?|"
+    r"no\s+quiero\s+(?:mas\s+)?avisos\s+de\s+esto)\s*[.?!]*\s*$")
+_WATCH_WHEN = re.compile(
+    r"^(?:avisame|me\s+avisas|aviseme|notificame)\s+cuando\s+"
+    r"(?P<what>.+?)(?:\s+(?:termine|acabe|finalice|este\s+listo))?\s*[.!?]*$")
+_PROACTIVE_TEST = re.compile(
+    r"^(?:prueba|testea|test)\s+(?:el\s+|un\s+)?(?:aviso|mensaje)\s+"
+    r"proactivo\s*[.?!]*\s*$")
+_PROACTIVE_STATUS = re.compile(
+    r"^(?:estado|como\s+esta(?:n)?)\s+(?:de\s+)?(?:los\s+)?"
+    r"(?:avisos|voz\s+proactiva)(?:\s+proactivos?)?\s*[.?!]*\s*$")
 _HELP = re.compile(
     r"^(?:ayuda(?:me)?\b|help\b|\?"
     r"|que\s+puedes\s+hacer\?*$|que\s+sabes\s+hacer\?*$"
@@ -229,7 +268,8 @@ _WEBSEARCH = re.compile(
 # frases que NO son busqueda web aunque empiecen con "busca"
 _LOCAL_SEARCH = re.compile(
     r"en\s+(?:mis\s+|tu\s+|tus\s+)?(?:tareas|pendientes|lista|agenda|"
-    r"memoria)\b")
+    r"memoria|notion|ticktick)\b|\bnotion\b.*(?:en|de)\s+(?:mi|el|tu)\s+"
+    r"notion")
 
 # 'busca la playlist X', 'busca X en spotify' -> buscar en Spotify, no en
 # el navegador.
@@ -298,6 +338,36 @@ _WHO_ARE_YOU = re.compile(
     r"^(?:quien(?:es)?\s+eres\??|que\s+eres\??|eres\s+(?:una?\s+)?(?:ia|ai)\??"
     r"|what\s+are\s+you\??|who\s+are\s+you\??)$")
 
+# -- sesion de trabajo / cierre de jornada (modo Jarvis) --------------------
+# Frases COMPLETAS, en minusculas y sin acentos (vista). Van antes de
+# close_app y de complete_task a proposito: "cierra todo" no es una app
+# llamada "todo" y "finalizar tarea" no completa una pendiente.
+_WORK_START = re.compile(
+    r"^(?:ya\s+)?(?:es\s+hora\s+de|hora\s+de|vamos\s+a|vamonos\s+a|a)\s+"
+    r"(?:trabajar|chambear|darle|producir|ponerse\s+a\s+trabajar)"
+    r"(?:\s+(?:ya|bro|duro|ahora|compadre))?$"
+    r"|^(?:manos\s+a\s+la\s+obra|al\s+trabajo)$"
+    r"|^(?:(?:entra|entrar|ponme|ponerme|activa|activar|arranca|arrancar|"
+    r"empieza|empezar)\s+(?:en\s+)?)?(?:el\s+)?modo(?:\s+de)?\s+"
+    r"(?:trabajo|oficina|enfoque|concentracion|focus|deep\s+work|"
+    r"productividad)$"
+    r"|^(?:work|focus|deep\s+work)\s+mode$"
+    r"|^(?:it'?s\s+)?time\s+to\s+work$"
+)
+_WRAP_UP = re.compile(
+    r"^(?:finaliz(?:a|ar|amos|emos)|termin(?:a|ar|amos|emos)|"
+    r"cerr(?:a|ar|amos|emos)|acab(?:a|ar|amos|emos))\s+"
+    r"(?:la\s+|el\s+|mi\s+|esta\s+)?"
+    r"(?:tarea|jornada|dia|sesion(?:\s+de\s+trabajo)?|turno|labores)"
+    r"(?:\s+(?:de\s+hoy|por\s+hoy|ya|bro))?$"
+    r"|^(?:ya\s+)?(?:termine|acabe|cerre)\s+por\s+hoy$"
+    r"|^(?:terminar|terminamos|finalizar|finalicemos)\s+por\s+hoy$"
+    r"|^(?:cerrar|cerremos|cierra|cierrame|finalizar|finalicemos|terminar)\s+"
+    r"(?:todo|todo\s+lo\s+(?:que\s+)?(?:tengo|tenga|tienes)\s+abierto|"
+    r"todas\s+las\s+apps|todo\s+abierto)$"
+    r"|^modo\s+(?:descanso|cierre)$"
+)
+
 # -- energia del PC (acciones fijas de Windows, jamas shell arbitraria) ------
 # El apagado/reinicio pide confirmacion y tiene una cuenta regresiva fija:
 # 'cancela el apagado' lo aborta (shutdown /a). audit quedan en el log.
@@ -332,6 +402,100 @@ _RESEARCH = re.compile(
     r"|search\s+(?:the\s+)?(?:web|internet)|inform(?:a|ame)\s+(?:en\s+internet\s+)?)"
     r"\s+(?:en\s+(?:internet|la\s+web)\s+)?(?:sobre\s+|acerca\s+de\s+|de\s+)?"
     r"(?P<topic>.+?)\s*\??$")
+
+# -- captura rapida en Notion -------------------------------------------------------
+# "apunta en notion: idea" / "anota esto en mi notion" / "guarda en Notion que...".
+# Va ANTES de _CREATE: sin esto, 'apunta en notion: X' se volvia una tarea
+# local llamada 'en notion: X' y la nota nunca llegaba.
+_NOTE_NOTION = re.compile(
+    r"^(?:me\s+gustaria\s+que\s+|quiero\s+que\s+|puedes\s+|podrias\s+)?"
+    r"(?:apunta(?:me|s)?|apuntes|anota(?:me|s)?|anotes|"
+    r"guarda(?:me|s)?|guardes|agrega(?:me|s)?|agregues|nota(?:me|s)?)"
+    r"(?:\s+(?:esto|una\s+nota|esa\s+idea|lo\s+siguiente))?"
+    r"\s+(?:en|a|para)\s+(?:mi\s+|el\s+|la\s+)?notion\s*[:=,]?\s*"
+    r"(?P<body>.*)$")
+# atajo corto: "nota: X" / "notame: X" / "nota = X". EXIGE dos puntos (o un
+# igual) para no comerse frases ajenas como "nota 3" o "la nota es 90",
+# que se quedan como tareas en el camino de siempre.
+_NOTE_SHORTHAND = re.compile(r"^nota(?:me|s)?\s*[:=]\s*(?P<body>.+)$")
+_NOTION_PAGE = re.compile(
+    r"^(?:notion\s+(?:pagina|destino|sitio)|usa\s+(?:la\s+)?pagina\s+"
+    r"(?:de\s+)?notion)\s*(?:de\s+notas\s*)?[:=,]?\s*(?P<target>.+)$")
+
+# -- leer (no escribir) lo que hay en el Notion/TickTick del usuario -----------
+# "busca en mi notion recetas", "que dice mi notion de vyncs",
+# "investiga mi notion", "recetas en mi notion", "busca en mi ticktick gym".
+# Va ANTES de _RESEARCH / _WEBSEARCH / _SPOTIFY_SEARCH: 'investiga mi
+# notion recetas' NO es web y 'busca X en mi notion' no abre el navegador.
+_LOOKUP_VERBS = (
+    r"^(?:busc(?:a|ame)\b|investig(?:a|ame|ar)\b|explor(?:a|ame|ar)\b|"
+    r"revis(?:a|ame|ar)\b|leeme\b|dime\b|listame\b|muestrame\b|ensename\b|"
+    r"encuentra(?:me)?\b|search\b"
+    r"|que\s+(?:dice|dices|hay|tengo|encuentr[oa])\b)")
+_LOOKUP_PRE_T = (
+    _LOOKUP_VERBS
+    + r"\s*(?:en\s+|de\s+)?(?:mi\s+|el\s+|tu\s+|todo\s+(?:mi\s+|el\s+)?|"
+    r"mi\s+todo\s+|(?:mi\s+|el\s+)\s*)?"
+    r"{svc}\b"
+    r"\s*[:.,!?]?\s*(?:(?:sobre|acerca\s+de|de|por)\s+|si\s+|que\s+)?"
+    r"(?P<q>.*)$")
+_LOOKUP_SUF_T = (
+    r"^(?P<q>.+?)\s+(?:en|de|que\s+esta\s+en|dentro\s+de)\s+"
+    r"(?:mi\s+|el\s+|la\s+|tu\s+)?{svc}\b\s*[?.!,:]*$")
+_NOTION_LOOKUP_PRE = re.compile(_LOOKUP_PRE_T.format(svc="notion"))
+_NOTION_LOOKUP_SUF = re.compile(_LOOKUP_SUF_T.format(svc="notion"))
+_TICKTICK_LOOKUP_PRE = re.compile(_LOOKUP_PRE_T.format(svc="ticktick"))
+_TICKTICK_LOOKUP_SUF = re.compile(_LOOKUP_SUF_T.format(svc="ticktick"))
+_WRITE_HEAD = re.compile(
+    r"^(?:apunta|apuntame|anota|anotame|nota|notame|guarda|guardame|escribe|"
+    r"crea|agrega|agregame|acuerdame|recuerdame|recordame)\b")
+_LOOKUP_HEAD_STRIP = re.compile(
+    r"^(?:busc(?:a|ame)\b|encuentra(?:me)?\b|revis(?:a|ame)\b|"
+    r"investig(?:a|ame)\b|dime\b|ensename\b|muestrame\b)\s+")
+
+
+def _content_lookup_probe(view: str) -> tuple[str, str] | None:
+    """(servicio, consulta) de BUSQUEDA/lectura de su Notion o TickTick.
+
+    Consulta vacia = 'ensename lo que hay'. Las frases de ESCRITURA
+    ('apunta en notion: X') no se tocan aca: el fast path de notas las
+    agarra despues. Notion se evalua primero (el indice de tareas del
+    TickTick tambien usa su camino de crear tareas).
+    """
+    for keyword, service in (("notion", "notion"), ("ticktick", "ticktick")):
+        if keyword not in view:
+            continue
+        pre = (_NOTION_LOOKUP_PRE if service == "notion"
+               else _TICKTICK_LOOKUP_PRE).match(view)
+        if pre:
+            q = " ".join((pre.group("q") or "").split())
+            return service, q.strip(" ?!,.:")
+        suf = (_NOTION_LOOKUP_SUF if service == "notion"
+               else _TICKTICK_LOOKUP_SUF).match(view)
+        if suf:
+            q = " ".join((suf.group("q") or "").split())
+            q = _LOOKUP_HEAD_STRIP.sub("", q).strip(" ?!,.:")
+            if q and not _WRITE_HEAD.match(q):
+                return service, q
+    return None
+
+
+# releer TODO un servicio a la memoria local / estado de esa memoria
+_REINDEX = re.compile(
+    r"^(?:actualiz(?:a|ame|ar)|reindexa(?:me)?|refresca(?:me)?"
+    r"|aprende(?:me)?)(?:\s+(?:todo|completo|entero))*\s+"
+    r"(?:(?:el|la|los|las|mi|mis|tu|tus)\s+)*"
+    r"(?:(?:indice|inventario|memoria)\b(?:\s+de\s+|\s+del\s+)?\s*)?"
+    r"(?:(?:el|la|mi|tu)\s+)?"
+    r"(?P<svc>notion|ticktick|todo)\b"
+    r"(?:\s+completo|\s+enterora?|\s+otra\s+vez)?\s*[?.!]*$")
+_INDEX_STATUS = re.compile(
+    r"^(?:estado\s+(?:de|del)?\s*(?:el|la|al|tu)?\s*"
+    r"(?:indice|memoria)(?:\s+(?:de|del)\s+(?:notion|ticktick))?\s*"
+    r"|cuant(a|o)s?\s+paginas?\s+memorizad(a|o)s?\s+tienes?\s*"
+    r"|que\s+memori(a|as)\s+de\s+(?:notion|ticktick)\s+tienes?\s*)"
+    r"[?.!]*$")
+
 
 # -- create task ----------------------------------------------------------------------
 _CREATE = re.compile(
@@ -393,6 +557,26 @@ def _clean_app_target(text: str) -> str:
     return _OPEN_CONTEXT.sub("", _clean_target(text), count=1).strip()
 
 
+def parse_dnd_tail(tail: str) -> tuple[int, bool]:
+    """Parse 'por una hora' / 'hoy' / '30 minutos'; default 60 minutes."""
+    text = ascii_light(tail or "")
+    if "hasta manana" in text or text.strip() == "hoy":
+        return 0, True
+    import re as _re
+
+    minutes = _re.search(r"(\d{1,4})\s*(min|minuto|minutos|m)\b", text)
+    hours = _re.search(r"(\d{1,2}|una?)\s*(h|hora|horas)\b", text)
+    if minutes:
+        return max(1, min(24 * 60, int(minutes.group(1)))), False
+    if hours:
+        raw = hours.group(1)
+        value = 1 if raw in ("un", "una", "1") else int(raw)
+        return max(1, min(24, value)) * 60, False
+    if "media hora" in text:
+        return 30, False
+    return 60, False
+
+
 def _is_list_intent(view: str) -> bool:
     head, _, rest = view.partition(" ")
     if head in _LIST_STARTS:
@@ -416,16 +600,64 @@ def route(text: str) -> Optional[Command]:
     if _MUTE.match(view):
         mode = "off" if view.startswith(("un", "des", "habla")) else "on"
         return Command("mute", arg=mode)
+    if _STOP_ALL.match(view):
+        return Command("stop_all")
     if _STOP.match(view):
         return Command("stop_speech")
     if _GREET.match(view):
         return Command("greet")
+
+    # -- narracion + voz proactiva (comandos explicitos) --------------------
+    if _HOW_GOING.match(view):
+        return Command("work_status")
+    if _PROACTIVE_TEST.match(view):
+        return Command("proactive_test")
+    if _PROACTIVE_STATUS.match(view):
+        return Command("proactive_status")
+    if _DND_OFF.match(view):
+        return Command("dnd", arg="off")
+    dnd_m = _DND.match(view)
+    if dnd_m:
+        minutes, until_midnight = parse_dnd_tail(
+            _extract(dnd_m, raw, view, "tail"))
+        return Command("dnd", arg=("until_midnight" if until_midnight
+                                   else str(minutes)),
+                       slots={"minutes": minutes,
+                              "until_midnight": until_midnight})
+    if _TALK_LESS.match(view):
+        return Command("talk_less")
+    if _TALK_MORE.match(view):
+        return Command("talk_more")
+    if _NEVER_THIS.match(view):
+        return Command("never_notify_this")
+    watch_m = _WATCH_WHEN.match(view)
+    if watch_m:
+        what = _extract(watch_m, raw, view, "what").strip(" ?!.,")
+        # "avísame cuando termine X" y "avísame cuando X termine": el verbo
+        # puede ir delante o detrás; el trabajo es lo que queda.
+        what = re.sub(r"^(?:termine|acabe|finalice|este\s+listo)\s+", "",
+                      what, flags=re.IGNORECASE)
+        what = re.sub(r"\s+(?:termine|acabe|finalice|este\s+listo)$", "",
+                      what, flags=re.IGNORECASE)
+        what = what.strip(" ?!.,")
+        if what:
+            return Command("watch_when", arg=what)
 
     # -- chat rapido: identica a hola, responde siempre aunque no haya clave --
     if _HOW_ARE_YOU.match(view):
         return Command("how_are_you")
     if _WHO_ARE_YOU.match(view):
         return Command("who_are_you")
+
+    # -- sesion de trabajo: empezar o cerrar la jornada ---------------------
+    # "Modo Trabajo, ya" / "es hora de trabajar bro": la coletilla no cambia
+    # la intencion.
+    work_view = re.sub(r",?\s+(?:ya|bro|compadre|duro|ahora)$", "",
+                       view.rstrip(" ?!.,"))
+    if _WORK_START.match(work_view):
+        return Command("work_mode")
+    if _WRAP_UP.match(work_view):
+        return Command("wrap_up")
 
     # -- energia del PC: acciones fijas, nunca shell arbitraria --------------
     if _POWER_CANCEL.match(view):
@@ -467,6 +699,28 @@ def route(text: str) -> Optional[Command]:
     if fav_rm:
         return Command("spotify_favorite", arg=fav_rm.group("q"),
                        slots={"action": "remove"})
+
+    # releer TODO un servicio a la memoria local / ver cuanta memoria hay
+    # (antes del probe: sin esto 'reindexa tu memoria de notion' lo cogia
+    # la busqueda de contenido)
+    reindex_m = _REINDEX.match(view)
+    if reindex_m:
+        svc = (reindex_m.group("svc") or "").strip()
+        return Command("notion_reindex", arg=svc)
+    if _INDEX_STATUS.match(view):
+        return Command("index_status")
+
+    # busca X en (mi) notion/ticktick / que dice mi notion de X: primero
+    # que las demas busquedas, y solo si no es orden de ESCRITURA.
+    if "notion" in view or "ticktick" in view:
+        lookup = _content_lookup_probe(view)
+        if lookup is not None and _NOTE_NOTION.match(view) is None \
+                and _NOTION_PAGE.match(view) is None:
+            service, lookup_q = lookup
+            intent = "notion_lookup" if service == "notion" \
+                else "content_lookup"
+            return Command(intent, arg=lookup_q,
+                           slots={"service": service})
 
     # -- investigacion --------------------------------------------------------
     research_m = _RESEARCH.match(view)
@@ -557,6 +811,23 @@ def route(text: str) -> Optional[Command]:
             return Command("open_app", arg=alias)
         # alias compuesto: SIGUE al cerebro (launch_app/open_url), suelta
         # aqui y los regex de abajo tampoco amarran una frase como esa.
+
+    # -- captura rapida: notas en Notion y destino de esas notas ------------
+    notion_page_m = _NOTION_PAGE.match(view)
+    if notion_page_m:
+        target = _extract(notion_page_m, raw, view, "target").strip(" ?!,.")
+        if target:
+            return Command("notion_page", arg=target)
+    note_m = _NOTE_NOTION.match(view)
+    if note_m:
+        body = _extract(note_m, raw, view, "body").strip(" ?!,.")
+        return Command("notion_note", arg=body)
+    # atajo corto "nota: X" / "nota = X" (misma pagina de notas de siempre)
+    short_m = _NOTE_SHORTHAND.match(view)
+    if short_m:
+        body = _extract(short_m, raw, view, "body").strip(" ?!,.")
+        if body:
+            return Command("notion_note", arg=body)
 
     resched_m = _RESCHED.match(view)
     if resched_m:

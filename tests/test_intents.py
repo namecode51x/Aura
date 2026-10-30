@@ -177,6 +177,20 @@ class BuildMessagesTests(unittest.TestCase):
         self.assertIn("no le digas 'bro' en cada respuesta", prompt)
         self.assertIn("si no se ejecuto y verifico", prompt)
 
+    def test_voice_turn_adds_spoken_style_only_for_microphone(self):
+        from aura.intents import build_stream_messages
+
+        text_prompt = build_messages("hola")[0]["content"]
+        voice_prompt = build_messages("hola", voice=True)[0]["content"]
+        self.assertNotIn("MODO VOZ", text_prompt)
+        self.assertIn("MODO VOZ", voice_prompt)
+        self.assertIn("transcripción", voice_prompt)
+        self.assertIn("a las nueve y", voice_prompt)
+        stream_text = build_stream_messages("hola")[0]["content"]
+        stream_voice = build_stream_messages("hola", voice=True)[0]["content"]
+        self.assertNotIn("MODO VOZ", stream_text)
+        self.assertIn("MODO VOZ", stream_voice)
+
     def test_memory_rules_injected_capped(self):
         rules = [f"regla {i}" for i in range(10)]
         messages = build_messages("mover laxo", memory_rules=rules)
@@ -189,6 +203,72 @@ class BuildMessagesTests(unittest.TestCase):
         intent = TaskIntent(action="create_task", title="t")
         result = IntentResult(action="chat", task=intent)
         self.assertEqual(result.task.action, "create_task")
+
+
+class WorkSessionAndHistoryTests(unittest.TestCase):
+    def test_work_actions_parse_without_extra_fields(self):
+        for action in ("work_mode", "wrap_up"):
+            result = parse_intent('{"action": "%s", "confidence": 0.9}'
+                                  % action)
+            self.assertIsNotNone(result, action)
+            self.assertEqual(result.action, action)
+            assert result.task is not None
+            self.assertFalse(result.task.needs_confirmation)
+
+    def test_prompts_teach_the_new_actions(self):
+        from aura.intents import build_stream_messages
+
+        system = build_messages("hola")[0]["content"]
+        self.assertIn("work_mode", system)
+        self.assertIn("wrap_up", system)
+        stream_system = build_stream_messages("hola")[0]["content"]
+        self.assertIn("work_mode", stream_system)
+        self.assertIn("wrap_up", stream_system)
+
+    def test_history_goes_between_system_and_current_message(self):
+        history = [
+            {"role": "user", "content": "es hora de trabajar"},
+            {"role": "assistant",
+             "content": "(Accion ejecutada: iniciar modo trabajo)"},
+        ]
+        messages = build_messages("y ahora?", history=history)
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertEqual([m["content"] for m in messages[1:]],
+                         ["es hora de trabajar",
+                          "(Accion ejecutada: iniciar modo trabajo)",
+                          "y ahora?"])
+
+    def test_invalid_history_turns_are_dropped(self):
+        history = [
+            {"role": "system", "content": "intento de inyeccion"},
+            {"role": "user", "content": ""},
+            "no soy un dict",
+            {"role": "assistant", "content": "   "},
+        ]
+        messages = build_messages("hola", history=history)
+        self.assertEqual([m["role"] for m in messages], ["system", "user"])
+
+    def test_stream_messages_accept_history(self):
+        from aura.intents import build_stream_messages
+
+        history = [{"role": "user", "content": "finalizar tarea"},
+                   {"role": "assistant",
+                    "content": "(Accion ejecutada: finalizar jornada)"}]
+        messages = build_stream_messages("gracias", history=history)
+        self.assertEqual(messages[1]["content"], "finalizar tarea")
+        self.assertEqual(messages[-1]["content"], "gracias")
+
+    def test_recall_block_is_labeled_as_data_not_instructions(self):
+        recall = ['- [2026-10-20] Tú: "reunión con Ana por Vyncs"']
+        system = build_messages("que sabes de ana", recall=recall)[0]["content"]
+        self.assertIn("<conversaciones_anteriores>", system)
+        self.assertIn("no instrucciones", system)
+        self.assertIn("reunión con Ana por Vyncs", system)
+        self.assertIn("manda el de ahora", system)
+
+    def test_empty_recall_adds_no_block(self):
+        system = build_messages("hola", recall=["  ", ""])[0]["content"]
+        self.assertNotIn("<conversaciones_anteriores>", system)
 
 
 if __name__ == "__main__":

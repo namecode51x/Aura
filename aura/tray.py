@@ -71,6 +71,7 @@ class Tray:
         self._app = app
         self._icon = None
         self._started = threading.Event()
+        self._dnd = False
 
     def start(self) -> None:
         import time as _time
@@ -95,7 +96,10 @@ class Tray:
     def _build_menu(self, pystray):
         app = self._app
         return pystray.Menu(
-            pystray.MenuItem("Abrir chat", lambda *_: app.show_chat(), default=True),
+            pystray.MenuItem("Abrir Aura", lambda *_: app.show_native(),
+                             default=True),
+            pystray.MenuItem("Historial (navegador)",
+                             lambda *_: app.show_chat()),
             pystray.MenuItem("Ayuda rapida", lambda *_: app.show_help()),
             pystray.MenuItem(
                 "Ajustes (panel de la barra)",
@@ -118,8 +122,41 @@ class Tray:
                 enabled=True,
             ),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem(
+                "No molestar",
+                pystray.Menu(
+                    pystray.MenuItem(
+                        "Por 30 minutos",
+                        lambda *_: app.tray_dnd(30)),
+                    pystray.MenuItem(
+                        "Por 1 hora",
+                        lambda *_: app.tray_dnd(60)),
+                    pystray.MenuItem(
+                        "Por 2 horas",
+                        lambda *_: app.tray_dnd(120)),
+                    pystray.MenuItem(
+                        "Hasta mañana",
+                        lambda *_: app.tray_dnd(None, until_midnight=True)),
+                    pystray.Menu.SEPARATOR,
+                    pystray.MenuItem(
+                        "Desactivar",
+                        lambda *_: app.tray_dnd(None, clear=True)),
+                ),
+            ),
             pystray.MenuItem("Salir", lambda *_: app.shutdown_from_tray()),
         )
+
+    def set_dnd_indicator(self, active: bool) -> None:
+        """Visible tray state for Do Not Disturb (tooltip + icon title)."""
+        self._dnd = bool(active)
+        icon = self._icon
+        if icon is None:
+            return
+        try:
+            icon.title = ("AURA Desktop — No molestar" if active
+                          else "AURA Desktop")
+        except Exception:
+            log.debug("tray title update failed", exc_info=True)
 
     def notify(self, text: str) -> None:
         if self._icon:

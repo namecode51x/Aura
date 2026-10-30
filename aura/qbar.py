@@ -35,21 +35,23 @@ from typing import Any, Callable
 log = logging.getLogger("aura.qbar")
 
 # ── diseno: una sola fuente de verdad para medidas y paleta ─────────────────
-# Remodel premium (2026-10-22, tercera pasada): losa compacta, tipografia
-# fina y sombra Gaussiana. En Win10 ya NO hay blur DWM ni region de GDI
-# (recortes dentados): todo se pinta con anti-aliasing real.
-BAR_W_DEFAULT = 420             # px logicos compactos (pedido del dueno)
-BAR_W_MIN, BAR_W_MAX = 380, 640
-BAR_H = 36                      # compacta, una sola linea de texto
-RADIUS = 10                     # radios acordes al nuevo alto
-PAD_X = 12                      # acolchado corto, sin aire quemado
-DOT_D = 4                       # marca de estado mas chiquita
+# Remodel premium (2026-10-28, cuarta pasada): pildora compacta con la
+# estrella de Aura, tipografia fina, sombra Gaussiana y bloom de entrada.
+# En Win10 ya NO hay blur DWM ni region de GDI (recortes dentados): todo se
+# pinta con anti-aliasing real.
+BAR_W_DEFAULT = 440             # px logicos compactos (pildora premium)
+BAR_W_MIN, BAR_W_MAX = 400, 620
+BAR_H = 46                      # compacta, una sola linea de texto
+RADIUS = 23                     # pildora: radio = mitad del alto
+PAD_X = 16                      # acolchado corto, sin aire quemado
+ICON_D = 15                     # estrella de Aura (marca de presencia)
+ICON_GAP = 13                   # aire entre estrella y texto
 TEXT_RETENTION_S = 90.0         # texto no enviado se conserva "un rato"
 
-OPEN_MS = 130                   # fade 0->1 + subida (OutQuart: se siente instantaneo)
-CLOSE_MS = 90                   # fade 1->0 + bajada simetrica
-SLIDE_PX = 6                    # desliz al abrir y al cerrar (simetrico)
-SCALE_FROM = 0.98               # escala muy leve (solo modo pintado)
+OPEN_MS = 180                   # fade + subida + bloom (OutQuart, se siente vivo)
+CLOSE_MS = 130                  # salida InCubic: se va sin arrastrarse
+SLIDE_PX = 9                    # desliz al abrir y al cerrar (simetrico)
+SCALE_FROM = 0.965              # escala leve de la tarjeta (solo modo pintado)
 HINT_FADE_MS = 110              # aparicion del "↵"
 FOCUS_GRACE_MS = 260            # tolerancia antes de esconder por foco ajeno
 REFOLLOW_WINDOW_S = 1.0         # ventana post-apertura donde forceForeground
@@ -75,28 +77,28 @@ PANEL_VPADDING = 8              # aire entre barra y primera fila
 PANEL_OPEN_MS = 150             # expansion del panel
 PANEL_CLOSE_MS = 110            # colapso del panel
 
-# Paleta oscura premium (spec 4): losa casi SOLIDA de negro espacial, typo
-# fina casi blanca y placeholder gris cálido apagado. UN acento (ambar
-# contenido de la identidad de AURA) solo para cursor y "thinking".
-# El degradado vertical interno (BASE_TOP/BASE_BOTTOM) da la sensacion de
-# "losa de vidrio" iluminada desde arriba SIN depender de blur del DWM.
-BASE = (0x0B, 0x0C, 0x10, 0xF5)         # ~96% opaco (pintada: sin granos)
-BASE_ACRYLIC_ALPHA = 0x84               # con acrilico: tinte mas ligero
-BASE_TOP = (0x17, 0x18, 0x1E)           # gradiente interno: luz desde arriba
-BASE_BOTTOM = (0x0B, 0x0C, 0x10)
-BORDER = (255, 255, 255, 24)            # hairline 1px ~9% (fallback llano)
-BORDER_TOP_ALPHA = 42                   # borde gradiente: arriba mas luz
-BORDER_BOTTOM_ALPHA = 12                # abajo casi se disuelve
+# Paleta oscura premium (spec 5): pildora de vidrio ahumado casi SOLIDA,
+# tipografia fina y placeholder gris calido legible. UN acento (ambar AURA)
+# para la estrella, el cursor y el "pensando". El degradado vertical interno
+# (BASE_TOP/BASE_BOTTOM) da la sensacion de vidrio iluminado desde arriba SIN
+# depender del blur del DWM; el tinte calido es radial y apenas perceptible.
+BASE = (0x0B, 0x0C, 0x10, 0xF7)         # ~97% opaco (pintada: sin granos)
+BASE_ACRYLIC_ALPHA = 0x8C               # con acrilico: tinte mas ligero
+BASE_TOP = (0x1A, 0x1C, 0x23)           # gradiente interno: luz desde arriba
+BASE_BOTTOM = (0x0A, 0x0B, 0x0F)
+BORDER = (255, 255, 255, 28)            # hairline 1px (fallback llano)
+BORDER_TOP_ALPHA = 46                   # borde gradiente: arriba mas luz
+BORDER_BOTTOM_ALPHA = 14                # abajo casi se disuelve
 TEXT = (0xED, 0xEE, 0xF2, 255)
-PLACEHOLDER = (0x77, 0x7B, 0x85, 255)
-PLACEHOLDER_ES = "Pregúntale a Aura…"
+PLACEHOLDER = (0x8A, 0x8E, 0x98, 255)
+PLACEHOLDER_ES = "¿En qué puedo ayudarte hoy?"
 ACCENT = (0xF2, 0xB3, 0x6B, 255)        # ambar AURA, uso restringido
+ACCENT_DEEP = (0xE8, 0x87, 0x4F, 255)   # cobre: segundo punto del degradado
 SELECTION_BG_PCT = 12                   # seleccion discreta (no es acento)
-DOT_IDLE = (255, 255, 255, 105)
 
 FONT_STACK = ("Segoe UI Variable Display", "Segoe UI Variable Text",
               "Segoe UI", "Tahoma")
-FONT_PX = 13
+FONT_PX = 14
 LETTER_SPACING_PCT = 100.5     # Qt: porcentaje TOTAL; aire fino, tipografia compacta
 
 # ── efectos DWM: constantes y deteccion de build ────────────────────────────
@@ -227,12 +229,21 @@ def select_effect(hwnd: int, build: int, width: int, height: int,
 
 # ── geografia: donde aparece la barra (funciones puras para tests) ──────────
 def clamp_width(wanted: Any) -> int:
-    """Ancho saneado a los limites del diseno (600..680)."""
+    """Ancho saneado a los limites del diseno (400..620)."""
     try:
         value = int(wanted or BAR_W_DEFAULT)
     except (TypeError, ValueError):
         return BAR_W_DEFAULT
     return max(BAR_W_MIN, min(BAR_W_MAX, value))
+
+
+def input_left() -> int:
+    """X logico donde empieza el texto (acolchado + estrella + aire).
+
+    Funcion pura a proposito: el layout y los tests comparten la MISMA
+    cuenta, asi cambiar el icono nunca desalinea la entrada.
+    """
+    return PAD_X + ICON_D + ICON_GAP
 
 
 def bar_position(screen_x: int, screen_y: int, screen_w: int, screen_h: int,
@@ -315,7 +326,7 @@ SETTINGS_COMMANDS = frozenset({
 SETTINGS_ITEMS: tuple[dict, ...] = (
     {"group": "General"},
     {"key": "bar_width", "label": "Ancho de la barra",
-     "type": "number", "min": 380, "max": 640, "step": 20},
+     "type": "number", "min": BAR_W_MIN, "max": BAR_W_MAX, "step": 20},
     {"key": "power_commands_enabled", "label": "Comandos de energia",
      "type": "toggle"},
     {"key": "llm_streaming", "label": "Respuesta en vivo (streaming)",
@@ -352,9 +363,88 @@ SETTINGS_ITEMS: tuple[dict, ...] = (
      "type": "choice", "options": ("simple", "play", "user")},
     {"key": "spotify_user", "label": "Usuario de Spotify (sesgo de busqueda)",
      "type": "text"},
+    {"group": "Aura proactiva (apagada por defecto)"},
+    {"key": "proactive", "sub": "enabled",
+     "label": "Hablar sin que me hables (avisos)", "type": "toggle"},
+    {"key": "proactive", "sub": "talkativeness",
+     "label": "Cuánto habla", "type": "choice",
+     "options": ("less", "normal", "more")},
+    {"key": "proactive", "sub": "daily_cap",
+     "label": "Tope de avisos al día", "type": "number",
+     "min": 0, "max": 20, "step": 1},
+    {"key": "proactive", "sub": "min_gap_seconds",
+     "label": "Separación mínima entre avisos (seg)", "type": "number",
+     "min": 60, "max": 3600, "step": 60},
+    {"key": "proactive", "sub": "away_threshold_seconds",
+     "label": "Considerarme ausente tras (seg)", "type": "number",
+     "min": 60, "max": 3600, "step": 60},
+    {"key": "proactive", "sub": "followup_seconds",
+     "label": "Ventana para responderme (seg)", "type": "number",
+     "min": 3, "max": 30, "step": 1},
+    {"key": "proactive", "sub": "voice_volume",
+     "label": "Volumen de la voz proactiva", "type": "number",
+     "min": 0.0, "max": 1.0, "step": 0.05, "decimals": 2},
+    {"key": "proactive", "sub": "sound_cue",
+     "label": "Sonido suave antes de hablar", "type": "toggle"},
+    {"key": "proactive", "sub": "fullscreen_suppression",
+     "label": "Callarme en pantalla completa/juegos", "type": "toggle"},
+    {"key": "proactive", "sub": "quiet_hours.enabled",
+     "label": "Horas de silencio", "type": "toggle"},
+    {"key": "proactive", "sub": "quiet_hours.start",
+     "label": "Silencio desde (HH:MM)", "type": "text"},
+    {"key": "proactive", "sub": "quiet_hours.end",
+     "label": "Silencio hasta (HH:MM)", "type": "text"},
+    {"key": "proactive", "sub": "triggers.reminders.enabled",
+     "label": "Recordatorios y vencimientos", "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.reminders.speak",
+     "label": "Recordatorios: hablar (si no, solo notificar)", "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.background_results.enabled",
+     "label": "Resultados de trabajos en segundo plano", "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.background_results.speak",
+     "label": "Trabajos: hablar (si no, solo notificar)", "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.integration_signals.enabled",
+     "label": "Señales de integraciones (fallos/confirmaciones)",
+     "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.integration_signals.speak",
+     "label": "Integraciones: hablar (si no, solo notificar)",
+     "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.daily_briefing.enabled",
+     "label": "Resumen diario", "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.daily_briefing.time",
+     "label": "Hora del resumen (HH:MM)", "type": "text"},
+    {"key": "proactive", "sub": "triggers.daily_briefing.speak",
+     "label": "Resumen: hablar (si no, solo notificar)", "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.daily_briefing.llm_summary",
+     "label": "Resumen con IA (máx. 1 llamada al día)", "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.return_away.enabled",
+     "label": "Saludo al volver de estar fuera", "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.return_away.speak",
+     "label": "Saludo al volver: hablar (si no, solo notificar)",
+     "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.wellness.enabled",
+     "label": "Pausas y enfoque", "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.wellness.speak",
+     "label": "Pausas: hablar (si no, solo notificar)", "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.gmail_vip.enabled",
+     "label": "Correos VIP (integración Gmail pendiente)", "type": "toggle"},
+    {"key": "proactive", "sub": "triggers.gmail_vip.speak",
+     "label": "Correos VIP: hablar (si no, solo notificar)", "type": "toggle"},
+    {"key": "proactive", "sub": "gmail_vip_rules",
+     "label": "Reglas VIP (separadas por coma)", "type": "text"},
+    {"key": "proactive", "sub": "gmail_interval_minutes",
+     "label": "Revisar correo cada (min)", "type": "number",
+     "min": 10, "max": 120, "step": 5},
+    {"key": "proactive", "sub": "test",
+     "label": "Probar aviso proactivo", "type": "action"},
+    {"group": "Narración del trabajo"},
+    {"key": "narration", "sub": "verbosity",
+     "label": "Cuánto narro lo que hago", "type": "choice",
+     "options": ("silent", "minimal", "normal", "chatty")},
     {"group": "Seguridad"},
     {"key": "hotkey", "label": "Atajo de la barra", "type": "text",
      "restart": True},
+    {"key": "stop_hotkey", "label": "Atajo de emergencia (para todo)",
+     "type": "text", "restart": True},
     {"key": "grants", "sub": "open_apps_full",
      "label": "Abrir cualquier app sin preguntar", "type": "toggle"},
     {"key": "grants", "sub": "screen_vision",
@@ -436,7 +526,8 @@ def build_bar_window(anim_ms: int | None = None,
     from PySide6.QtGui import (QBrush, QColor, QCursor, QFont,
                                QGuiApplication, QImage, QLinearGradient,
                                QPalette, QPainter, QPainterPath, QPen,
-                               QPixmap, QTextCursor, QTextOption)
+                               QPixmap, QRadialGradient, QTextCursor,
+                               QTextOption)
     from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox,
                                    QFrame, QHBoxLayout, QLabel, QLineEdit,
                                    QPushButton, QScrollArea, QSizePolicy,
@@ -623,10 +714,10 @@ def build_bar_window(anim_ms: int | None = None,
             except Exception:               # pragma: no cover
                 value = None
             if sub is not None:
-                if isinstance(value, dict):
-                    value = value.get(sub)
-                else:
-                    value = None
+                for part in str(sub).split("."):
+                    if not part:
+                        continue
+                    value = value.get(part) if isinstance(value, dict) else None
             return value if value is not None else default
 
         def _emit(self, key: str, sub: str | None, value) -> None:
@@ -659,8 +750,10 @@ def build_bar_window(anim_ms: int | None = None,
             lay = QHBoxLayout(frame)
             lay.setContentsMargins(2, 0, 0, 0)
             lay.setSpacing(8)
-            lay.addWidget(self._label_widget(label, frame))
-            lay.addStretch(1)
+            # la etiqueta RECIBE el espacio sobrante (stretch 1). Antes iba
+            # con un addStretch aparte y, al ser Ignored, terminaba en 1 px:
+            # los combos/spines salian SIN nombre al lado.
+            lay.addWidget(self._label_widget(label, frame), 1)
             lay.addWidget(control)
             return frame
 
@@ -716,6 +809,23 @@ def build_bar_window(anim_ms: int | None = None,
                     control.activated.connect(
                         lambda index, c=control, k=key, s=sub:
                         self._emit(k, s, c.itemData(index)))
+                elif kind == "action":
+                    # Explicit one-shot action (e.g. "Probar aviso proactivo").
+                    # The value is not persisted: the app handles the key.
+                    control = QPushButton(label, self._content)
+                    control.setCursor(Qt.CursorShape.PointingHandCursor)
+                    control.setStyleSheet(
+                        "QPushButton { color: #F2C48B; background:"
+                        " rgba(255,255,255,12); border: 1px solid"
+                        " rgba(255,255,255,28); border-radius: 7px;"
+                        " padding: 3px 10px; }"
+                        "QPushButton:hover { background: rgba(255,255,255,22); }")
+                    control.clicked.connect(
+                        lambda _checked=False, k=key, s=sub:
+                        self._emit(k, s, True))
+
+                    def refresh() -> None:
+                        return None
                 elif kind == "number":
                     decimals = int(spec.get("decimals") or 0)
                     if decimals:
@@ -924,13 +1034,13 @@ def build_bar_window(anim_ms: int | None = None,
             return BAR_H + 2 * self._margin
 
         def _layout(self) -> None:
-            self._margin = 22 if self._effect_mode() == "painted" else 0
+            self._margin = 26 if self._effect_mode() == "painted" else 0
             self.resize(QSize(self._bar_w + 2 * self._margin,
                               self._base_height()
                               + int(round(self._panel_full
                                           * self._panel_t))))
-            left = self._margin + PAD_X + DOT_D + 14
-            right = self._bar_w - PAD_X - 18       # hueco del "↵"
+            left = self._margin + input_left()
+            right = self._bar_w - PAD_X - 22       # hueco del "↵"
             h = self._input.height()               # alto del texto, centrado
             self._input.setGeometry(left, self._margin + (BAR_H - h) // 2,
                                     max(20, right - left), h)
@@ -1205,6 +1315,8 @@ def build_bar_window(anim_ms: int | None = None,
                 self.state = self.OPENING
                 self._safety.setInterval(self._open_ms + 400)
                 self._safety.start()
+                self._slide.stop()
+                self._slide.setEasingCurve(QEasingCurve.Type.OutQuart)
                 self._slide.setDuration(self._open_ms)
                 self._slide.setStartValue(0.0)
                 self._slide.setEndValue(1.0)
@@ -1239,7 +1351,9 @@ def build_bar_window(anim_ms: int | None = None,
             self._open_t = t
             if getattr(self, "_target", None):
                 self._move_to(*self._target, t)
-            self.setWindowOpacity(t)
+            # la opacidad llega a 1 un pelin antes que el desliz: la
+            # pildora se siente solida mientras termina de asentarse
+            self.setWindowOpacity(min(1.0, t * 1.15))
 
         def _slide_done(self) -> None:
             if self._slide.endValue() == 1.0:
@@ -1334,6 +1448,8 @@ def build_bar_window(anim_ms: int | None = None,
             # salida SIMETRICA a la entrada: se va hacia abajo mientras
             # se desvanece (el mismo _slide al reves), facilito y sin
             # dos animaciones peleando por la opacidad.
+            self._slide.stop()
+            self._slide.setEasingCurve(QEasingCurve.Type.InCubic)
             self._slide.setDuration(self._close_ms)
             self._slide.setStartValue(self._open_t)
             self._slide.setEndValue(0.0)
@@ -1606,8 +1722,8 @@ def build_bar_window(anim_ms: int | None = None,
                 painter.translate(-card.center())
             self._draw_panel_card(painter, card)
             self._draw_shadow(painter, card)
-            self._draw_card(painter, card, mode)
-            self._draw_dot(painter, card)
+            self._draw_card(painter, card, mode, t)
+            self._draw_mark(painter, card)
             self._draw_hint(painter, card)
             if self.thinking:
                 self._draw_thinking_line(painter, card)
@@ -1628,17 +1744,13 @@ def build_bar_window(anim_ms: int | None = None,
             if grow <= 2:
                 return
             r = float(RADIUS)
-            x, y = card.left(), card.bottom()
-            w = card.width()
-            h = grow + 1.0                      # tapa la costura
+            # Superficie UNICA: la pildora se estira en una tarjeta con las
+            # mismas esquinas. Si se pintara solo debajo, con radio 23 los
+            # bordes curvos de la barra dejarian "orejas" cuadradas.
             path = QPainterPath()
-            path.moveTo(x, y)
-            path.lineTo(x, y + h - r)
-            path.quadTo(x, y + h, x + r, y + h)
-            path.lineTo(x + w - r, y + h)
-            path.quadTo(x + w, y + h, x + w, y + h - r)
-            path.lineTo(x + w, y)
-            path.closeSubpath()
+            path.addRoundedRect(
+                QRectF(card.left(), card.top(), card.width(),
+                       card.height() + grow + 1.0), r, r)
             painter.setPen(Qt.PenStyle.NoPen)
             # panel casi SOLIDO (losa continua bajo la barra): texto legible
             painter.setBrush(rgba((0x0B, 0x0C, 0x10, 0xF4)))
@@ -1696,7 +1808,7 @@ def build_bar_window(anim_ms: int | None = None,
             raw = img.constBits().tobytes()
             arr = np.frombuffer(raw, dtype=np.uint8).reshape(h, stride)
             alpha = arr[:, :w * 4:4].astype(np.float32) / 255.0
-            radius = 15                          # ≈ sigma 13 ss-px → ~24 px log. de caída
+            radius = 17                          # ≈ sigma 15 ss-px → ~28 px log. de caída
             alpha = _box_blur_alpha3(alpha, radius)
             alpha = (np.clip(alpha, 0.0, 1.0) * 255.0).astype(np.uint8)
             out = np.zeros((h, w, 4), dtype=np.uint8)
@@ -1734,10 +1846,15 @@ def build_bar_window(anim_ms: int | None = None,
             return pixmap
 
         def _draw_card(self, painter: QPainter, card: QRectF,
-                       mode: str) -> None:
-            """Los oscura de vidrio: gradiente vertical sutil (luz desde
-            arriba) + hairline que se apaga hacia abajo. Nada de blur DWM:
-            todo anti-aliased por Qt, nitido en cualquier monitor."""
+                       mode: str, t: float = 1.0) -> None:
+            """Pildora de vidrio ahumado, premium y sobria.
+
+            Gradiente vertical (luz desde arriba) + tinte calido radial muy
+            leve + hairline que se apaga hacia abajo + brillo interior de
+            1 px. Todo anti-aliased por Qt: nitido en cualquier monitor.
+            Durante la apertura, un halo ambar se disuelve alrededor de la
+            tarjeta (bloom de entrada, sin pelear con la opacidad).
+            """
             path = QPainterPath()
             path.addRoundedRect(card, float(RADIUS), float(RADIUS))
             alpha = BASE[3]
@@ -1748,11 +1865,33 @@ def build_bar_window(anim_ms: int | None = None,
             grad = QLinearGradient(card.left(), card.top(),
                                    card.left(), card.bottom())
             grad.setColorAt(0.0, top)
+            grad.setColorAt(0.55, QColor(0x11, 0x12, 0x17, alpha))
             grad.setColorAt(1.0, bottom)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QBrush(grad))
             painter.drawPath(path)
-            # hairline gradiente: arriba se ve la luz (9%), abajo se disuelve
+            # tinte calido detras de la estrella: identidad sin ruido
+            warm = QRadialGradient(
+                QPointF(card.x() + PAD_X + ICON_D / 2.0,
+                        card.center().y()), 96.0)
+            warm.setColorAt(0.0, QColor(ACCENT[0], ACCENT[1], ACCENT[2], 14))
+            warm.setColorAt(1.0, QColor(ACCENT[0], ACCENT[1], ACCENT[2], 0))
+            painter.setBrush(QBrush(warm))
+            painter.drawPath(path)
+            # brillo interior: 1 px de luz en el borde superior, recortado
+            painter.save()
+            painter.setClipPath(path)
+            shine = QLinearGradient(card.left(), card.top(),
+                                    card.left(), card.top() + 10.0)
+            shine.setColorAt(0.0, QColor(255, 255, 255, 40))
+            shine.setColorAt(1.0, QColor(255, 255, 255, 0))
+            pen = QPen(QBrush(shine), 1.6)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(card.left() + RADIUS, card.top() + 0.8),
+                             QPointF(card.right() - RADIUS, card.top() + 0.8))
+            painter.restore()
+            # hairline gradiente: arriba se ve la luz, abajo se disuelve
             bgrad = QLinearGradient(card.left(), card.top(),
                                     card.left(), card.bottom())
             bgrad.setColorAt(0.0, QColor(255, 255, 255, BORDER_TOP_ALPHA))
@@ -1763,20 +1902,77 @@ def build_bar_window(anim_ms: int | None = None,
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(path)
+            if mode == "painted" and t < 0.999:
+                bloom = (1.0 - t) ** 2
+                halo = QPen(QColor(ACCENT[0], ACCENT[1], ACCENT[2],
+                                   int(90 * bloom)), 2.4)
+                halo.setCosmetic(True)
+                painter.setPen(halo)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(
+                    card.adjusted(-2.0, -2.0, 2.0, 2.0),
+                    RADIUS + 2.0, RADIUS + 2.0)
 
-        def _draw_dot(self, painter: QPainter, card: QRectF) -> None:
-            cx = card.x() + PAD_X + DOT_D / 2.0
+        @staticmethod
+        def _spark_path(cx: float, cy: float, r: float):
+            """Estrella de cuatro puntas con lados concavos (marca AURA)."""
+            path = QPainterPath()
+            waist = r * 0.14
+            path.moveTo(cx, cy - r)
+            path.quadTo(cx + waist, cy - waist, cx + r, cy)
+            path.quadTo(cx + waist, cy + waist, cx, cy + r)
+            path.quadTo(cx - waist, cy + waist, cx - r, cy)
+            path.quadTo(cx - waist, cy - waist, cx, cy - r)
+            path.closeSubpath()
+            return path
+
+        def _draw_mark(self, painter: QPainter, card: QRectF) -> None:
+            """Estrella de Aura: identidad real de la app, no un punto.
+
+            Quieta y calida en reposo; al pensar gira y respira en ambar
+            (un spinner con la MISMA forma de marca, sin anillos ajenos).
+            """
+            cx = card.x() + PAD_X + ICON_D / 2.0
             cy = card.center().y()
-            if self.thinking:
-                pulse = 0.55 + 0.45 * math.sin(self._think_phase
-                                               * 2 * math.pi)
-                color = QColor(ACCENT[0], ACCENT[1], ACCENT[2],
-                               int(110 + 130 * pulse))
-            else:
-                color = rgba(DOT_IDLE)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(color)
-            painter.drawEllipse(QPointF(cx, cy), DOT_D / 2.0, DOT_D / 2.0)
+            if self.thinking:
+                pulse = 0.5 + 0.5 * math.sin(self._think_phase * 2 * math.pi)
+                halo_r = ICON_D * (0.95 + 0.10 * pulse)
+                halo = QRadialGradient(QPointF(cx, cy), halo_r)
+                halo.setColorAt(0.0, QColor(ACCENT[0], ACCENT[1], ACCENT[2],
+                                            int(46 + 28 * pulse)))
+                halo.setColorAt(1.0, QColor(ACCENT[0], ACCENT[1], ACCENT[2], 0))
+                painter.setBrush(QBrush(halo))
+                painter.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
+                painter.translate(cx, cy)
+                painter.rotate(self._think_phase * 360.0)
+                r = ICON_D * (0.52 + 0.03 * pulse)
+            else:
+                # halo apenas visible en reposo: la pildora "respira"
+                halo = QRadialGradient(QPointF(cx, cy), ICON_D * 1.25)
+                halo.setColorAt(0.0, QColor(ACCENT[0], ACCENT[1], ACCENT[2], 18))
+                halo.setColorAt(1.0, QColor(ACCENT[0], ACCENT[1], ACCENT[2], 0))
+                painter.setBrush(QBrush(halo))
+                painter.drawEllipse(QPointF(cx, cy), ICON_D * 1.25,
+                                    ICON_D * 1.25)
+                painter.translate(cx, cy)
+                r = ICON_D * 0.52
+            # degradado ambar -> cobre, la firma calida de AURA
+            grad = QLinearGradient(-r, -r, r, r)
+            grad.setColorAt(0.0, QColor(ACCENT[0], ACCENT[1], ACCENT[2], 255))
+            grad.setColorAt(0.55, QColor(ACCENT[0], ACCENT[1], ACCENT[2], 240))
+            grad.setColorAt(1.0,
+                            QColor(ACCENT_DEEP[0], ACCENT_DEEP[1],
+                                   ACCENT_DEEP[2], 245))
+            painter.setBrush(QBrush(grad))
+            painter.drawPath(self._spark_path(0.0, 0.0, r))
+            # chispa central: punto de luz, no un agujero
+            painter.setBrush(QColor(255, 246, 235, 210))
+            painter.drawEllipse(QPointF(0.0, 0.0), max(0.9, r * 0.11),
+                                max(0.9, r * 0.11))
+            painter.restore()
 
         def _draw_hint(self, painter: QPainter, card: QRectF) -> None:
             if self._hint_t <= 0.01:
@@ -1785,9 +1981,10 @@ def build_bar_window(anim_ms: int | None = None,
             font.setFamilies(list(FONT_STACK))
             font.setPixelSize(12)
             painter.setFont(font)
-            painter.setPen(QColor(255, 255, 255, int(88 * self._hint_t)))
+            painter.setPen(QColor(255, 255, 255, int(96 * self._hint_t)))
             painter.drawText(
-                QRectF(card.right() - PAD_X - 18, card.y(), 24, card.height()),
+                QRectF(card.right() - PAD_X - 22, card.y(), 26,
+                       card.height()),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                 "\u21b5")
 
@@ -1826,12 +2023,14 @@ class BarController:
                  bar_w: Any = None,
                  on_connection_wave_started: Callable[[float], None] | None = None,
                  on_setting: Callable[[str, Any], None] | None = None,
-                 get_setting: Callable[[str], Any] | None = None) -> None:
+                 get_setting: Callable[[str], Any] | None = None,
+                 on_typing: Callable[[], None] | None = None) -> None:
         self._on_submit = on_submit
         self._bar_w = bar_w
         self._on_connection_wave_started = on_connection_wave_started
         self._on_setting = on_setting
         self._get_setting = get_setting
+        self._on_typing = on_typing
         self._ready = threading.Event()
         self._failed = False
         self._thread: threading.Thread | None = None
@@ -1872,6 +2071,14 @@ class BarController:
                             on_setting=self._on_setting,
                             get_setting=self._get_setting)
             self._window = win
+            # Event-driven typing signal for the proactive gate; the text is
+            # never read or logged, only the fact that the user is typing.
+            if self._on_typing is not None:
+                try:
+                    win._input.textEdited.connect(
+                        lambda *_: self._on_typing())
+                except Exception:            # pragma: no cover - Qt quirk
+                    log.debug("typing signal hook failed", exc_info=True)
             self._ready.set()
             autoshow = os.environ.get("AURA_QBAR_AUTOSHOW", "")
             if autoshow:                    # ganancia solo de mediciones

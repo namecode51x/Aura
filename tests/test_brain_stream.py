@@ -163,6 +163,23 @@ class BrainStreamTests(unittest.TestCase):
         self.assertEqual(reply.result.source, "llm")
         self.assertIn("listo", reply.result.message)
 
+    def test_voice_turn_sends_spoken_style_to_the_model(self):
+        client, transport = make_stream_client(["Hola. "]) 
+        brain = Brain(client, settings=FakeSettings())
+        reply = brain.stream_reply("hola", voice=True)
+        list(reply.sentences)
+        system = transport.calls[0][1]["messages"][0]["content"]
+        self.assertIn("MODO VOZ", system)
+        self.assertIn("transcripción", system)
+
+    def test_typed_turn_does_not_receive_the_voice_style(self):
+        client, transport = make_stream_client(["Hola. "])
+        brain = Brain(client, settings=FakeSettings())
+        reply = brain.stream_reply("hola")
+        list(reply.sentences)
+        system = transport.calls[0][1]["messages"][0]["content"]
+        self.assertNotIn("MODO VOZ", system)
+
     def test_conversation_speaks_at_most_three_sentences(self):
         brain = self._brain([
             "Primera frase completa. Segunda frase completa. "

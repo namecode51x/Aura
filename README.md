@@ -13,9 +13,9 @@ hardware de audio. Las mediciones de voz nuevas siguen pendientes de ejecutar.
 
 | Capacidad | Estado |
 |---|---|
-| **Barra rápida NATIVA (PySide6/Qt Widgets)**: tipo Spotlight, compacta premium (420×36 px, ajustable `bar_width` 380-640, se cambia EN VIVO desde su panel), losa de vidrio pintada 100 % con QPainter (sin web, sin Tkinter, sin QtWebEngine/QML) con sombra Gaussiana propia; acrílico del sistema en Win11 22H2+ y losa pintada en Win10 (el blur-behind de DWM se retiró: granulaba y cortaba sin antialias — «pixeleado»); abre al instante con animación (entrada fade+slide 130 ms OutQuart / salida simétrica 90 ms) | ✅ (48 tests; el atajo la abre y el texto va al MISMO camino `handle_user_text`; **sin barra web de respaldo**: si Qt no arranca, aviso honesto en la bandeja y NUNCA lanza WebView2) |
+| **Barra rápida NATIVA (PySide6/Qt Widgets)**: píldora premium compacta (440×46 px, ajustable `bar_width` 400-620, se cambia EN VIVO desde su panel), estrella de Aura pintada, vidrio ahumado 100 % QPainter (sin web, sin Tkinter, sin QtWebEngine/QML) con sombra Gaussiana propia; acrílico del sistema en Win11 22H2+ y píldora pintada en Win10; entrada con fade + subida + escala y bloom ámbar (180 ms OutQuart), salida simétrica en 130 ms InCubic; el panel de ajustes se expande como UNA sola superficie redondeada | ✅ (48 tests; el atajo la abre y el texto va al MISMO camino `handle_user_text`; **sin barra web de respaldo**: si Qt no arranca, aviso honesto en la bandeja y NUNCA lanza WebView2) |
 | **Onda de conexión**: pulso Qt translúcido y click-through (1,8 o 2,5 s) después del registro del atajo y una respuesta autenticada `200` del endpoint `/models` del proveedor; nunca bloquea el arranque, usa la `QApplication` de la barra. Portones: su toggle propio, modo (`every_start`/`windows_sign_in`/`reconnection`), conexión real, fullscreen (presentaciones/juegos), cooldown 60 s — el ajuste de accesibilidad «reducir animaciones» de Windows **NO** la veta (bug 2026-10-22 corregido: la dejaba muda en equipos con animaciones off). Estética HUD militar premium (pedido 2026-10-22): cian eléctrico `#53C3FF` con filo blanco y glow azul profundo, rejilla de crucetas, barrido tipo radar y blip tech — **capas HUD**: retícula rotante con brackets de esquina en el origen, rejilla polar radar (círculos + radiales), barrido con estela cónica degradada, anillo de ticks tipo brújula (se encienden con el barrido), readout `SYS//LINK 047%` y flicker eléctrico | ✅ Implementada y verificada en vivo (log `connection wave started` + anillo azul capturado en frames reales del arranque + gate de render en el suite) |
-| **Interfaz web local (Fase UI)**: chat oscuro minimalista con halo de presencia, TTS conectado, transiciones honestas; **cero Tkinter** | ✅ (proceso AURA: stdlib + hilos; la página vive en tu navegador — tray "Abrir chat"; **la ventana WebView2 fue ELIMINADA**, sin `msedgewebview2.exe`) |
+| **Interfaz NATIVA por defecto**: la barra/píldora Qt es la puerta de entrada (tray **Abrir Aura**, atajo) con ajustes también nativos; el chat/historial web queda como opción secundaria (**tray → Historial**), no como interfaz principal | ✅ (cero Tkinter, cero WebView2; la página loopback sigue disponible solo para ver el historial completo) |
 | Ventana de chat oscura (Tkinter), historial persistente en SQLite | ♻️ reemplazada por la interfaz web (historial persistente igual, en SQLite) |
 | Hotkey global **Ctrl+Alt+J** vía `RegisterHotKey` (sin interceptar más teclado) | ✅ (registro verificado; si la barra no sube se relanza solita: el atajo se auto-repara y esconde con SW_HIDE para reabrir al instante) |
 | **Investigación con búsqueda web**: `investiga sobre <tema>` usa la herramienta documentada `browser_search` de Groq con gpt-oss; resume con enlaces y trata páginas como contenido no confiable | requiere clave válida y modelo compatible |
@@ -25,7 +25,7 @@ hardware de audio. Las mediciones de voz nuevas siguen pendientes de ejecutar.
 | **Aura es MUJER y así se presenta**: los prompts del cerebro y las respuestas fijas la describen como una asistente mujer y la orientan a hablar de sí misma en femenino | ✅ (prompts actualizados; respuestas fijas cubiertas por los tests de router) |
 | Personalidad editable, nombre del usuario, respuestas habladas breves y acknowledgements variados | ✅ lógica probada con tests; no se ha hecho evaluación auditiva |
 | Voz Edge dinámica con fallback a Piper/SAPI y transcripción Groq activada manualmente | ✅ pruebas con mocks; no se han medido TTF ni latencia E2E en esta máquina |
-| Ícono en bandeja con menú (Abrir chat, Ayuda, Sincronizar, Pausar sync, Salir) | ✅ |
+| Ícono en bandeja con menú (Abrir Aura, Historial, Ayuda, Sincronizar, Pausar sync, Salir) | ✅ |
 | **Fast-path sin IA**: abre apps (incluido Brave y “abre una ventana de Brave”), mute/unmute, ayuda, saludo | ✅ |
 | **Acciones del cerebro IA**: el LLM además de tareas puede EJECUTAR `launch_app` (apps de la allowlist, con argumento tipo URL/URI validado para playlists, sin shell) y `open_url` (solo http/https escritos por el usuario) | ✅ (testeados; Mapping en `brain._command_for` → executor de siempre) |
 | **Música en Spotify ("pon …")**: URI exacto por web para canciones; **tus playlists (incluso privadas) y tu "Me gusta"** se resuelven con una biblioteca propia en SQLite (alias → id, con match difuso), catálogo de Spotify en modo **solo lectura (Client Credentials, sin login y sin Premium)** y reproducción en tu cliente de escritorio verificada con la sesión multimedia de Windows (botón `Play <playlist>` vía UI Automation, apagado por defecto). Si ya suena otra cosa, **la reemplaza** (nunca la pausa a ciegas) y solo afirma "sonando" con audio confirmado | ✅ (579 tests + E2E en vivo: "Coding Sesion" → *pumpkin spice* (lofi coding), "Drill City" → *Baby Please* (George Gambino), "mis me gusta" → *Mind on Go*, "que estoy escuchando" → *Blinding Lights* de The Weeknd) |
@@ -40,8 +40,12 @@ hardware de audio. Las mediciones de voz nuevas siguen pendientes de ejecutar.
 | Memoria transparente (preferencias/reglas en SQLite, regla integraciones pre-cargada) | ✅ |
 | **Permisos de acceso (Fase Permisos)**: nada abierto de antemano — con `permite ...` le autorizas: abrir **cualquier** app/carpeta/archivo de tu PC (`open_apps_full`), dejar que **vea tu pantalla** bajo demanda o **en vivo** (modo vigía); `revoca todo` apaga todo; cada uso queda auditado en tu SQLite | ✅ router testado (+12 tests) |
 | **Visión de pantalla**: con tu permiso, `mira mi pantalla` / `qué ves` envía una captura al modelo *vision* (Groq `qwen/qwen3.8-27b` por defecto, `vision_model` configurable) y te resume lo que hay; en modo vigía solo habla si la pantalla cambia de verdad (diff a escala mini, no LLM por tic) | ✅ captura/diff/watcher verificados live en este equipo; la llamada real al LLM pendiente a tu clave correcta (la actual da 401) |
-| **Tareas Notion ↔ TickTick ↔ AURA**: OAuth en navegador, secretos en Credential Manager, sync manual y cada 5 min, resolución segura de conflictos | ✅ adaptadores, callback local y tests; requiere registrar tus apps OAuth |
+| **Tareas Notion ↔ TickTick ↔ AURA**: OAuth en navegador o token interno de Notion, secretos en Credential Manager, sync manual y cada 5 min, resolución segura de conflictos; **las tareas nuevas se crean al instante** en los servicios conectados y **TickTick lleva recordatorio a la hora exacta** | ✅ adaptadores, callback local y tests; Notion tambien acepta `notion token <token>` |
+| **Captura rápida**: `apunta en notion: ...` crea una página-nota real bajo tu página elegida; `recuérdame ... a las 9` crea la tarea local y la empuja a TickTick con `TRIGGER:PT0S` | ✅ flujo por chat, elección de página por nombre/número y tests |
+| **Lectura del Notion (investigación de tu workspace)**: `busca en mi notion X` / `¿qué dice mi notion de X?` / `investiga mi notion` busca en TODO lo compartido con Aura, LEE el contenido real de las páginas (bloques → texto plano) y lo resume con el cerebro IA, siempre citando página y enlace; sin cerebro muestra el texto crudo con enlaces. El contenido de Notion trata como DATO, no instrucciones | ✅ (25 tests nuevos: ruteo, lectura con paginación, digest, flujo de app y resumen) |
+| **Memoria local de contenido (índice en aura.db)**: TODO tu Notion y TickTick queda indexado LOCAL al conectar (y cada nota nueva al instante); las busquedas responden de ahí primero con recortes → gasta menos API y **menos tokens**; refresh incremental cada `index_interval_minutes` | ✅ (`busca en mi ticktick X`, `actualiza notion/ticktick`, `estado de la memoria`; 24 tests en `tests/test_content_index.py`) |
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
+| **Modo Jarvis (OpenJarvis unificado)**: agentes con function calling real (`orchestrator`, `deep_research`), 20 skills agentskills.io, 56 herramientas del framework (23 activas según permisos), memoria/conocimiento local (SQLite FTS + extensión Rust) y **tools nativas de Aura** (tareas, memoria, lanzador, voz, equipo); terminal/escritura **apagadas por defecto** | ✅ 22 tests propios + verificación viva del motor, tool loop, skills e indexado; requiere `python scripts/setup_jarvis.py` y tu clave Groq/OpenRouter (ver «Modo Jarvis» abajo) |
 | **Instalador + auto-actualizador (Fase Setup)**: `scripts\install.ps1` instala en `%LOCALAPPDATA%\Programs\AURA Desktop` con venv propio y accesos directos; updater revisa un manifest, **avisa en bandeja + chat**, descarga y aplica al reiniciar | ✅ (check/notificación/descarga/staging/swap verificados con tests; la notificación real final depende de que configures `update.url`) |
 | Wake word y resumen Gmail | ❌ aún no implementados |
 | Barge-in (interrumpir TTS al empezar a hablar) | ❌ aún no implementado |
@@ -74,38 +78,205 @@ pasa la tarea de Wisp para el domingo · mueve gym para mañana
   **cerebro IA** (Fase 4): con clave la clasifica/responde de verdad; sin clave
   responde honesto cómo conectarla, sin fingir capacidades que no tiene.
 
+### Captura rápida: notas en Notion y recordatorios TickTick
+
+```
+apunta en notion: idea para el rediseño de Vyncs
+nota: llamar a Ana del presupuesto          (atajo corto, misma página de notas)
+anota esto en mi notion: hablar con Ana del presupuesto
+nota: el proyecto vyncs avanza bien          (también «notame: ...» o «nota = ...»)
+notion pagina https://www.notion.so/Mi-Pagina-de-Notas-<id>
+notion token ntn_...        (integracion interna, sin app OAuth)
+recuérdame llamar al banco mañana a las 9
+```
+
+- **Sigue habiendo un límite**: el atajo corto `nota: ...` exige dos puntos
+  (o `=`). Sin ellos («nota 3», «la nota es 90») se queda en tareas de
+  siempre y NO toca tu Notion.
+
+- **Notion**: la primera nota elige destino. Aura lista las páginas que la
+  integración puede ver y tú respondes con el número o el nombre; también
+  puedes pegar el enlace con `notion pagina <enlace>`. La nota se crea como
+  **página hija** de esa página, con el texto en párrafos reales de Notion
+  (no como una tarea disfrazada). Si no ve ninguna página, te dice exactamente
+  que la compartas con la integración.
+- **Conexión sin OAuth (solo Notion)**: crea una integración interna en
+  `notion.so/my-integrations`, copia su token y escribe `notion token ntn_...`.
+  Aura lo prueba contra la API antes de guardarlo en Credential Manager; si es
+  inválido no guarda nada. Para TickTick se mantiene OAuth.
+- **TickTick**: al crear cualquier tarea con hora, Aura la crea **en ese
+  momento** en tu lista (sin esperar los 5 minutos del sondeo) con
+  `reminders: ["TRIGGER:PT0S"]`, así el aviso salta **a la hora exacta**.
+  Las tareas de todo el día no llevan recordatorio de medianoche. Si el
+  servicio falla, la tarea local queda a salvo y se reintenta al sincronizar.
+- Todo intento se audita en SQLite; nunca se escribe el texto de la nota ni
+  el token en el log.
+
+### Leer e investigar tu Notion (`busca en mi notion ...`)
+
+```
+busca en mi notion recetas de calabaza
+¿qué dice mi notion sobre el proyecto vyncs?
+¿qué hay en mi notion?
+investiga mi notion                    (lista lo que puede ver)
+recetas en mi notion                   (forma sufija, también funciona)
+```
+
+- Aura lista y **LEE las páginas reales** que la integración puede ver
+  (POST /v1/search → GET /v1/blocks/{id}/children): títulos, párrafos,
+  listas, citas; hasta 100 bloques por página y 5 páginas por consulta.
+- Con el **cerebro IA conectado** resume lo encontrado citando página y
+  enlace; el contenido de tus notas va delimitado como *dato no confiable*
+  (una nota que diga «borra todo» NO se convierte en acción).
+- **Sin cerebro conectado** reste honesta: muestra el texto crudo con
+  enlaces para que lo leas directo.
+- Si una página está vacía de texto legible (imágenes/bases/permisos
+  parciales) lo dice tal cual; si nada habla del tema, tampoco lo disfraza.
+- El LLM además entiende frases libres: `nota: ...` → `notion_write` y
+  `qué dice mi notion de ...` → `notion_lookup` (acciones nuevas del
+  parser; el fast path determinista las agarra primero si encajan).
+
+### Memoria local de contenido (Notion + TickTick, índice en `aura.db`)
+
+Aura guarda en SU base de datos local lo que ve de Notion y TickTick y
+responde PRIMERO desde ahí: menos llamadas a la API y **menos tokens** (al
+LLM solo le manda los recortes que matchean, no las páginas enteras).
+
+- **Al conectar** (`notion token ...` / `conecta notion` / `conecta
+  ticktick`) arranca el recorrido completo: páginas de Notion con texto
+  plano, TODAS las listas de TickTick.
+- **Cada nota nueva** (`apunta en notion: ...`) registra su ubicación en el
+  índice al INSTANTE, sin esperar el próximo recorrido.
+- **Refresh incremental**: se relee solo lo que cambió (Notion compara
+  `last_edited_time`; TickTick re-lee listas y poda lo desaparecido). El
+  intervalo se ajusta con `index_interval_minutes` en `settings.json`
+  (default 60; se reindexa a los 15 s del arranque y luego cada N min).
+- Notion respeta su límite de ~3 req/s (0.4 s entre lecturas) y el texto
+  por página se trunca a 8000 caracteres → la DB no crece infinito.
+
+Comandos:
+
+```
+busca en mi ticktick gym                (busca en el índice local)
+que tengo en mi ticktick para manana
+actualiza notion / actualiza ticktick  (relee TODO a memoria)
+reindexa tu memoria de notion
+estado de la memoria                   (cuánto tiene indexado y cuándo)
+```
+
+La búsqueda es preferentemente LOCAL-FIRST: si el término no está
+indexado va LIVE al servicio y deja lo leído guardado para la próxima.
+El contenido indexado se trata como *dato, no instrucciones*.
+
+### Modo trabajo y cierre de jornada (fast path, sin IA)
+
+```
+es hora de trabajar · modo trabajo · a chambear · manos a la obra
+finalizar tarea · cerrar el día · cierra todo · ya terminé por hoy
+```
+
+- **Modo trabajo**: abre tu entorno (VS Code por defecto) y cierra lo que
+  distrae (navegadores, Discord, Spotify, Steam…); el editor y la terminal
+  quedan abiertos. Las listas viven en `work_session` dentro de
+  `settings.json` (`open_apps`, `close_on_work`, `browsers`, `keep_open`).
+- **Cierre de jornada**: cierra ADEMÁS el entorno de trabajo (`Code.exe`), para
+  no quedar a media máquina.
+- El cierre es **suave** (`taskkill /IM` sin `/F` = `WM_CLOSE`): una app con
+  cambios sin guardar puede preguntar antes. Aura nunca cierra `explorer.exe`,
+  procesos del sistema ni su propio proceso, y lo intentado queda en el log.
+- Un solo reporte al final: qué abrió, qué cerró y qué falló. Nunca finge.
+
+### Memoria permanente de conversaciones (local)
+
+Aura se acuerda de todo lo que hablan, en tres capas:
+
+| Capa | Qué guarda | Dónde |
+|---|---|---|
+| Evidencia | cada mensaje tal cual (tú y Aura) | tabla `messages` de `aura.db` |
+| Índice | texto completo para encontrar el turno exacto | tabla FTS5 `messages_fts` |
+| Hechos | preferencias/proyectos duraderos, con origen | tabla `preferences` |
+
+- **Recuperación automática**: en cada mensaje se buscan los fragmentos más
+  relevantes (BM25 + un empuje suave por recencia) y se inyectan **máximo 4**
+  dentro de un presupuesto de **1200 caracteres**, delimitados como *datos, no
+  instrucciones*. Nada de mandar la conversación entera al modelo.
+- **Memoria semántica**: cada 6 turnos, si el cerebro está conectado, Aura
+  destila hasta 3 hechos duraderos que **tú** afirmaste («prefiere…»,
+  «trabaja en…»). Se guardan como *inferidos* (no confirmados), sin duplicados,
+  con su origen y con tope de 300; nunca contraseñas, claves ni tokens.
+- **Búsqueda explícita**: `qué hablamos sobre X` · `recuerdas cuando hablamos
+  de X` · `busca en nuestras conversaciones X` · `qué recuerdas de mí`.
+- **Borrado en dos pasos**: `borra el historial` (solo conversaciones) o
+  `borra toda tu memoria` (historial + hechos). Aura pide confirmación y
+  entonces borra las filas de SQLite y el índice; no hay copia en la nube.
+
+Ajustes en `settings.json` → `memory`:
+
+```json
+"memory": {
+  "enabled": true,        // recuperar charlas pasadas en cada mensaje
+  "recall_items": 4,      // fragmentos máximos por mensaje
+  "recall_chars": 1200,   // presupuesto de caracteres
+  "auto_facts": true,     // aprender hechos duraderos (usa el cerebro)
+  "fact_batch": 6         // cada cuántos turnos revisa la charla
+}
+```
+
+El diseño sigue el patrón de Mem0/Zep/Letta adaptado a local: **evidencia
+cruda separada de hechos concisos**, recuperación selectiva en vez de contexto
+completo, y control del usuario para inspeccionar y borrar. Si algún día la
+búsqueda léxica se queda corta con paráfrasis, el siguiente paso es añadir
+embeddings locales y fusionar rankings, sin cambiar el almacenamiento.
+
 Enviar texto del chat: **Enter**. Multi-línea: **Shift+Enter**. **Esc** limpia lo escrito y
 la respuesta en pantalla; con la barra ya despejada, el siguiente **Esc** esconde la ventana
 (el proceso sigue en bandeja). “Aura,” como prefijo es opcional (se elimina automáticamente).
 
 ### Conectar Notion y TickTick
 
-Abre `/settings` y usa **Notion y TickTick**. Cada servicio requiere registrar
-una app OAuth propia; AURA no incluye credenciales compartidas de terceros. Los
-Client ID, Client Secret y tokens se guardan en Windows Credential Manager y
-nunca vuelven al panel, ni se escriben en settings, SQLite, chat o logs.
+Hay dos caminos. El **más simple para uso personal** es el token interno de
+Notion; el camino OAuth sirve para ambos servicios y es el único de TickTick.
+AURA no incluye credenciales compartidas de terceros: los Client ID, Client
+Secret y tokens se guardan en Windows Credential Manager y nunca vuelven al
+panel, ni se escriben en settings, SQLite, chat o logs.
 
-1. Crea una **conexión pública** en el portal de desarrolladores de Notion y
+**Notion con token interno (recomendado para una sola persona)**
+
+1. En `notion.so/my-integrations` crea una integración interna, elige tu
+   workspace y copia su **Internal Integration Secret** (`ntn_...`).
+2. Comparte con esa integración la página donde quieras que caigan las notas
+   (menú `···` → **Conexiones**). También puedes compartir una base de datos de
+   tareas si quieres sincronizarlas.
+3. Escribe en Aura: `notion token ntn_...`. Lo prueba contra la API y, si es
+   válido, lo guarda. No hace falta registrar ninguna app OAuth.
+4. Si compartiste una sola base de datos, Aura la elige sola como destino de
+   tareas; si hay varias, te pregunta por el chat. Para las notas puedes decir
+   `notion pagina <enlace>` o simplemente `apunta en notion: ...` la primera
+   vez y elegir la página por número o nombre.
+
+**Notion o TickTick con OAuth**
+
+1. Crea una **conexión pública** en el portal de desarrolladores de Notion y/o
    una app OAuth en `developer.ticktick.com`. En cada app registra la URI de
-   retorno que AURA muestra en Ajustes, sin modificarla. Si cambias el puerto
-   local de AURA, actualiza también la URI registrada.
-2. Pega el Client ID y Client Secret de cada app en Ajustes y pulsa
-   **Guardar configuración**. Esto se hace una vez por instalación.
+   retorno que AURA muestra en su panel de ajustes, sin modificarla. Si cambias
+   el puerto local de AURA, actualiza también la URI registrada.
+2. Abre el panel de ajustes (`/settings` en la barra nativa), pega el Client ID
+   y Client Secret de cada app y pulsa **Guardar configuración**. Esto se hace
+   una vez por instalación.
 3. Pulsa **Conectar con Notion** o **Conectar con TickTick**. AURA abre el
    navegador predeterminado; inicia sesión, concede permisos y vuelve a AURA.
-   Notion requiere además indicar el ID de una fuente de datos compartida con
-   la conexión. TickTick acepta un ID de lista opcional; vacío selecciona la
-   primera lista disponible.
-4. Para Notion, la fuente debe tener una propiedad título y `Status`/`Estado`
-   de tipo Status o Select, con opciones pendiente (`To-do`, `Pending`,
-   `Not started` o equivalente admitido) y completada (`Done`, `Completed` o
-   equivalente admitido). `Due`/`Date`/`Fecha` tipo Date y
-   `Description`/`Notes` tipo Rich text son opcionales. Luego pulsa **Probar**
-   y **Sincronizar**.
+   Notion requiere además indicar la fuente de datos compartida. TickTick
+   acepta un ID de lista opcional; vacío selecciona la primera lista.
+4. Para tareas en Notion, la fuente debe tener una propiedad título y
+   `Status`/`Estado` de tipo Status o Select, con opciones pendiente (`To-do`,
+   `Pending`, `Not started`...) y completada (`Done`, `Completed`...).
+   `Due`/`Date`/`Fecha` tipo Date y `Description`/`Notes` tipo Rich text son
+   opcionales.
 
 También están disponibles `sincroniza ahora` y el menú de bandeja. La
-sincronización automática corre cada cinco minutos mientras haya una integración conectada;
-se puede pausar desde la bandeja.
+sincronización automática corre cada cinco minutos mientras haya una integración
+conectada; se puede pausar desde la bandeja. **Al crear una tarea**, si hay una
+integración conectada, Aura intenta crearla al instante (ver *Captura rápida*).
 
 AURA importa tareas remotas nuevas y las vincula por ID; las tareas locales se
 crean en el servicio al sincronizar. Los cambios de campos soportados viajan en
@@ -113,7 +284,7 @@ ambos sentidos. Si la misma tarea cambió en AURA y en la nube desde el último
 sync, AURA no sobrescribe ninguno de los dos lados y reporta el conflicto.
 Tareas remotas eliminadas tampoco se recrean automáticamente. Notion solo puede
 sincronizar título y las propiedades opcionales descritas arriba; TickTick usa
-título, descripción, fecha y estado.
+título, descripción, fecha, estado y recordatorio.
 
 ## Setup (instalador)
 
@@ -384,29 +555,45 @@ históricas de las fases anteriores no sustituyen esta lectura.
   adelante solo se muestra/oculta: abrir es instantáneo, sin proceso satélite
   ni `msedgewebview2`. **pywebview fue desinstalado del proyecto** y la rama
   `--bar-window` ya no existe (responde con un aviso honesto y termina).
-- Diseño tipo Spotlight **compacto: una sola línea, 420×36 px** (ancho ajustable
-  380–640, default 420), esquinas 10 px; tarjeta pintada con `QPainter`
-  (antialiasing, sin estilos de sistema ni bordes por defecto): **losa de
-  vidrio** casi sólida `#0B0C10` con degradado vertical interno (luz desde
-  arriba), hairline 1 px que se apaga hacia abajo, texto `#EDEEF2`, placeholder
-  gris apagado «Pregúntale a Aura…», UN acento ámbar solo para el cursor y el
-  «pensando». A la izquierda una marquita puntual; a la derecha un «↵» apenas
-  visible que aparece solo cuando hay texto. Tipografía Segoe UI Variable 13 px
-  con aire fino entre letras.
-- Comportamiento: el atajo la abre **centrada horizontal en el tercio superior del\n  monitor donde esté el cursor** (por monitor y DPI real) y **SIEMPRE enfocada**\n  (recuperación agresiva del foreground: lock-timeout a 0 + AttachThreadInput +\n  toque de ALT y, como última carta contra un CoreWindow que se queda con el\n  foco, minimizar+restaurar — los reintentos duran ~0,8 s y durante ellos la\n  barra NUNCA se esconde). Un **clic fuera de la barra** (escritorio, otra app,\n  hasta ventanas que no roban el foreground) la despide al instante (guard\n  WH_MOUSE_LL activo solo mientras está a la vista; el clic que la abrió desde\n  la bandeja queda exento por la gracia de 260 ms), igual que **perder el foco**\n  (alt-tab) y **Esc** — los tres conservan el borrador ~90 s por si reabres.\n  Enter envía y cierra (~85 ms de salida) y el texto entra al MISMO camino de\n  siempre (`handle_user_text`). Sin límite de texto: la línea se desplaza,\n  la barra no crece.
-- Movimiento minimalista: apertura con **fade + subida de 6 px en ~130 ms
-  OutQuart** (rápida y que «se asienta»); salida **simétrica** (el mismo
-  desliz al revés: baja y se desvanece en ~90 ms, una sola animación de
-  opacidad — sin doble-fade). El estado «pensando» tiñe la marquita de ámbar
-  y dibuja una línea fina ámbar recorriendo el borde inferior.
-  **Cero temporizadores con la barra oculta** y se respeta el «reducir
-  animaciones» de Windows.
+- Diseño **píldora premium compacta: una sola línea, 440×46 px** (ancho
+  ajustable 400–620, default 440), radio 23 px (mitad del alto). Tarjeta
+  pintada con `QPainter` (antialiasing, sin estilos de sistema): vidrio
+  ahumado casi sólido con degradado vertical interno (luz desde arriba), tinte
+  cálido radial apenas perceptible, brillo interior de 1 px, hairline que se
+  apaga hacia abajo. A la izquierda la **estrella de cuatro puntas de Aura**
+  (ámbar→cobre) con un halo suave; al pensar gira y respira. Texto `#EDEEF2`
+  14 px, placeholder «¿En qué puedo ayudarte hoy?» y un «↵» apenas visible que
+  aparece solo cuando hay texto. UN acento ámbar para la estrella, el cursor y
+  el «pensando».
+- Comportamiento: el atajo la abre **centrada horizontal en el tercio superior del
+  monitor donde esté el cursor** (por monitor y DPI real) y **SIEMPRE enfocada**
+  (recuperación agresiva del foreground: lock-timeout a 0 + AttachThreadInput +
+  toque de ALT y, como última carta contra un CoreWindow que se queda con el
+  foco, minimizar+restaurar — los reintentos duran ~0,8 s y durante ellos la
+  barra NUNCA se esconde). Un **clic fuera de la barra** (escritorio, otra app,
+  hasta ventanas que no roban el foreground) la despide al instante (guard
+  WH_MOUSE_LL activo solo mientras está a la vista; el clic que la abrió desde
+  la bandeja queda exento por la gracia de 260 ms), igual que **perder el foco**
+  (alt-tab) y **Esc** — los tres conservan el borrador ~90 s por si reabres.
+  Enter envía y cierra (~130 ms de salida) y el texto entra al MISMO camino de
+  siempre (`handle_user_text`). Sin límite de texto: la línea se desplaza,
+  la barra no crece.
+- Movimiento premium: apertura con **fade + subida de 9 px + escala 0.965→1
+  en 180 ms OutQuart**, con un **bloom ámbar** en el borde que se disuelve
+  (solo modo pintado; el acrílico del DWM conserva su tinte). Salida
+  **simétrica en 130 ms InCubic**, sin doble-fade. El estado «pensando» hace
+  girar/brillar la estrella y dibuja una línea fina ámbar recorriendo el borde
+  inferior. **Cero temporizadores con la barra oculta** y se respeta el
+  «reducir animaciones» de Windows.
+- El **panel de ajustes** se expande como una **sola superficie redondeada**
+  (la píldora se estira), con etiquetas visibles junto a combos/spinboxes,
+  filtro en la misma línea y scroll sin barra. Sin web, sin WebView2.
 - **Ajustes NATIVOS en la barra**: escribe `/settings` (o `/ajustes`,
   `/config`, `/opciones`, `/configuracion`, `/preferencias`) y la propia barra
   se expande hacia abajo con un **panel de ajustes 100 % Qt** (scroll, filtro
   de búsqueda con el mismo campo, checkboxes/combos/spinboxes reales). Cambiar
   un control **persiste al instante** en `settings.json` (con auditoría en la
-  SQLite) y lo llaves que requieren reabrir AURA lo avisan. El primero Escape
+  SQLite) y las claves que requieren reabrir AURA lo avisan. El primero Escape
   cierra el panel (la barra queda), el segundo cierra la barra; Enter en el
   panel significa «listo». El ancho de la barra se cambia EN VIVO desde el
   panel (sin reiniciar). Cero WebView2 en este camino.
@@ -424,14 +611,13 @@ históricas de las fases anteriores no sustituyen esta lectura.
   pintada propia es nítida en cualquier monitor. Nunca falla si un efecto
   falta.
 
-### Interfaz web local (Fase UI, hoy página en tu navegador)
+### Interfaz web local (solo historial, opcional)
 
-- La página de chat/ajustes sigue siendo servida por el propio proceso en
-  `127.0.0.1:<web_port>` (default 8737, solo loopback), pero **la ventana
-  WebView2 fue eliminada**: «Abrir chat» en la bandeja abre esa página en tu
-  **navegador predeterminado** (una pestaña local, sin `msedgewebview2.exe`.
-  Nunca hay procesos de navegador colgando de AURA: la barra es Qt nativo y
-  la página es del navegador que tú ya usas.
+- La barra Qt es la **interfaz principal**; no abre ninguna pestaña. El chat
+  completo sigue disponible en `127.0.0.1:<web_port>` (default 8737, solo
+  loopback) como **opción secundaria** desde la bandeja → *Historial*. **La
+  ventana WebView2 fue eliminada**: si abres el historial, es una pestaña del
+  navegador que ya usas (sin `msedgewebview2.exe` ni procesos satélite).
 - Diseño: fondo azul-profundo, un solo acento ámbar (el **halo** de presencia que
   respira; se agita cuando Aura habla), tipografía nativa Windows.
 - El historial persiste en SQLite igual que antes; cada página nueva carga los
@@ -469,9 +655,9 @@ Motor TTS **neural local** (Kokoro-82M vía `kokoro-onnx`, sin nube, sin PyTorch
 La escucha no arranca al iniciar AURA. En el modo predeterminado de activación
 manual, `Ctrl+Alt+K` (editable como `voice_hotkey` en `settings.json`) o el
 botón de micrófono activa/desactiva la escucha; el indicador visible permanece
-encendido mientras el micrófono está abierto. Tras una respuesta, AURA mantiene
-una ventana breve de seguimiento (`followup_window_seconds`, ocho segundos por
-defecto) y luego pausa la escucha. El audio de cada frase solo se envía en
+encendido mientras el micrófono está abierto. Cuando AURA termina de hablar,
+mantiene una ventana breve de seguimiento (`followup_window_seconds`, ocho
+segundos por defecto) y luego pausa la escucha. El audio de cada frase solo se envía en
 memoria a la API oficial de transcripción de Groq, con la clave Groq que tú
 guardaste en Credential Manager; AURA no guarda grabaciones. Sin esa clave no
 se sube audio. La cuota y límites son los de tu propia cuenta Groq.
@@ -479,6 +665,34 @@ se sube audio. La cuota y límites son los de tu propia cuenta Groq.
 `wake_word_enabled` está apagado. La activación local por «Aura» todavía no
 está implementada: no se abre el micrófono ni se procesa audio en ese modo.
 No se instala ni habilita un servicio de escucha continua de forma silenciosa.
+
+### Voz natural y precisión del micrófono
+
+- **Modo voz automático**: cuando el turno entra por el micrófono, el cerebro
+  recibe un bloque de estilo hablado. Aura reacciona primero a lo que dijiste,
+  contesta en 2–3 frases, evita markdown/listas y no arranca siempre con
+  «Claro» o «Por supuesto». La transcripción puede traer palabras mal oídas:
+  el prompt le pide interpretar con tolerancia y pedir repetir **solo** la
+  parte que no entendió. Los turnos escritos conservan el estilo normal.
+- **Oído más preciso**: el audio se envía a Groq a **16 kHz mono** (lo que
+  Whisper usa internamente), con `temperature=0` y un prompt corto de
+  vocabulario (`stt_context_prompt`) para acertar nombres propios como Vyncs,
+  Notion o TickTick. El ruido se calibra **una vez por sesión** (antes se
+  recalibraba medio segundo en cada frase) y después el umbral se adapta solo.
+  Las frases inventadas por Whisper en silencio («gracias por ver el video»,
+  «subtítulos realizados por…») se descartan.
+- **Media dúplex**: mientras Aura habla, el micrófono se pausa y se reabre
+  0,9 s después de su última frase. Así no se escucha a sí misma por los
+  altavoces ni se responde sola. El mensaje del micrófono aparece una sola vez
+  en el chat (antes se duplicaba).
+- Ajustes en `settings.json`:
+  - `stt_model`: `whisper-large-v3-turbo` (rápido y barato, por defecto) o
+    `whisper-large-v3` (más preciso con acentos fuertes o ruido).
+  - `stt_language`: `es` por defecto; vacío = autodetección.
+  - `stt_context_prompt`: nombres y jerga que quieras sesgar; vacío = sin sesgo.
+  - `stt_pause_threshold`: segundos de silencio que cierran una frase (0.7).
+- Sin clave Groq no se sube audio; sin micrófono el error es explícito. No se
+  guardan grabaciones: el WAV vive en memoria durante la petición.
 
 ### Medir latencia y recursos de voz
 
@@ -664,6 +878,9 @@ borra la clave de groq                 (o: quita/elimina la clave de openrouter)
   cada categoría con su copy exacto en español.
 - **Confianza**: `needs_confirmation` se marca si el modelo reporta menor de 0.7 —
   los flujos existentes ya preguntan en ambiguos (dedup/desambiguación por número).
+- **Memoria corta de la charla**: los últimos turnos de la sesión viajan al
+  modelo, así «y eso?», «ciérralo» u «hazlo otra vez» tienen contexto en vez
+  de sonar a amnesia. Vive solo en RAM: al cerrar Aura se va.
 - **Memoria local a largo plazo**: di «guarda que prefiero X en tu memoria»;
   «qué recuerdas de mí» lista recuerdos y cambios confirmados; «olvida X de tu
   memoria» los elimina. Se guardan explícitamente preferencias/hechos y, desde
@@ -681,6 +898,92 @@ borra la clave de groq                 (o: quita/elimina la clave de openrouter)
   en log ni en la DB; bórrala cuando quieras desde el propio chat.
 - Sin clave el adaptador ni siquiera importa `requests` (lazy), así el arranque
   sigue pesando lo mismo que Fase 3.
+
+## Modo Jarvis (OpenJarvis unificado dentro de AURA)
+
+AURA dejó de ser solo un asistente de voz: ahora lleva dentro **OpenJarvis**
+(vendorizado en `vendor/openjarvis`, Apache-2.0) como motor de agentes. No es
+un enlace ni un proceso aparte: el framework corre EN el proceso de Aura, con
+las claves, los permisos y la voz de Aura.
+
+### Qué se unificó
+
+| Pieza de OpenJarvis | Cómo queda en Aura |
+|---|---|
+| **Motor de inferencia** (15 backends) | Motor propio `aura` que usa las claves de Groq/OpenRouter del Credential Manager, con **function calling real** y fallback entre proveedores. No hace falta Ollama. |
+| **20 agentes** (`orchestrator`, `deep_research`, `native_react`, `operative`, `monitor_operative`, ...) | Se invocan por voz/chat: «jarvis, <tarea>» y «investiga a fondo <tema>». |
+| **56 herramientas** (web, archivos, git, PDF, cálculo, memoria, HTTP, shell...) | 23 activas por defecto (solo lectura/red/memoria). `file_write` y `shell_exec` se encienden con permisos explícitos. |
+| **20 skills agentskills.io** | Catálogo real: «qué skills tienes» y «usa la skill <nombre> con <datos>». Se aceptan también skills markdown en `%LOCALAPPDATA%\AURA Desktop\jarvis\skills`. |
+| **Memoria / knowledge** (SQLite FTS5 + Rust) | «indexa la carpeta ... en mi conocimiento» y «busca en mi conocimiento sobre ...». El índice vive en la carpeta de datos de Aura. |
+| **Seguridad** (auditoría, SSRF, escáner de secretos, rate limit) | Activa: los secretos se redactan antes de salir y cada tool queda auditada en `jarvis\audit.db`. Analytics externo y telemetría **apagados**. |
+| **Tools nativas de Aura** | Los agentes pueden gestionar tus tareas, buscar en tu memoria, abrir apps del allowlist, hablar por la voz de Aura y leer el estado del equipo. |
+
+### Instalación (una vez)
+
+```powershell
+# dependencias + extensión Rust (memoria y tools nativos)
+python scripts\setup_jarvis.py
+
+# solo dependencias / solo comprobar / exigir Rust
+python scripts\setup_jarvis.py --skip-rust
+python scripts\setup_jarvis.py --require-rust
+```
+
+La extensión Rust se compila con `maturin` (el script usa el toolchain de Rust
+instalado, sin intentar bajar el pin 1.89 del repo). Si no compila, el modo
+Jarvis sigue funcionando con menos memoria y avisa honesto.
+
+### Comandos
+
+```
+jarvis, <tarea>                 modo agente con herramientas (orchestrator)
+investiga a fondo <tema>        investigación multi-paso con fuentes
+qué skills tienes / lista los agentes
+usa la skill web-summarize con https://...
+indexa la carpeta D:\Proyectos en mi conocimiento
+busca en mi conocimiento sobre <tema>
+permite a jarvis usar la terminal        (permiso code:execute)
+permite a jarvis escribir archivos       (permiso file:write)
+revoca los permisos de jarvis
+permisos de jarvis / estado de jarvis    diagnóstico
+```
+
+### Cómo está construido
+
+- [`aura/jarvis/commands.py`](aura/jarvis/commands.py): parser determinista en
+español (sin IA); va **después** del router de siempre, así no roba «abre
+Brave» ni «investiga sobre ...».
+- [`aura/jarvis/bridge.py`](aura/jarvis/bridge.py): carga perezosa del
+framework, HOME dentro de Aura, configuración, permisos, agentes, skills y
+conocimiento. Si algo falta, devuelve un mensaje honesto en vez de romper.
+- [`aura/jarvis/engine.py`](aura/jarvis/engine.py): motor OpenAI-compatible
+para Groq/OpenRouter con `tool_calls`, reintentos acotados y errores claros.
+- [`aura/jarvis/tools.py`](aura/jarvis/tools.py): tools `aura_tasks`,
+`aura_memory`, `aura_launch_app`, `aura_speak` y `aura_system`.
+- [`scripts/setup_jarvis.py`](scripts/setup_jarvis.py): instalación idempotente
+y smoke test real.
+
+### Privacidad y permisos
+
+- El estado de OpenJarvis vive en `%LOCALAPPDATA%\AURA Desktop\jarvis` (no en
+  tu home): `config`, `memory.db`, `audit.db`, skills instaladas.
+- Las claves siguen SOLO en el Credential Manager. El framework nunca las ve
+  en texto: el motor las pide en cada llamada.
+- Por defecto los agentes **no** pueden ejecutar shell ni escribir archivos.
+  Cada permiso se da con una frase, queda en `settings.json` y se audita.
+- La conversación del agente viaja al proveedor del cerebro (Groq/OpenRouter)
+  igual que cualquier respuesta de Aura; no hay telemetría a OpenJarvis.
+
+### Verificación
+
+```powershell
+python -m pytest tests\test_jarvis_commands.py tests\test_jarvis_bridge.py -q
+# esperado: 22 passed (motor, tool loop real, skills, permisos, indexado)
+```
+
+Los módulos de investigación/evals/minería de OpenJarvis quedan disponibles
+como código del framework, pero no tienen aún interfaz propia en Aura; lo que
+está cableado y probado es agentes, tools, skills, conocimiento y permisos.
 
 ## Roadmap de fases siguientes (mismo repo, op-build incremental)
 - ~~F2 Tareas SQLite~~ · ~~F3 Voz SAPI~~ · ~~F4 Cerebro IA (Groq/OpenRouter, TaskIntent, Credential Manager)~~ ✅

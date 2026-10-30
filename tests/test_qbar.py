@@ -161,10 +161,10 @@ class BarStateTests(unittest.TestCase):
 
 class GeometryTests(unittest.TestCase):
     def test_clamp_width(self):
-        self.assertEqual(qbar.clamp_width(None), 420)      # default compacto
-        self.assertEqual(qbar.clamp_width(700), 640)       # techo
-        self.assertEqual(qbar.clamp_width(200), 380)       # piso
-        self.assertEqual(qbar.clamp_width("basura"), 420)
+        self.assertEqual(qbar.clamp_width(None), 440)      # default compacto
+        self.assertEqual(qbar.clamp_width(700), 620)       # techo
+        self.assertEqual(qbar.clamp_width(200), 400)       # piso
+        self.assertEqual(qbar.clamp_width("basura"), 440)
         self.assertEqual(qbar.clamp_width(430), 430)
 
     def test_position_upper_third_centered(self):
@@ -183,13 +183,18 @@ class GeometryTests(unittest.TestCase):
         self.assertGreaterEqual(y, 8)
 
     def test_design_constants_in_spec_ranges(self):
-        self.assertTrue(410 <= qbar.BAR_W_DEFAULT <= 470)
-        self.assertTrue(380 <= qbar.BAR_W_MIN <= 420)
-        self.assertTrue(33 <= qbar.BAR_H <= 40)
-        self.assertTrue(10 <= qbar.RADIUS <= 16)
-        self.assertTrue(qbar.PAD_X >= 10)
-        self.assertTrue(115 <= qbar.OPEN_MS <= 140)
-        self.assertTrue(80 <= qbar.CLOSE_MS <= 110)
+        """Pildora premium compacta (spec 5): no crece a barra de chat."""
+        self.assertTrue(430 <= qbar.BAR_W_DEFAULT <= 470)
+        self.assertTrue(380 <= qbar.BAR_W_MIN <= 430)
+        self.assertTrue(42 <= qbar.BAR_H <= 50)
+        # radio = mitad del alto: los extremos son una pildora real
+        self.assertEqual(qbar.RADIUS, qbar.BAR_H // 2)
+        self.assertTrue(qbar.PAD_X >= 14)
+        self.assertTrue(160 <= qbar.OPEN_MS <= 220)
+        self.assertTrue(110 <= qbar.CLOSE_MS <= 160)
+        self.assertTrue(qbar.ICON_D >= 12)
+        self.assertEqual(qbar.input_left(),
+                         qbar.PAD_X + qbar.ICON_D + qbar.ICON_GAP)
 
 
 class BarWindowTests(unittest.TestCase):
@@ -270,8 +275,8 @@ class BarWindowTests(unittest.TestCase):
         self.assertEqual(blur._margin, 0)
         self.assertEqual(blur.width(), qbar.BAR_W_MAX)
         painted = self._window("painted")
-        self.assertEqual(painted._margin, 22)
-        self.assertEqual(painted.width(), qbar.BAR_W_MAX + 44)
+        self.assertEqual(painted._margin, 26)
+        self.assertEqual(painted.width(), qbar.BAR_W_MAX + 52)
 
     def test_painting_all_effects_and_thinking(self):
         for effect in ("painted", "blur", "acrylic"):
@@ -292,9 +297,9 @@ class BarWindowTests(unittest.TestCase):
     def test_layout_input_geometry(self):
         win = self._window("blur")
         geo = win._input.geometry()
-        # entra en la tarjeta con el acolchado y deja hueco para el ↵
-        self.assertEqual(geo.left(), qbar.PAD_X + qbar.DOT_D + 14)
-        self.assertLessEqual(geo.right(), 680 - qbar.PAD_X)
+        # entra en la tarjeta tras la estrella y deja hueco para el ↵
+        self.assertEqual(geo.left(), qbar.input_left())
+        self.assertLessEqual(geo.right(), win._bar_w - qbar.PAD_X - 20)
         self.assertGreater(geo.width(), 400)
 
 
@@ -414,9 +419,13 @@ class SettingsSpecTests(unittest.TestCase):
             try:
                 self.assertNotIn(ident, seen)
                 self.assertIn(item["type"],
-                              ("toggle", "choice", "number", "text"))
+                              ("toggle", "choice", "number", "text",
+                               "action"))
                 if item["type"] == "choice":
                     self.assertTrue(item.get("options"))
+                if item["type"] == "action":
+                    # acciones puntuales (boton), no valores persistidos
+                    self.assertFalse(item.get("restart"))
             finally:
                 seen.add(ident)
         # tiene los grupos y ajustes clave que el usuario pide siempre
@@ -425,6 +434,14 @@ class SettingsSpecTests(unittest.TestCase):
         self.assertIn("hotkey", seen)
         # cero webs: la fila que abria la web de integraciones YA NO existe
         self.assertNotIn("open_web_integrations", seen)
+
+    def test_width_control_matches_design_limits(self):
+        """El spin de ancho debe mover EXACTAMENTE el rango que clamp_width
+        aplica: si no, el panel muestra 380 mientras la barra mide 400."""
+        item = next(i for i in qbar.SETTINGS_ITEMS
+                    if i.get("key") == "bar_width")
+        self.assertEqual(item["min"], qbar.BAR_W_MIN)
+        self.assertEqual(item["max"], qbar.BAR_W_MAX)
 
     def test_filter_settings(self):
         todos = qbar.filter_settings()

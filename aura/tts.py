@@ -36,6 +36,15 @@ ENGINE_NAMES = {                 # nombre humano del motor para avisos honestos
 }
 
 
+def _unpack(item: Any) -> tuple[str, float | None, str]:
+    """Queue items are (text, volume|None, priority); old tests put strings."""
+    if isinstance(item, tuple):
+        if len(item) >= 3:
+            return str(item[0]), item[1], str(item[2])
+        return str(item[0]), item[1], "normal"
+    return str(item), None, "normal"
+
+
 def engine_key(settings) -> str:
     """Clave del motor seleccionado ('edge' | 'kokoro' | 'sapi' | ...)."""
     return str(settings.get("tts_engine") or "edge").strip().lower()
@@ -103,6 +112,9 @@ class SpeechWorker:
         self._last_feed = 0.0          # ultima vez que say() recibio texto
         self._thread_ready = threading.Event()
         self._WARM = object()         # sentinel: build the engine, say nothing
+        self._pending_priority = "normal"
+        self._current_priority: str | None = None
+        self._drop_lock = threading.Lock()
 
     # -- public ----------------------------------------------------------------
     def warm(self) -> None:
@@ -116,14 +128,60 @@ class SpeechWorker:
         self._ensure_thread()
         self._queue.put(self._WARM)
 
-    def say(self, text: str) -> None:
-        """Enqueue text for speech; no-op when muted or empty."""
+    def say(self, text: str, volume: float | None = None,
+            priority: str = "normal") -> None:
+        """Enqueue text for speech; no-op when muted or empty.
+
+        `volume` (0..1) scales this utterance only, for engines that support
+        it (edge/SAPI today; Kokoro keeps its own setting). Kept out of the
+        settings file so proactive lines never mutate the user's TTS volume.
+
+        `priority="low"` marks live narration: it can be dropped from the
+        queue (and cut if already speaking) when the user barges in, without
+        touching a normal answer or a proactive message.
+        """
         if self.muted or not (text or "").strip():
             return
         self._ensure_thread()
-        self._queue.put(text.strip())
+        value = text.strip()
+        level = "low" if str(priority).lower() == "low" else "normal"
+        cleaned_volume = (None if volume is None
+                          else max(0.0, min(1.0, float(volume))))
+        self._queue.put((value, cleaned_volume, level))
         self._last_feed = time.monotonic()   # el streaming sigue vivo
         self.on_status(True)
+
+    def drop_low_priority(self) -> int:
+        """Drop queued narration and cut it if it is the current utterance.
+
+        Normal answers and proactive messages stay untouched. This is the
+        barge-in path: the user typed/spoke a new command, so old narration
+        must not keep talking over the new request.
+        """
+        with self._drop_lock:
+            kept: list = []
+            dropped = 0
+            while True:
+                try:
+                    item = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                _text, _volume, level = _unpack(item)
+                if level == "low":
+                    dropped += 1
+                else:
+                    kept.append(item)
+                self._queue.task_done()
+            for item in kept:
+                self._queue.put(item)
+            if self._current_priority == "low":
+                engine = self._engine
+                if engine is not None:
+                    try:
+                        engine.stop()
+                    except Exception:      # pragma: no cover - engine quirk
+                        log.debug("tts low-priority stop failed", exc_info=True)
+            return dropped
 
     @property
     def muted(self) -> bool:
@@ -191,8 +249,14 @@ class SpeechWorker:
             group = self._collect(text)
             if len(group) > 1:
                 log.info("tts agrupa %d frases en una sola emision "
-                         "(sin pausas entre frases)", len(group))
-            self._speak_one(" ".join(group))
+                         "(con pausa de frase entre cada una)", len(group))
+            self._current_priority = self._pending_priority
+            # Prosodia: las frases agrupadas (streaming) van separadas por
+            # linea: el motor marca pausa corta de frase donde antes iba " "
+            # corrido (la voz se ajetra menos y se entiende mejor).
+            self._speak_one("\n".join(group),
+                            volume=getattr(self, "_pending_volume", None))
+            self._current_priority = None
             for _ in group:                    # un task_done por frase junta
                 self._queue.task_done()
 
@@ -207,7 +271,10 @@ class SpeechWorker:
         menos de MERGE_RECENT_S (streaming activo), asi la primera
         frase suelta nunca gana latencia.
         """
-        group = [first]
+        text, volume, priority = _unpack(first)
+        group = [text]
+        self._pending_volume = volume
+        self._pending_priority = priority
         window = MERGE_WINDOW_S if (time.monotonic() - self._last_feed) \
             < MERGE_RECENT_S else 0.0
         drain = window > 0.0
@@ -228,12 +295,19 @@ class SpeechWorker:
             if nxt is self._WARM:      # ya se va a hablar: el motor esta listo
                 self._queue.task_done()
                 continue
-            group.append(nxt)
+            ntext, _nvolume, npriority = _unpack(nxt)
+            group.append(ntext)
+            # A group containing any normal content is not disposable: barge-
+            # in must never cut an answer or a proactive message.
+            if npriority != "low":
+                self._pending_priority = "normal"
         return group
 
-    def _speak_one(self, text: str, warm: bool = False) -> None:
+    def _speak_one(self, text: str, warm: bool = False,
+                   volume: float | None = None) -> None:
         if not warm:
             self._overlay_speaking(True)   # la animacion despierta SIEMPRE
+        restore: tuple[Any, Any, Any] | None = None
         try:
             engine = self._engine
             if engine is None:                 # cold start / idle-rebuilt
@@ -243,6 +317,17 @@ class SpeechWorker:
                 self._engine = engine
             if warm:
                 return                    # ya cargado: no se dice nada
+            if volume is not None and not warm:
+                if hasattr(engine, "volume_override"):
+                    engine.volume_override = max(0.0, min(1.0, volume))
+                    restore = ("attr", engine, None)
+                elif hasattr(engine, "getProperty"):
+                    try:
+                        base = float(engine.getProperty("volume") or 1.0)
+                        engine.setProperty("volume", base * volume)
+                        restore = ("sapi", engine, base)
+                    except Exception:          # pragma: no cover - engine quirk
+                        restore = None
             engine.say(text)
             engine.runAndWait()
             self._last_fallback_at = 0.0   # la voz volvio: proximo corte avisa
@@ -265,6 +350,15 @@ class SpeechWorker:
             log.warning("tts say failed", exc_info=True)
             self._engine = None                # rebuild on the next phrase
         finally:
+            if restore is not None:
+                kind, target, previous = restore
+                try:
+                    if kind == "attr":
+                        target.volume_override = None
+                    else:
+                        target.setProperty("volume", previous)
+                except Exception:              # pragma: no cover
+                    log.debug("tts volume restore failed", exc_info=True)
             if not warm:
                 self._overlay_speaking(False)  # la animacion duerme
                 self.on_status(False)          # halo/status se apagan al fin

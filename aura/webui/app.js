@@ -16,6 +16,8 @@ const logEl = $("#log");
 const innerEl = $("#log-inner");
 const inputEl = $("#input");
 const thinkEl = $("#think-line");
+const liveStatusEl = $("#live-status");
+const activityFeedEl = $("#activity-feed");
 const composerEl = $("#composer");
 const barEl = $("#input-box");
 const composerError = $("#composer-error");
@@ -384,6 +386,35 @@ function send() {
    // (la respuesta llega por voz; con el atajo vuelve a abrirse)
  }
 
+/* ── actividad en vivo (compacta, sin historial en la barra) ───────────── */
+
+const ACTIVITY_LIMIT = 5;
+
+function pushActivity(item) {
+  if (!item || !item.text || !activityFeedEl) return;
+  const row = document.createElement("div");
+  row.className = "activity-row" +
+    (item.kind === "proactive" ? " proactive" : "");
+  const dot = document.createElement("span");
+  dot.className = "activity-dot";
+  if (item.verified) dot.classList.add("verified");
+  if (item.delivery === "deferred" || item.delivery === "notified") {
+    dot.classList.add("deferred");
+  }
+  const text = document.createElement("span");
+  text.className = "activity-text";
+  text.textContent = String(item.text);
+  row.append(dot, text);
+  activityFeedEl.prepend(row);
+  while (activityFeedEl.children.length > ACTIVITY_LIMIT) {
+    activityFeedEl.lastElementChild.remove();
+  }
+}
+
+function setLiveStatus(line) {
+  if (liveStatusEl) liveStatusEl.textContent = line || "";
+}
+
 /* ── stream de eventos ─────────────────────────────────────────────────── */
 
 function connectStream() {
@@ -402,6 +433,12 @@ function connectStream() {
   });
   es.addEventListener("listening", (ev) => {
     try { applyListening(!!JSON.parse(ev.data).on); } catch (_) {}
+  });
+  es.addEventListener("activity", (ev) => {
+    try { pushActivity(JSON.parse(ev.data)); } catch (_) {}
+  });
+  es.addEventListener("narration", (ev) => {
+    try { setLiveStatus(JSON.parse(ev.data).line); } catch (_) {}
   });
   es.addEventListener("settings", (ev) => {
     try {

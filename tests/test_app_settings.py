@@ -69,6 +69,29 @@ class OpenSettingsPanelTests(unittest.TestCase):
         self.assertEqual(qbar.SETTINGS_COMMANDS, AuraApp.SETTINGS_COMMANDS)
 
 
+class NativeEntryPointTests(unittest.TestCase):
+    """La puerta por defecto es la barra; el navegador es el historial."""
+
+    def test_show_native_opens_the_bar_when_ready(self):
+        app = make_app()
+        app.bar = Mock()
+        app.bar.ready = True
+        app.show_native()
+        app.bar.show_bar.assert_called_once()
+        app.window.open_or_wake.assert_not_called()
+
+    def test_show_native_falls_back_honestly_without_bar(self):
+        app = make_app()
+        app.bar = None
+        app.show_native()
+        app.window.open_or_wake.assert_called_once()
+
+    def test_show_chat_is_still_the_history_entry(self):
+        app = make_app()
+        app.show_chat()
+        app.window.open_or_wake.assert_called_once()
+
+
 class NativeSettingPersistenceTests(unittest.TestCase):
     """Cambios hechos DESDE el panel: persisten al instante y honestos."""
 

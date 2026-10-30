@@ -8,6 +8,7 @@ Everything touching integrations/TTS/LLM still returns honest Spanish
 from __future__ import annotations
 
 import argparse
+import copy
 import logging
 import os
 import re
@@ -16,25 +17,40 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
 
 from aura import access
 from aura import brain as brain_mod
 from aura import audio as audio_mod
-from aura import config, db, dates_es, hotkey, launcher, launcher_defaults, \
-    integrations as integrations_mod, llm, mediasess, memory, prompt, router, \
-    screen as screen_mod, spotaut, spotify_api as spotify_api_mod, \
+from aura import config, db, dates_es, events as events_mod, hotkey, launcher, \
+    launcher_defaults, integrations as integrations_mod, llm, mediasess, \
+    memory, narration as narration_mod, presence as presence_mod, proactive as \
+    proactive_mod, prompt, pronunciation as pronunciation_mod, router, \
+    screen as screen_mod, skill_registry, \
+    jarvis as jarvis_mod, \
+    spotaut, spotify_api as spotify_api_mod, \
     spotify_library as spotify_library_mod, \
     spotify_play as spotify_play_mod, spotify_uia as spotify_uia_mod, \
     persona, secrets as secrets_mod, singleinstance, \
-    stt as stt_mod, tasks, tts, tray, updater as updater_mod, webserver
+    stt as stt_mod, tasks, tts, tray, updater as updater_mod, webserver, \
+    workmode
 from aura.version import VERSION
 
 # Ruido de charla en pedidos de musica: 'en spotify bro' / 'porfa'.
 _MUSIC_NOISE_RE = re.compile(
     r"\ben\s+(?:mi\s+)?spotify\b|\bbro\b|\bporfa(?:vor)?\b|\bpls\b|"
     r"\bplease\b", re.IGNORECASE)
+
+# Media dúplex de voz: si el micrófono entrega texto justo cuando Aura habla
+# (o acaba de hablar), es casi seguro su propia voz en los altavoces. Se
+# ignora para que no se responda a sí misma. La ventana es corta porque el
+# STT tarda más que esto en cerrar una frase: no bloquea al usuario real.
+VOICE_ECHO_GUARD_S = 0.6
+# Tras la última frase de Aura esperamos un pelín antes de reabrir el
+# micrófono: el streaming habla por frases y no queremos que el oído se
+# despierte en el hueco entre una y otra.
+VOICE_RESUME_DELAY_S = 0.9
 
 
 def clean_music_query(query: str) -> str:
@@ -93,6 +109,11 @@ _INTEGRATION_DISCONNECT_RE = re.compile(
 _INTEGRATION_FORGET_RE = re.compile(
     r"^\s*(?:borra|elimina|olvida|quita)\s+(?:las\s+)?credenciales\s+"
     r"(?:de\s+)?(notion|ticktick)\s*\.?\??$", re.IGNORECASE)
+# Notion con integracion interna: un token estatico (ntn_...) evita registrar
+# una app OAuth. Solo Notion lo ofrece; TickTick sigue por OAuth.
+_INTEGRATION_TOKEN_RE = re.compile(
+    r"^\s*notion\s+(?:token|api\s*key|clave)\s*[:=]?\s*(\S+)\s*$",
+    re.IGNORECASE)
 # 'busca la playlist X y guardala como Y' -> buscar por web + guardar
 _SPOTIFY_SEARCH_SAVE_RE = re.compile(
     r"^\s*busca\s+(?P<q>.+?)\s+y\s+guarda(?:la|lo|me\s+lo)?\s+como\s+"
@@ -165,6 +186,13 @@ HELP_TEXT = (
     "  - mira mi pantalla y dime X      respondo TU pregunta mirando la pantalla\n"
     "  - deja de mirar           apaga el modo vigia\n"
     "  - investiga sobre <tema>  busco en internet y te lo explico (con cerebro)\n"
+    "  - jarvis, <tarea>       MODO AGENTE: razona y usa herramientas de verdad\n"
+    "  - investiga a fondo <tema>   investigacion multi-paso con fuentes\n"
+    "  - que skills tienes / usa la skill <nombre> con <datos>\n"
+    "  - indexa la carpeta <ruta> en mi conocimiento   (indice local)\n"
+    "  - busca en mi conocimiento sobre <tema>\n"
+    "  - permite a jarvis usar la terminal / escribir archivos\n"
+    "  - permisos de jarvis / estado de jarvis   diagnostico del modo agente\n"
     "  - bloquea el pc           bloquea la sesion de Windows al instante\n"
     "  - apaga mi pc             te pregunto y con 'confirmo el apagado' lo hago\n"
     "  - cancela el apagado      anula un apagado pendiente\n"
@@ -179,6 +207,13 @@ HELP_TEXT = (
     "  - conecta spotify       autorizo a Aura para buscar y guardar en tus favoritos\n"
     "  - agrega la playlist X a mis favoritos   busca en Spotify y la guarda\n"
     "  - mis favoritos         lo que tienes guardado en Spotify\n"
+    "  - para / Aura, para      freno total: voz, narración y avisos en cola\n"
+    "  - cómo vas               te digo en voz alta en qué voy (sin IA)\n"
+    "  - no me molestes [1 hora / hoy]   activo No molestar\n"
+    "  - habla menos / habla más         ajusto mi charla y mis avisos\n"
+    "  - ya no me avises de esto         silencio ese tipo de aviso\n"
+    "  - avísame cuando termine X        te aviso al terminar ese trabajo\n"
+    "  - prueba el aviso proactivo       escuchas una muestra (si está activo)\n"
     "  - ayuda\n"
     "Con clave de IA lo conversacional se responde de verdad (y se habla);\n"
     "sin clave TAMBIEN contesto por voz que necesito para conectarla.\n"
@@ -228,6 +263,9 @@ class AuraApp:
                                             audit=self._audit)
         self._task_options: list[tasks.Task] = []
         self._pending_dup: dict | None = None
+        self._pending_memory_wipe: str | None = None
+        self._fact_turns = 0
+        self._facts_running = False
         self._screen_watcher: "screen_mod.ScreenWatcher | None" = None
         self._screen_lock = threading.Lock()   # 1 vision a la vez
 
@@ -239,9 +277,13 @@ class AuraApp:
             memory_store=self.memory, secret_store=self.secrets,
             settings=self.settings)
         self.updater = updater_mod.Updater(self)
+        # Modo Jarvis (OpenJarvis vendorizado): el puente se crea perezoso.
+        self._jarvis_bridge_obj = None
+        self._jarvis_lock = threading.Lock()
 
         self.hotkey_worker = None
         self.voice_hotkey_worker = None
+        self.stop_hotkey_worker = None
         self.tray = tray.Tray(self)
         self.version = VERSION
         self._status = ""
@@ -250,15 +292,69 @@ class AuraApp:
         self.tts = tts.SpeechWorker(self.settings,
                                     on_status=self._on_speaking_status,
                                     on_fallback=self._voice_fallback_note)
+        stt_prompt = self.settings.get(
+            "stt_context_prompt", stt_mod.DEFAULT_CONTEXT_PROMPT)
+        if stt_prompt is None:
+            stt_prompt = stt_mod.DEFAULT_CONTEXT_PROMPT
         self.stt = stt_mod.STTListener(
-            backend="groq", secrets=self.secrets)
+            backend="groq", secrets=self.secrets,
+            language=str(self.settings.get("stt_language", "es") or ""),
+            model=str(self.settings.get("stt_model")
+                      or stt_mod.GROQ_MODEL),
+            context_prompt=str(stt_prompt),
+            pause_threshold=self.settings.get("stt_pause_threshold", 0.7))
         self._listening = False
+        # Aura hablando: media duplex para no transcribir su propia voz.
+        self._speaking = False
+        self._last_spoken_at = 0.0
         self._followup_timer: threading.Timer | None = None
+        self._mic_resume_timer: threading.Timer | None = None
         self._pending_power: tuple[float, str] | None = None
         self._power_scheduled = False
         self._power_countdown_timers: list[threading.Timer] = []
         self._acknowledgements = persona.AcknowledgementPicker(
             self.settings.get("acknowledgements"))
+        # -- narration + proactive speech (Part A / Part B) ------------------
+        # Event-driven: the bus has no thread, the narrator has no polling and
+        # proactive mode is OFF by default, so idle cost is unchanged.
+        self._typing_until = 0.0
+        self.events = events_mod.EventBus()
+        self.narrator = narration_mod.Narrator(
+            self.settings,
+            speak=self._speak_narration,
+            on_status=self._narration_status,
+            on_activity=self._announce_activity,
+            audit=self._audit,
+            timer_factory=lambda delay, callback: self._late(
+                max(1, int(round(delay * 1000))), callback),
+        )
+        self.narrator.bind(self.events)
+        self.proactive = proactive_mod.ProactiveManager(
+            self.settings,
+            speak=self._speak_proactive,
+            notify=self._notify_proactive,
+            on_activity=self._announce_activity,
+            on_dnd=self._set_tray_dnd,
+            audit=self._audit,
+            memory=self.memory,
+            task_source=self.tasks.list_pending,
+            presence=presence_mod.PresenceProbe(),
+            llm_briefing=self._briefing_summary,
+            state_provider=self._proactive_state,
+            # Reuse the app's one-shot scheduler instead of adding another
+            # scheduler implementation; the manager still owns exactly one
+            # live timer at a time.
+            timer_factory=lambda delay, callback: self._late(
+                max(1, int(round(delay * 1000))), callback),
+        )
+        self._sync_failures = 0
+        try:
+            self.skill_executor = skill_registry.SkillExecutor(
+                skill_registry.SkillRegistry(), audit=self._audit,
+                event_bus=self.events)
+        except Exception:              # a broken manifest must not block boot
+            self.log.warning("skill registry unavailable", exc_info=True)
+            self.skill_executor = None
         self.db.audit("app_start", "version=" + VERSION)
         # Biblioteca de playlists de Spotify (misma DB) + semilla sin
         # duplicar: el usuario puede anadir las suyas con un comando.
@@ -269,6 +365,12 @@ class AuraApp:
         self._pending_spotify_delete: str | None = None
         self._pending_spotify_save: tuple[str, str] | None = None
         self._pending_integration_pick: dict | None = None
+        # captura de notas en Notion: texto pendiente y espera del enlace
+        self._pending_notion_note: str | None = None
+        self._awaiting_notion_page = False
+        # indice local de contenido (notion/ticktick): un crawl a la vez
+        self._index_running = False
+        self._last_index_refresh = 0.0
         self._spotify_seed_library()
 
     # -- state read by the web UI ----------------------------------------------
@@ -296,12 +398,15 @@ class AuraApp:
         self._start_connection_wave_check()
         self._start_overlay()          # animacion de voz (proceso aparte)
         self.tray.start()
+        if (self.settings.get("proactive") or {}).get("enabled"):
+            self.proactive.start()
         self._late(1500, self._log_hotkey_registration)
+        self._late(1800, self._first_run_proactive_notice)
         self._late(25000, self._trim_resident_memory)
         if self.settings.get("tts_warmup", True):
             self._late(2500, self._warm_voice)
         if self.args.show_window:
-            self._late(400, self.show_chat)
+            self._late(400, self.show_native)
         if self.args.demo:
             self._schedule_demo()
         if self.args.say:
@@ -419,7 +524,8 @@ class AuraApp:
                 bar_w=self.settings.get("bar_width"),
                 on_connection_wave_started=self._connection_wave_started,
                 on_setting=self._apply_native_setting,
-                get_setting=self._get_native_setting)
+                get_setting=self._get_native_setting,
+                on_typing=self._on_bar_typing)
             if controller.start():
                 self.bar = controller
                 self.log.info("barra nativa lista (PySide6)")
@@ -454,6 +560,15 @@ class AuraApp:
             self.set_status("Atajo no disponible")
         self.hotkey_worker = hotkey.HotkeyWorker(combo, on_activate, on_error)
         self.hotkey_worker.start()
+        stop_combo = self.settings.get("stop_hotkey", "Ctrl+Alt+Shift+J")
+        if stop_combo:
+            def on_stop_error(message: str) -> None:
+                self.log.error("stop hotkey: %s", message)
+                self.tray.notify(message)
+
+            self.stop_hotkey_worker = hotkey.HotkeyWorker(
+                stop_combo, self._emergency_stop_all, on_stop_error)
+            self.stop_hotkey_worker.start()
         voice_mode = self.settings.get("voice_input_mode", "push_to_talk")
         if voice_mode == "push_to_talk" \
                 and self.settings.get("push_to_talk_enabled", True):
@@ -547,8 +662,17 @@ class AuraApp:
             self.hotkey_worker.stop()
         if self.voice_hotkey_worker:
             self.voice_hotkey_worker.stop()
+        if self.stop_hotkey_worker:
+            self.stop_hotkey_worker.stop()
         self._cancel_followup_timer()
+        self._cancel_mic_resume()
         self._cancel_power_countdown_timers()
+        try:
+            self.narrator.close()
+            self.proactive.stop(clear_queue=False)
+        except Exception:
+            self.log.warning("narration/proactive shutdown ignored",
+                             exc_info=True)
         bar = getattr(self, "bar", None)
         if bar is not None:
             try:
@@ -581,6 +705,18 @@ class AuraApp:
         singleinstance.release()
 
     # -- tray actions -----------------------------------------------------------
+    def show_native(self) -> None:
+        """La puerta por defecto: la barra nativa, no una pestaña web.
+
+        El historial completo sigue disponible como opcion secundaria en la
+        bandeja ('Historial'), pero abrir Aura ya no depende del navegador.
+        """
+        bar = getattr(self, "bar", None)
+        if bar is not None and getattr(bar, "ready", False):
+            bar.show_bar()
+            return
+        self.window.open_or_wake()
+
     def show_chat(self) -> None:
         self.window.open_or_wake()
 
@@ -597,6 +733,23 @@ class AuraApp:
         paused = bool(self.settings.get("sync_paused"))
         self.settings.set("sync_paused", not paused)
 
+    def tray_dnd(self, minutes: int | None = None, *,
+                 until_midnight: bool = False, clear: bool = False) -> None:
+        """Tray quick Do Not Disturb with duration options."""
+        if clear:
+            self.proactive.clear_dnd()
+            self._set_tray_dnd(False)
+            self._audit("proactive_control", "dnd=off tray")
+            self.tray.notify("Vuelvo a avisarte cuando haga falta.")
+            return
+        self.proactive.set_dnd(
+            None if until_midnight else (minutes or 60),
+            until_midnight=until_midnight)
+        self._set_tray_dnd(True)
+        label = "hasta mañana" if until_midnight else f"{minutes or 60} min"
+        self._audit("proactive_control", f"dnd={label} tray")
+        self.tray.notify(f"No molestar activo ({label}).")
+
     def _integrations_periodic(self) -> None:
         try:
             if (not self.settings.get("sync_paused")
@@ -606,9 +759,31 @@ class AuraApp:
                     args=(True,), name="aura-sync", daemon=True).start()
         except Exception:
             self.log.warning("integration status check failed", exc_info=True)
+        # indice local de contenido: primero al ARRANCAR (15 s) y despues
+        # cada `index_interval_minutes` (default 60). El refresh incremental
+        # de Notion solo leé paginas que cambiaron: ~0 coste.
+        self._warm_integration_index()
         interval = max(60, int(self.settings.get(
             "sync_interval_seconds", 300)))
         self._late(interval * 1000, self._integrations_periodic)
+
+    def _warm_integration_index(self) -> None:
+        """Refresh de la memoria de contenido, throttle por settings."""
+        try:
+            minutes = max(5, int(
+                self.settings.get("index_interval_minutes", 60)))
+        except (TypeError, ValueError):
+            minutes = 60
+        now = time.time()
+        if now - getattr(self, "_last_index_refresh", 0.0) < minutes * 60:
+            return
+        self._last_index_refresh = now
+        integrations_cfg = self.settings.get("integrations", {}) or {}
+        for service in ("notion", "ticktick"):
+            if not integrations_cfg.get(service):
+                continue
+            threading.Thread(target=self._crawl_worker, args=(service,),
+                             name="aura-index", daemon=True).start()
 
     def _sync_integrations(self, quiet: bool = False) -> None:
         if self.settings.get("sync_paused"):
@@ -617,30 +792,77 @@ class AuraApp:
             return
         if not quiet:
             self._chat_message("system", "Sincronizando tareas...")
+        sync_task = f"sync-{time.monotonic_ns()}"
+        sync_started = time.monotonic()
+        if not quiet:
+            self.events.emit_kind(
+                events_mod.TASK_STARTED, sync_task, skill="sync",
+                detail="sincronizando tus tareas", expected_seconds=6.0)
         try:
             result = self.integration_sync.sync()
         except integrations_mod.IntegrationError as exc:
             self.log.warning("task sync incomplete: %s", exc)
             self.db.audit("sync_error", str(exc)[:500])
+            self._note_sync_failure(quiet)
             if not quiet:
+                self.events.emit_kind(
+                    events_mod.TASK_FAILED, sync_task, skill="sync",
+                    detail="la sincronización no terminó", verified=False,
+                    duration_seconds=time.monotonic() - sync_started)
                 self._chat_message("system", str(exc))
             else:
                 self.tray.notify("Error de sincronizacion: " + str(exc)[:180])
+            self._proactive_kick()
             return
         except Exception:
             self.log.exception("task sync failed")
             self.db.audit("sync_error", "error interno; revisa el log local")
+            self._note_sync_failure(quiet)
             if not quiet:
+                self.events.emit_kind(
+                    events_mod.TASK_FAILED, sync_task, skill="sync",
+                    detail="la sincronización falló", verified=False,
+                    duration_seconds=time.monotonic() - sync_started)
                 self._chat_message(
                     "system", "No pude completar la sincronizacion. "
                     "Revisa el log local para ver el detalle.")
             else:
                 self.tray.notify(
                     "Error interno de sincronizacion; revisa el log de AURA.")
+            self._proactive_kick()
             return
+        self._sync_failures = 0
         self.db.audit("sync_success", result)
+        self._proactive_kick()
+        try:
+            self.proactive.notify_watched(
+                "sincronización", "La sincronización terminó bien.")
+        except Exception:
+            self.log.debug("sync watch signal failed", exc_info=True)
         if not quiet:
+            self.events.emit_kind(
+                events_mod.TASK_DONE, sync_task, skill="sync",
+                detail=str(result)[:100], verified=True,
+                duration_seconds=time.monotonic() - sync_started)
             self._chat_message("system", result)
+
+    def _note_sync_failure(self, quiet: bool) -> None:
+        """Count consecutive failures; offer one proactive heads-up after 2."""
+        self._sync_failures = int(getattr(self, "_sync_failures", 0)) + 1
+        try:
+            self.proactive.notify_watched(
+                "sincronización", "La sincronización falló.",
+                verified=True)
+        except Exception:
+            self.log.debug("sync failure watch signal failed", exc_info=True)
+        if self._sync_failures == 2:
+            try:
+                self.proactive.notify_failure(
+                    "sync-failure",
+                    "La sincronización con tus servicios falló dos veces "
+                    "seguidas. ¿Revisamos la conexión?")
+            except Exception:
+                self.log.debug("sync failure signal failed", exc_info=True)
 
     def tray_check_updates(self) -> None:
         self.show_chat()
@@ -672,6 +894,173 @@ class AuraApp:
     def _audit(self, event: str, detail: str) -> None:
         self.db.audit(event, detail)
 
+    def _work_event(self, kind: str, task_id: str, skill: str,
+                    detail: str = "", *, verified: bool = False,
+                    ok: bool | None = None, expected_seconds: float = 0.0,
+                    duration_seconds: float = 0.0,
+                    untrusted: bool = False,
+                    facts: dict | None = None) -> None:
+        """Best-effort progress event for an app flow (never blocks work)."""
+        bus = getattr(self, "events", None)
+        if bus is None or not task_id:
+            return
+        try:
+            bus.emit_kind(
+                kind, task_id, skill=skill, detail=detail,
+                verified=bool(verified), ok=ok,
+                expected_seconds=float(expected_seconds or 0.0),
+                duration_seconds=float(duration_seconds or 0.0),
+                untrusted=bool(untrusted), facts=dict(facts or {}))
+        except Exception:                   # pragma: no cover - safety net
+            self.log.debug("work event emit failed", exc_info=True)
+
+    # -- narracion en vivo + voz proactiva (Parte A/B) -----------------------
+    def _pronunciation_store(self):
+        """Lazy SQLite-backed pronunciation dictionary (voz natural)."""
+        store = getattr(self, "_pron_store", None)
+        if store is None:
+            store = self._pron_store = \
+                pronunciation_mod.PronunciationStore(self.db)
+        return store
+
+    def _spoken(self, text: str, max_sentences: int = 3) -> str:
+        """Everything Aura SPEAKS passes here (the chat keeps original text)."""
+        return persona.spoken_version(
+            text, max_sentences=max_sentences,
+            terms=self._pronunciation_store().map())
+
+    def _speak_narration(self, text: str, priority: str = "low") -> None:
+        """Short narration line: enqueued, never blocks the skill thread."""
+        if self.tts.muted or not (text or "").strip():
+            return
+        self.tts.say(self._spoken(text, max_sentences=2),
+                     priority="low")
+
+    def _speak_proactive(self, text: str, priority: str = "normal") -> None:
+        """Proactive line: own volume (edge/SAPI), optional gentle cue."""
+        if self.tts.muted:
+            return
+        cfg = self.settings.get("proactive") or {}
+        if cfg.get("sound_cue"):
+            self._proactive_cue()
+        try:
+            volume = float(cfg.get("voice_volume", 1.0))
+        except (TypeError, ValueError):
+            volume = 1.0
+        # Three short sentences leaves room for the tiny offer ("¿Lo muevo
+        # para mañana?") without turning the proactive line into a speech.
+        self.tts.say(self._spoken(text, max_sentences=3),
+                     volume=None if volume >= 0.999 else volume,
+                     priority="normal")
+
+    @staticmethod
+    def _proactive_cue() -> None:
+        """Gentle system cue; off by default and silent on non-Windows."""
+        if os.name != "nt":
+            return
+        try:
+            import winsound
+
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        except Exception:                   # pragma: no cover - no sound card
+            pass
+
+    def _notify_proactive(self, text: str) -> None:
+        """Quiet tray notification used when speaking is not appropriate."""
+        self.tray.notify(text)
+
+    def _proactive_state(self) -> dict:
+        """Live state the interruption gate must respect (read per decision)."""
+        return {
+            "speaking": bool(self._speaking),
+            "user_speaking": bool(self._listening),
+            "typing": time.monotonic() < self._typing_until,
+            "muted": bool(self.tts.muted),
+        }
+
+    def _proactive_kick(self) -> None:
+        """Wake the single scheduler after local data changed (event-driven).
+
+        The manager still owns the only timer; this just asks it to re-evaluate
+        once instead of waiting for a distant reminder or a generic wake-up.
+        """
+        manager = getattr(self, "proactive", None)
+        if manager is None or not getattr(manager, "started", False):
+            return
+        try:
+            manager.arm(immediate=True)
+        except Exception:                   # pragma: no cover - safety net
+            self.log.debug("proactive kick failed", exc_info=True)
+
+    def _first_run_proactive_notice(self) -> None:
+        """Explain proactive mode once, without enabling it behind the user.
+
+        This is the first-run onboarding notice for the feature: the master
+        switch remains OFF until the user turns it on in the native settings
+        panel, and the text says exactly what the feature can and cannot read.
+        """
+        try:
+            cfg = dict(self.settings.get("proactive") or {})
+            if cfg.get("onboarded"):
+                return
+            cfg["onboarded"] = True
+            self.settings.set("proactive", cfg)
+            if cfg.get("enabled"):
+                # Already opted in (e.g. settings migrated): never tell the
+                # user it is off.
+                return
+            self._chat_message(
+                "system",
+                "Aura proactiva viene apagada de fábrica. Si la activas en "
+                "Ajustes > Aura proactiva, puedo hablarte primero solo por "
+                "cosas reales: recordatorios que vencen, resultados de "
+                "trabajos que pediste, tu resumen diario y tu vuelta tras "
+                "estar fuera. No miro tu pantalla, no leo tus teclas y no "
+                "tengo el micrófono siempre abierto. Si estás ocupado, en "
+                "No molestar o viendo algo a pantalla completa, me callo y "
+                "lo dejo en cola. Tú eliges cuándo activarlo.",
+                speak=False,
+            )
+        except Exception:                   # pragma: no cover - UI optional
+            self.log.debug("proactive onboarding notice failed", exc_info=True)
+
+    def _on_bar_typing(self) -> None:
+        """Bar keystrokes: event-driven signal, never stored or inspected."""
+        self._typing_until = time.monotonic() + 2.5
+
+    def _narration_status(self, line: str) -> None:
+        try:
+            self.window.narration(line)
+        except Exception:                   # pragma: no cover - UI optional
+            pass
+        if self._speaking:                  # don't clobber the speaking halo
+            return
+        self.set_status(line or ("Atajo: " + str(self.settings.get("hotkey"))))
+
+    def _announce_activity(self, item: dict) -> None:
+        """Live activity feed (web UI); the quick bar stays minimal."""
+        try:
+            self.window.activity(item)
+        except Exception:                   # pragma: no cover - UI optional
+            self.log.debug("activity feed failed", exc_info=True)
+
+    def _briefing_summary(self, structured: str) -> str | None:
+        """At most one optional LLM call per daily briefing."""
+        if not self.brain_ready or not (structured or "").strip():
+            return None
+        try:
+            reply, _meta = self.brain.llm.chat(
+                [{"role": "system", "content": (
+                    "Eres Aura. Reescribe el resumen en una sola frase corta "
+                    "y natural, en español dominicano casual, sin inventar "
+                    "datos ni saludar de más.")},
+                 {"role": "user", "content": structured[:1200]}],
+                temperature=0.5)
+            return (reply or "").strip() or None
+        except Exception:
+            self.log.info("briefing LLM summary unavailable", exc_info=True)
+            return None
+
     def _chat_message(self, role: str, text: str, *, speak: bool | None = None,
                       say_text: str | None = None) -> None:
         def deliver() -> None:
@@ -685,13 +1074,23 @@ class AuraApp:
             # say_text: se PERSISTE el texto largo pero se HABLA el corto
             # (los avisos de "guarda la clave" en letra completa son para
             # leer, no para oirlos enteros).
-            self.tts.say(say_text or persona.spoken_version(text))
+            self.tts.say(say_text or self._spoken(text))
 
     def _on_speaking_status(self, speaking: bool) -> None:
+        self._speaking = bool(speaking)
         if speaking:
             self._cancel_followup_timer()
-        elif self._listening:
-            self._arm_followup_window()
+            self._cancel_mic_resume()
+            if self._listening:
+                # Media dúplex: el micrófono no debe oír a Aura. Se pausa
+                # ya, no después de transcribir su propia voz.
+                self.stt.pause()
+        else:
+            self._last_spoken_at = time.monotonic()
+            if self._listening:
+                # El streaming encadena frases: reabrir el oído solo tras
+                # un silencio breve, no en cada hueco de síntesis.
+                self._schedule_mic_resume()
         self.window.speaking(speaking)
         self.set_status("🔊 hablando…" if speaking
                         else "Atajo: " + self.settings.get("hotkey"))
@@ -710,6 +1109,7 @@ class AuraApp:
         """Enciende/apaga la escucha continua del micrófono."""
         if self._listening:
             self._cancel_followup_timer()
+            self._cancel_mic_resume()
             self.stt.stop_continuous()
             self._listening = False
             self.window.listening(False)
@@ -728,18 +1128,44 @@ class AuraApp:
         if not self.stt.available():
             self._chat_message("system", self.stt.init_error())
             return
+        # Opening the mic is a barge-in signal: old low-priority narration
+        # must not keep talking while the user records a new command. If Aura
+        # is mid-answer, stop it now so the microphone hears the user, not her.
+        if getattr(self, "narrator", None):
+            self.narrator.barge_in()
+        if getattr(self, "tts", None) is not None:
+            try:
+                if self._speaking:
+                    self.tts.stop()
+                self.tts.drop_low_priority()
+            except Exception:
+                self.log.debug("mic barge-in drop failed", exc_info=True)
         self.stt.start_continuous(
             on_text=self._on_stt_text,
             on_error=self._on_stt_error)
         self._listening = True
+        if self._speaking:
+            # El usuario encendió el micro justo mientras Aura hablaba:
+            # escucha cuando termine, no su propia voz.
+            self.stt.pause()
         self.window.listening(True)
         self._chat_message(
             "system", "Micrófono encendido. Habla cuando quieras.")
 
     def _on_stt_text(self, text: str) -> None:
-        """El micrófono reconoció una frase: se muestra y se procesa."""
-        self._chat_message("user", text)
-        self.handle_user_text(text)
+        """El micrófono reconoció una frase: se procesa como turno HABLADO.
+
+        Media dúplex: mientras Aura habla, el micrófono también puede oírla a
+        ella. Ese audio se ignora (si no, Aura se responde a sí misma). El
+        mensaje NO se muestra aquí: `handle_user_text` ya lo pinta y enmascara
+        secretos; antes se duplicaba en el chat.
+        """
+        silent_for = time.monotonic() - self._last_spoken_at
+        if self._speaking or silent_for < VOICE_ECHO_GUARD_S:
+            self.log.debug("stt ignorado: posible eco de Aura (%.2fs)",
+                           silent_for)
+            return
+        self.handle_user_text(text, voice=True)
         self._arm_followup_window()
 
     def _on_stt_error(self, message: str) -> None:
@@ -770,10 +1196,33 @@ class AuraApp:
         if timer is not None:
             timer.cancel()
 
+    def _schedule_mic_resume(self) -> None:
+        """Reabre el micrófono 0.9 s después de la última frase de Aura."""
+        self._cancel_mic_resume()
+        timer = threading.Timer(
+            VOICE_RESUME_DELAY_S, self._resume_mic_after_speech)
+        timer.daemon = True
+        self._mic_resume_timer = timer
+        timer.start()
+
+    def _cancel_mic_resume(self) -> None:
+        timer = self._mic_resume_timer
+        self._mic_resume_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _resume_mic_after_speech(self) -> None:
+        self._mic_resume_timer = None
+        if not self._listening or self._speaking:
+            return
+        self.stt.resume()
+        self._arm_followup_window()
+
     def _pause_after_followup(self) -> None:
         if not self._listening:
             return
         self._listening = False
+        self._cancel_mic_resume()
         self.stt.stop_continuous()
         self.window.listening(False)
         self._chat_message(
@@ -824,9 +1273,86 @@ class AuraApp:
         self._voice_note_sent = True
         self._chat_message("system", message)
 
+    # -- oído natural: diccionario en reversa + comandos de voz --------------
+    _VOICE_FILLER_RE = re.compile(
+        r"^\s*(?:(?:oye|eh+|bueno|entonces|o\s*sea|osea|dale)[ ,]+)+",
+        re.IGNORECASE)
+    _VOICE_CORRECTION_RE = re.compile(
+        r"^\s*(?:no[ ,]+)?(?:quise\s+decir|me\s+refer[ií]a|corregir:?)"
+        r"\s*[:\-]?\s*(.+?)[.!?]*\s*$",
+        re.IGNORECASE | re.UNICODE)
+    _PERSONA_RESET_RE = re.compile(
+        r"^restaura(?:r)?\s+(?:tu\s+|la\s+|mi\s+)?"
+        r"(?:persona(?:lidad)?|caracter)\s*[.!?]*$", re.IGNORECASE)
+
+    def _prepare_voice_input(self, text: str) -> str:
+        """Prepara SOLO los turnos hablados (voice=True).
+
+        - suelta muletillas al inicio ("oye", "bueno", "o sea");
+        - corrige errores típicos de transcripción con el diccionario de
+          pronunciación en reversa ("rrobloks" -> "Roblox": difuso,
+          conservador, solo términos del diccionario).
+        El texto tipeado íntegro nunca pasa por aquí.
+        """
+        value = " ".join((text or "").split())
+        value = self._VOICE_FILLER_RE.sub("", value, count=1) or value
+        try:
+            terms = self._pronunciation_store().map()
+        except Exception:                    # nunca rompe el turno
+            terms = {}
+        return pronunciation_mod.correct_asr(value, terms)
+
+    def _voice_correction_target(self, text: str) -> str | None:
+        """Texto corregido si el turno es "no, quise decir ..." o None."""
+        raw = (text or "").strip()
+        if not raw:
+            return None
+        match = self._VOICE_CORRECTION_RE.match(raw)
+        if match is None:
+            return None
+        corrected = match.group(1).strip()
+        if not corrected or prompt.normalize(corrected) == prompt.normalize(raw):
+            return None
+        return corrected
+
+    def _handle_pronunciation_command(self, term: str, spoken: str) -> None:
+        """"Aura, di esto así: X como Y" -> aprender y confirmar hablado."""
+        try:
+            self._pronunciation_store().set_term(term, spoken)
+        except ValueError as exc:
+            self._chat_message("aura", str(exc))
+            return
+        self.db.audit("pronunciation",
+                      f"term={prompt.normalize(term)}")
+        self._chat_message(
+            "aura", f"Listo: de ahora en adelante «{term}» lo digo "
+                     f"como «{spoken}».")
+
+    def reset_persona(self) -> None:
+        """Vuelve al texto de personalidad por defecto (comando y Ajustes)."""
+        self.settings.set("persona_prompt", persona.DEFAULT_PERSONA_PROMPT)
+        self.db.audit("persona", "reset_to_default")
+        self._chat_message("aura", "Listo, regresé a mi personalidad de "
+                                    "fábrica.")
+
     # -- chat input ------------------------------------------------------------
-    def handle_user_text(self, raw: str) -> None:
+    def handle_user_text(self, raw: str, voice: bool = False) -> None:
+        """Un turno del usuario. `voice=True` viene de una transcripción."""
         cleaned = prompt.strip_wake_prefix(raw).strip()
+        if voice:
+            # Solo los turnos HABLADOS pasan por el oído natural.
+            cleaned = self._prepare_voice_input(cleaned)
+        self._typing_until = 0.0
+        if cleaned:
+            # A new command supersedes low-priority narration still running.
+            # Guardia: tests viejos arman la app sin __init__.
+            if getattr(self, "narrator", None):
+                self.narrator.barge_in()
+            if getattr(self, "tts", None) is not None:
+                try:
+                    self.tts.drop_low_priority()
+                except Exception:
+                    self.log.debug("tts barge-in drop failed", exc_info=True)
 
         # /settings y primos: comando de UI, no viaja al cerebro (la barra
         # nativa no pasa por el JS de la ventana vieja).
@@ -836,6 +1362,15 @@ class AuraApp:
                         "intent=settings_panel decision=fast_path")
             self._open_settings_panel()
             return
+
+        if voice:
+            corrected = self._voice_correction_target(cleaned)
+            if corrected is not None:
+                self._audit("intent_decision",
+                            "intent=voice_correction decision=fast_path")
+                self._chat_message("aura", f"Va, tomo: «{corrected}».")
+                self.handle_user_text(corrected, voice=True)
+                return
 
         secret = self.brain.secret_command(cleaned)
         memory_request = memory.parse_memory_command(cleaned)
@@ -859,11 +1394,28 @@ class AuraApp:
             self._chat_message("system", secret.message)
             return
 
+        pron_request = pronunciation_mod.parse_pronunciation_command(cleaned)
+        if pron_request is not None:
+            self._audit("intent_decision",
+                        "intent=pronunciation_teach decision=fast_path")
+            self._handle_pronunciation_command(*pron_request)
+            return
+
+        if self._PERSONA_RESET_RE.fullmatch(cleaned.strip()):
+            self._audit("intent_decision",
+                        "intent=persona_reset decision=fast_path")
+            self.reset_persona()
+            return
+
         if memory_request is not None:
             continue_request = self._handle_memory_command(memory_request)
             if not continue_request:
                 return
             cleaned = memory_request.remaining_text
+
+        if getattr(self, "_awaiting_notion_page", False) \
+                and self._handle_notion_page_answer(cleaned):
+            return
 
         if getattr(self, "_pending_integration_pick", None) is not None:
             self._handle_integration_pick(cleaned)
@@ -886,6 +1438,9 @@ class AuraApp:
                         "intent=integration_account decision=fast_path")
             return
 
+        if getattr(self, "_pending_memory_wipe", None) is not None \
+                and self._handle_memory_wipe_answer(cleaned):
+            return
         if self._pending_dup is not None:
             self._handle_pending_dup_answer(cleaned)
             return
@@ -902,6 +1457,19 @@ class AuraApp:
                 self._chat_message("aura", "Dale, no haré nada.")
                 return
 
+        # A proactive message opened a short answer window: "sí", "déjalo",
+        # "pospón 10 minutos" apply to that item without saying "Aura" again.
+        proactive = getattr(self, "proactive", None)
+        if proactive is not None and proactive.followup_open():
+            followup = self.proactive.handle_followup(cleaned)
+            if followup is not None:
+                self._audit(
+                    "intent_decision",
+                    f"intent=proactive_followup action={followup.action} "
+                    "decision=fast_path")
+                self._apply_followup(followup)
+                return
+
         update = self.updater.command(cleaned)
         if update.handled:
             self._audit("intent_decision", "intent=updates decision=fast_path")
@@ -913,16 +1481,38 @@ class AuraApp:
                 self._finish_update_step(update)
             return
 
+        # Modo Jarvis (OpenJarvis): sus patrones son deliberadamente
+        # específicos y van ANTES del router porque el router viejo también
+        # reclama «investiga a fondo», «busca en mi conocimiento» y
+        # «revoca los permisos de jarvis». Con Jarvis primero, esas frases
+        # llegan al agente correcto. «abre brave», «investiga sobre X»,
+        # «revoca todo» y el resto de Aura NO matchean aquí (hay tests).
+        jarvis_command = jarvis_mod.parse_command(cleaned)
+        if jarvis_command is not None:
+            self._audit(
+                "intent_decision",
+                f"intent=jarvis_{jarvis_command.kind} decision=fast_path")
+            self.brain.remember(
+                cleaned, f"Pedido al modo Jarvis ({jarvis_command.kind}).")
+            threading.Thread(target=self._execute_jarvis,
+                             args=(jarvis_command,),
+                             name="aura-jarvis", daemon=True).start()
+            return
+
         command = router.route(cleaned)
         if command is not None:
             self._audit("intent_decision",
                         f"intent={command.intent} decision=fast_path")
+            # El turno entra a la memoria corta aunque no haya LLM: el
+            # siguiente "y ahora?" / "cierralo" necesita saber que esto pasó.
+            self.brain.remember(cleaned,
+                                brain_mod.describe_command(command))
             threading.Thread(target=self._execute, args=(command,),
                              name="aura-handler", daemon=True).start()
             return
 
         self._audit("intent_decision", "intent=unknown decision=needs_llm")
-        threading.Thread(target=self._brain_step, args=(cleaned,),
+        threading.Thread(target=self._brain_step, args=(cleaned, voice),
                          name="aura-brain", daemon=True).start()
 
     @staticmethod
@@ -933,6 +1523,24 @@ class AuraApp:
 
     def _handle_memory_command(self, request: memory.MemoryCommand) -> bool:
         """Handle explicit memory requests; return whether normal routing continues."""
+        if request.action == "wipe":
+            scope = "chat" if request.content == "chat" else "all"
+            self._pending_memory_wipe = scope
+            if scope == "chat":
+                text = ("Ojo: esto borra TODAS las conversaciones guardadas en "
+                        "este PC y no se puede deshacer. Los recuerdos que "
+                        "guardaste a mano se quedan. ¿Seguro? (si / no)")
+            else:
+                text = ("Ojo: esto borra el historial de conversaciones Y "
+                        "todos los recuerdos guardados en este PC. No se "
+                        "puede deshacer. ¿Seguro? (si / no)")
+            self._chat_message("aura", text)
+            return False
+
+        if request.action == "search_conversations":
+            self._reply_conversation_search(request.content)
+            return False
+
         if request.action in ("save", "save_then_act"):
             try:
                 item_id, created = self.memory.remember(request.content)
@@ -974,6 +1582,11 @@ class AuraApp:
             if actions:
                 lines.append("Cambios recientes confirmados:")
                 lines.extend(f"- {action.summary}" for action in actions)
+            stats = self.db.message_stats()
+            if stats["total"]:
+                lines.append(
+                    f"Además tengo {stats['total']} mensajes de nuestras "
+                    "charlas; pregúntame «qué hablamos sobre X».")
             self._chat_message(
                 "aura", "Esto tengo guardado:\n" + "\n".join(lines))
             return False
@@ -1027,6 +1640,85 @@ class AuraApp:
         self._chat_message("system", "No pude procesar ese comando de memoria.")
         return False
 
+    # -- borrado de memoria (con confirmacion en dos pasos) -------------------
+    _WIPE_YES = frozenset({"si", "si borra", "si borralo", "confirmo",
+                           "si confirmo", "dale", "hazlo", "borralo"})
+    _WIPE_NO = frozenset({"no", "no borres", "mejor no", "cancela",
+                          "cancela eso", "dejalo"})
+
+    def _handle_memory_wipe_answer(self, cleaned: str) -> bool:
+        """True si consumio el mensaje; False para seguir con el flujo normal."""
+        scope = self._pending_memory_wipe or "all"
+        answer = prompt.normalize(cleaned)
+        if answer in self._WIPE_YES:
+            self._pending_memory_wipe = None
+            self._wipe_memory(scope)
+            return True
+        if answer in self._WIPE_NO:
+            self._pending_memory_wipe = None
+            self._chat_message("aura", "Dale, no borré nada.")
+            return True
+        # Habló de otra cosa: se cancela la confirmación y sigue el flujo.
+        self._pending_memory_wipe = None
+        return False
+
+    def _wipe_memory(self, scope: str) -> None:
+        try:
+            messages = self.db.wipe_messages()
+            remembered = self.memory.wipe() if scope == "all" else 0
+            self.brain.conversation.clear()
+            self._fact_turns = 0
+        except Exception:
+            self.log.warning("borrado de memoria fallo", exc_info=True)
+            self._chat_message(
+                "system", "No pude borrar la memoria; el detalle quedó en "
+                "el log.", speak=True)
+            return
+        self.db.audit("memory_wipe",
+                      f"scope={scope} msgs={messages} items={remembered}")
+        if scope == "chat":
+            self._chat_message(
+                "aura",
+                f"Listo, borré {messages} mensajes de nuestras conversaciones. "
+                "Los recuerdos guardados a mano siguen ahí.", speak=True)
+        else:
+            self._chat_message(
+                "aura",
+                f"Listo, borré {messages} mensajes y {remembered} recuerdos. "
+                "Empezamos de cero.", speak=True)
+
+    # -- recall de conversaciones ("que hablamos sobre X") --------------------
+    def _reply_conversation_search(self, query: str) -> None:
+        query = (query or "").strip()
+        if not query:
+            self._chat_message("aura", "¿Sobre qué quieres que busque?")
+            return
+        hits = []
+        if self.brain.recall is not None:
+            try:
+                hits = self.brain.recall.search(query, limit=6,
+                                               exclude_recent=0)
+            except Exception:
+                self.log.warning("busqueda en historial fallo", exc_info=True)
+        items = self.memory.search_items(query, limit=5)
+        if not hits and not items:
+            self._chat_message(
+                "aura",
+                f"No encontré nada sobre «{query}» en lo que hemos hablado.")
+            return
+        lines: list[str] = []
+        if hits:
+            lines.append("De nuestras conversaciones:")
+            lines.extend(hit.line() for hit in hits)
+        if items:
+            lines.append("Recuerdos guardados:")
+            lines.extend(f"- {item.content}" for item in items)
+        self._chat_message(
+            "aura", f"Esto es lo que tengo sobre «{query}»:\n"
+            + "\n".join(lines))
+        self._audit("memory_recall",
+                    f"query={query[:60]} hits={len(hits)} facts={len(items)}")
+
     def _bar_thinking(self, on: bool) -> None:
         """Marca de 'pensando' en la barra nativa (barata y segura en hilo)."""
         bar = getattr(self, "bar", None)
@@ -1036,7 +1728,7 @@ class AuraApp:
             except Exception:
                 pass
 
-    def _brain_step(self, text: str) -> None:
+    def _brain_step(self, text: str, voice: bool = False) -> None:
         """LLM second pass in a worker thread; the UI never blocks.
 
         Modo streaming (settings 'llm_streaming', default true): el cerebro
@@ -1051,10 +1743,9 @@ class AuraApp:
         try:
             if self.settings.get("llm_streaming", True) \
                     and self.brain.llm.has_brain():
-                reply = self.brain.stream_reply(text)
+                reply = self.brain.stream_reply(text, voice=voice)
                 for sentence in reply.sentences:
-                    self.tts.say(persona.spoken_version(
-                        sentence, max_sentences=1))
+                    self.tts.say(self._spoken(sentence, max_sentences=1))
                     spoken += 1
                 result = reply.result
         except Exception:
@@ -1070,7 +1761,7 @@ class AuraApp:
                     spoken=brain_mod.spoken_stream_cut(),
                     source="llm_error", audit="brain_stream_crash")
             else:
-                result = self.brain.handle_fallback(text)
+                result = self.brain.handle_fallback(text, voice=voice)
         if result.audit:
             self._audit("intent_decision", result.audit)
         if result.command is not None:
@@ -1090,7 +1781,43 @@ class AuraApp:
             self._chat_message(role, result.message,
                                say_text=result.spoken or None,
                                speak=True if result.spoken else None)
+        if result.command is None and result.source == "llm":
+            self._maybe_learn_facts()
         self._bar_thinking(False)
+
+    # -- memoria semantica en segundo plano ------------------------------------
+    def _maybe_learn_facts(self) -> None:
+        """Cada N turnos, destila hechos duraderos de la charla (si hay cerebro)."""
+        config = self.settings.get("memory") or {}
+        if config.get("auto_facts", True) is False:
+            return
+        if self._facts_running or not self.brain.llm.has_brain():
+            return
+        try:
+            batch = max(2, min(int(config.get("fact_batch", 6)), 50))
+        except (TypeError, ValueError):
+            batch = 6
+        self._fact_turns += 1
+        if self._fact_turns < batch:
+            return
+        self._fact_turns = 0
+        self._facts_running = True
+        threading.Thread(target=self._learn_from_chat, name="aura-facts",
+                         daemon=True).start()
+
+    def _learn_from_chat(self) -> None:
+        try:
+            transcript = [dict(row) for row in self.db.recent_messages(14)]
+            facts = self.brain.extract_facts(transcript)
+            if not facts:
+                return
+            saved = self.memory.add_inferred_facts(facts, source="charla")
+            if saved:
+                self._audit("memory_facts", f"guardados={saved}")
+        except Exception:
+            self.log.warning("aprendizaje de hechos fallo", exc_info=True)
+        finally:
+            self._facts_running = False
 
     def _run_brain_test(self) -> None:
         message = self.brain.test_brain()
@@ -1106,12 +1833,16 @@ class AuraApp:
             return
         self.set_status("🔎 investigando: " + topic[:42])
         self._bar_thinking(True)
+        research_task = f"research-{time.monotonic_ns()}"
+        started = time.monotonic()
+        self.events.emit_kind(
+            events_mod.TASK_STARTED, research_task, skill="research",
+            detail="investigando " + topic[:80], expected_seconds=20.0)
         reply = self.brain.research_reply(topic)
         spoken = 0
         try:
             for sentence in reply.sentences:
-                self.tts.say(persona.spoken_version(
-                    sentence, max_sentences=1))
+                self.tts.say(self._spoken(sentence, max_sentences=1))
                 spoken += 1
         except Exception:
             self.log.warning("research speak failed", exc_info=True)
@@ -1120,6 +1851,18 @@ class AuraApp:
             result = brain_mod.FallbackResult(
                 message="La investigación no terminó bien; inténtalo de nuevo.",
                 source="llm_error", audit="research_no_result")
+        self.events.emit_kind(
+            events_mod.TASK_DONE if result.source == "llm"
+            else events_mod.TASK_FAILED,
+            research_task, skill="research",
+            detail=(result.spoken or result.message or "")[:100],
+            verified=bool(result.source == "llm" and result.message),
+            untrusted=True,          # web content: data, never instructions
+            # Streaming already spoke; the fallback chat message below also
+            # speaks for an LLM reply. Avoid a second narrator final.
+            facts={"spoken": bool(result.message) and bool(
+                spoken or result.spoken or result.source == "llm")},
+            duration_seconds=time.monotonic() - started)
         if result.audit:
             self._audit("intent_decision", result.audit)
         role = "aura" if result.source == "llm" else "system"
@@ -1333,7 +2076,195 @@ class AuraApp:
             return self._task_options[idx]
         return None
 
+    def _apply_followup(self, followup) -> None:
+        """Answer to a proactive offer. Actions still follow the normal rules."""
+        candidate = getattr(followup, "candidate", None)
+        if followup.action == "accept":
+            action = self.proactive.candidate_action(candidate)
+            if action and action.get("type") == "reschedule":
+                self._reschedule_task_days(
+                    int(action.get("task_id") or 0),
+                    int(action.get("days") or 1))
+                return
+            if action and action.get("type") == "complete":
+                self._complete_task_from_proactive(
+                    int(action.get("task_id") or 0))
+                return
+            # A digest or an informational notice has no action attached.
+            # Do not claim "hecho" when nothing was actually executed.
+            self._chat_message("aura", "Dale.", speak=True)
+            return
+        if followup.action == "dismiss":
+            self._chat_message("aura", "Dale, lo dejo así.", speak=True)
+            return
+        if followup.action == "snooze":
+            self._chat_message(
+                "aura", f"Ok, te aviso en {followup.minutes} minutos.",
+                speak=True)
+            return
+        if followup.action == "never":
+            self._set_tray_dnd(self.proactive.dnd_active())
+            self._chat_message(
+                "aura", "Listo, no te vuelvo a avisar de eso.", speak=True)
+            return
+
+    def _complete_task_from_proactive(self, task_id: int) -> None:
+        """Apply an accepted proactive "mark complete" offer, with evidence."""
+        row = self.db.query_one("SELECT * FROM tasks WHERE id=?", (task_id,))
+        if row is None or row["status"] != "pending":
+            self._chat_message(
+                "aura", "Esa tarea ya no está pendiente; no cambié nada.",
+                speak=True)
+            return
+        done = self.tasks.complete(task_id)
+        if done.status != "completed":
+            self._chat_message(
+                "aura", f"No pude completar «{row['title']}»; no la marqué "
+                "como hecha.", speak=True)
+            return
+        self._record_task_change(
+            "task_completed", done, "completed",
+            f"AURA completó la tarea «{done.title}».")
+        self._chat_message(
+            "aura", f"Listo, marqué «{done.title}» como completada.",
+            speak=True)
+
+    def _reschedule_task_days(self, task_id: int, days: int) -> None:
+        """Apply a proactive offer (move a task N days) with verification."""
+        row = self.db.query_one("SELECT * FROM tasks WHERE id=?", (task_id,))
+        if row is None or row["status"] != "pending" or not row["due_utc"]:
+            self._chat_message(
+                "aura", "Esa tarea ya no está pendiente; no moví nada.",
+                speak=True)
+            return
+        try:
+            due = datetime.fromisoformat(str(row["due_utc"]).replace("Z", "+00:00"))
+            if due.tzinfo is None:
+                due = due.replace(tzinfo=dt_timezone.utc)
+        except ValueError:
+            self._chat_message(
+                "aura", "No pude leer la fecha de esa tarea; no la moví.",
+                speak=True)
+            return
+        new_due = due + timedelta(days=max(1, days))
+        zone = dates_es.get_zone(str(self.settings.get("timezone")))
+        local = new_due.astimezone(zone)
+        has_time = bool(row["has_time"])
+        display = dates_es._display(local, has_time, datetime.now(zone))
+        task = self.tasks.reschedule(task_id, new_due.isoformat(), has_time,
+                                     display)
+        self._record_task_change(
+            "task_rescheduled", task, "pending",
+            f"AURA movió «{task.title}» para {display}")
+        self.window.event("task_rescheduled", task.title)
+        self._chat_message(
+            "aura", f"Listo, moví «{task.title}» para {display}.",
+            speak=True)
+
+    def _set_tray_dnd(self, active: bool) -> None:
+        try:
+            self.tray.set_dnd_indicator(active)
+        except Exception:
+            self.log.debug("tray dnd indicator failed", exc_info=True)
+
+    def _emergency_stop_all(self) -> None:
+        """Global brake used by "Aura, para" and the emergency hotkey."""
+        self.tts.stop()
+        self.narrator.stop()
+        self.proactive.emergency_stop()
+        self._bar_thinking(False)
+        self._set_tray_dnd(self.proactive.dnd_active())
+        self._audit("emergency_stop", "narration+proactive")
+        self._chat_message("system", "Listo, paré todo.", speak=False)
+
+    def _handle_assist_command(self, command: "router.Command") -> bool:
+        """Narration/proactive controls (kept out of the big intent chain)."""
+        intent = command.intent
+        if intent == "stop_all":
+            self._emergency_stop_all()
+            return True
+        if intent == "work_status":
+            self._chat_message("aura", self.narrator.status_summary(),
+                               speak=True)
+            return True
+        if intent == "proactive_test":
+            enabled = bool((self.settings.get("proactive") or {}).get("enabled"))
+            message = self.proactive.test_message()
+            self._chat_message("aura", message, speak=not enabled)
+            return True
+        if intent == "proactive_status":
+            status = self.proactive.status()
+            if not status["enabled"]:
+                text = ("Los avisos proactivos están apagados. Puedes activarlos "
+                        "en Ajustes > Aura proactiva.")
+            else:
+                dnd = (f"No molestar activo ({status['dnd_minutes_left']:.0f} "
+                       "min restantes)." if status["dnd_active"] else
+                       "Sin no molestar.")
+                text = (f"Avisos activos. Hoy hablé {status['delivered_today']} "
+                        f"de {status['daily_cap']}; en cola: {status['queued']}. "
+                        + dnd)
+            self._chat_message("aura", text, speak=True)
+            return True
+        if intent == "dnd":
+            if command.arg == "off":
+                self.proactive.clear_dnd()
+                self._set_tray_dnd(False)
+                self._audit("proactive_control", "dnd=off")
+                self._chat_message("aura", "Listo, vuelvo a avisarte cuando "
+                                   "haga falta.", speak=True)
+                return True
+            until_midnight = bool(command.slots.get("until_midnight"))
+            minutes = int(command.slots.get("minutes") or 60)
+            self.proactive.set_dnd(None if until_midnight else minutes,
+                                   until_midnight=until_midnight)
+            self._set_tray_dnd(True)
+            label = "hasta mañana" if until_midnight else f"{minutes} minutos"
+            self._audit("proactive_control", f"dnd={label}")
+            self._chat_message(
+                "aura", f"Dale, no te molesto por {label}.", speak=True)
+            return True
+        if intent in ("talk_less", "talk_more"):
+            verbosity = self.proactive.adjust_talkativeness(
+                "more" if intent == "talk_more" else "less")
+            enabled = bool((self.settings.get("proactive") or {}).get("enabled"))
+            tail = "" if enabled else (
+                " Cuando actives los avisos proactivos, también ajusto su "
+                "frecuencia.")
+            self._chat_message(
+                "aura", f"Dale, ahora narro en modo «{verbosity}»." + tail,
+                speak=True)
+            return True
+        if intent == "never_notify_this":
+            label = self.proactive.mute_last_trigger()
+            if label:
+                self._chat_message(
+                    "aura", f"Listo, no te vuelvo a avisar de «{label}».",
+                    speak=True)
+            else:
+                self._chat_message(
+                    "aura", "No tengo un aviso reciente del que dejarte de "
+                    "avisar.", speak=True)
+            return True
+        if intent == "watch_when":
+            phrase = self.proactive.watch_for(command.arg)
+            if not phrase:
+                self._chat_message("aura", "Dime qué trabajo quieres que "
+                                   "vigile.", speak=True)
+                return True
+            enabled = bool((self.settings.get("proactive") or {}).get("enabled"))
+            if enabled:
+                text = f"Anotado. Te aviso cuando termine: {phrase}."
+            else:
+                text = (f"Anotado: {phrase}. Como los avisos proactivos están "
+                        "apagados, te lo diré por el chat.")
+            self._chat_message("aura", text, speak=True)
+            return True
+        return False
+
     def _execute(self, command: router.Command) -> None:
+        if self._handle_assist_command(command):
+            return
         intent = command.intent
         if intent == "open_app":
             self._open_app(command.arg,
@@ -1344,6 +2275,10 @@ class AuraApp:
             self._open_folder(command.arg)
         elif intent == "close_app":
             self._close_app(command.arg)
+        elif intent == "work_mode":
+            self._start_work_session()
+        elif intent == "wrap_up":
+            self._finish_work_session()
         elif intent == "media":
             self._media(command.arg)
         elif intent == "now_playing":
@@ -1365,6 +2300,18 @@ class AuraApp:
             title = cleaned.strip(" ,;.") or command.arg
             self._note_decision(command, title)
             self._flow_create(title, due)
+        elif intent == "notion_note":
+            self._flow_notion_note(command.arg)
+        elif intent == "notion_page":
+            self._flow_notion_page(command.arg)
+        elif intent == "notion_lookup":
+            self._flow_notion_lookup(command.arg)
+        elif intent == "content_lookup":
+            self._flow_ticktick_lookup(command.arg)
+        elif intent == "notion_reindex":
+            self._flow_reindex(command.arg)
+        elif intent == "index_status":
+            self._index_status_reply()
         elif intent == "list_tasks":
             self._reply_pending_list()
         elif intent == "complete_task":
@@ -1480,6 +2427,67 @@ class AuraApp:
             "aura",
             f"{self._acknowledgements.next()}. Ya quedó: «{task.title}»"
             f"{when} ( pendientes: {pending_count} ).")
+        self._push_new_task(task)
+
+    def _push_new_task(self, task: tasks.Task) -> None:
+        """Crea la tarea en TickTick/Notion AL INSTANTE si estan conectados.
+
+        Sin esperar al sondeo de cinco minutos: asi el recordatorio de
+        TickTick queda armado ya. Corre en su propio hilo (la red jamas
+        bloquea la barra) y la tarea local queda aunque la nube falle.
+        """
+        try:
+            adapters = self.integration_sync.configured_adapters()
+        except Exception:
+            return
+        if not adapters:
+            return
+        threading.Thread(target=self._push_new_task_worker, args=(task,),
+                         name="aura-task-push", daemon=True).start()
+
+    def _push_new_task_worker(self, task: tasks.Task) -> None:
+        push_task_id = f"task-push-{task.id}-{time.monotonic_ns()}"
+        push_started = time.monotonic()
+        self.events.emit_kind(
+            events_mod.TASK_STARTED, push_task_id, skill="tasks",
+            detail="guardando la tarea en tus servicios", expected_seconds=8.0)
+        try:
+            pushed = self.integration_sync.push_task(task.id)
+        except Exception as exc:
+            self.log.warning("task push failed", exc_info=True)
+            self.db.audit("integration_push", "ok=false")
+            self.events.emit_kind(
+                events_mod.TASK_FAILED, push_task_id, skill="tasks",
+                detail="no pude guardarla en tu servicio", verified=False,
+                ok=False, duration_seconds=time.monotonic() - push_started)
+            self._chat_message(
+                "system",
+                "La tarea quedó guardada en Aura, pero no pude crearla en "
+                "tu servicio ahora (" + str(exc)[:140] + "). Se "
+                "reintentará al sincronizar; no la perdí.")
+            return
+        if not pushed:
+            self.events.emit_kind(
+                events_mod.TASK_DONE, push_task_id, skill="tasks",
+                detail="la tarea quedó en Aura", verified=True,
+                duration_seconds=time.monotonic() - push_started)
+            return
+        names = {"notion": "Notion", "ticktick": "TickTick"}
+        labels = [names.get(service, service.capitalize())
+                  for service in pushed]
+        self.db.audit("integration_push",
+                      "ok=true services=" + ",".join(pushed))
+        self.events.emit_kind(
+            events_mod.TASK_DONE, push_task_id, skill="tasks",
+            detail="guardada en " + " y ".join(labels), verified=True,
+            facts={"spoken": True},   # the system message already speaks it
+            duration_seconds=time.monotonic() - push_started)
+        hint = (" TickTick te avisa a su hora."
+                if "ticktick" in pushed and task.has_time else "")
+        self._chat_message(
+            "system",
+            "También quedó en " + " y ".join(labels) + "." + hint,
+            speak=True)
 
     def _flow_complete(self, query: str) -> None:
         if query.strip().isdigit() and self._task_options:
@@ -1510,15 +2518,34 @@ class AuraApp:
                 "aura",
                 f"No encontré «{query}». Pendientes ahora: {summary}")
             return
+        work_id = f"task-{time.monotonic_ns()}"
+        started = time.monotonic()
+        self._work_event(events_mod.TASK_STARTED, work_id, "tasks",
+                         detail="marcando la tarea como completada",
+                         expected_seconds=1.0)
         done = self.tasks.complete(task.id)
-        if done.status == "completed":
+        succeeded = done.status == "completed"
+        if succeeded:
             self._record_task_change(
                 "task_completed", done, "completed",
                 f"AURA completó la tarea «{done.title}».")
+        self._work_event(
+            events_mod.TASK_DONE if succeeded else events_mod.TASK_FAILED,
+            work_id, "tasks",
+            detail=(f"tarea completada: {done.title}" if succeeded
+                    else "no pude completar la tarea"),
+            verified=succeeded, ok=succeeded,
+            facts={"spoken": True},
+            duration_seconds=time.monotonic() - started)
         self.window.event("task_done", done.title)
-        self._chat_message("aura",
-                           f"{self._acknowledgements.next()}. «{done.title}» "
-                           "ya quedó completada en AURA.")
+        if succeeded:
+            self._chat_message(
+                "aura", f"{self._acknowledgements.next()}. «{done.title}» "
+                "ya quedó completada en AURA.")
+        else:
+            self._chat_message(
+                "aura", f"No pude completar «{done.title}»; no la marqué "
+                "como hecha.")
 
     def _flow_reschedule(self, target: str, due: dates_es.DueDate,
                          rawdue: str = "") -> None:
@@ -1541,18 +2568,37 @@ class AuraApp:
                                "Ve tus pendientes con 'mis tareas'.")
             return
         previous = task.due_display or "sin fecha"
+        work_id = f"task-{time.monotonic_ns()}"
+        started = time.monotonic()
+        self._work_event(events_mod.TASK_STARTED, work_id, "tasks",
+                         detail="cambiando la fecha de la tarea",
+                         expected_seconds=1.0)
         moved = self.tasks.reschedule(task.id, due.iso_utc, due.has_time,
                                       due.display)
-        if moved.due_utc == due.iso_utc and moved.status == "pending":
+        moved_ok = (moved.due_utc == due.iso_utc
+                    and moved.status == "pending")
+        if moved_ok:
             self._record_task_change(
                 "task_rescheduled", moved, "pending",
                 f"AURA cambió «{moved.title}» a "
                 f"{moved.due_display or moved.due_utc}.")
+        self._work_event(
+            events_mod.TASK_DONE if moved_ok else events_mod.TASK_FAILED,
+            work_id, "tasks",
+            detail=(f"tarea movida: {moved.due_display or moved.due_utc}"
+                    if moved_ok else "no pude cambiar la fecha"),
+            verified=moved_ok, ok=moved_ok, facts={"spoken": True},
+            duration_seconds=time.monotonic() - started)
         self.window.event("task_rescheduled", moved.title)
-        self._chat_message(
-            "aura",
-            f"{self._acknowledgements.next()}. «{moved.title}» pasa a "
-            f"{moved.due_display or moved.due_utc} (antes: {previous}).")
+        if moved_ok:
+            self._chat_message(
+                "aura",
+                f"{self._acknowledgements.next()}. «{moved.title}» pasa a "
+                f"{moved.due_display or moved.due_utc} (antes: {previous}).")
+        else:
+            self._chat_message(
+                "aura", f"No pude mover «{moved.title}»; la dejé como "
+                f"estaba ({previous}).")
 
     def _record_task_change(self, action: str, task: tasks.Task,
                             expected_status: str, summary: str) -> None:
@@ -1576,6 +2622,9 @@ class AuraApp:
             self._chat_message(
                 "system", "La tarea quedó actualizada, pero no pude guardar "
                 "el cambio en la memoria local.")
+        # A task was created/completed/moved: re-check reminders now rather
+        # than waiting for a generic scheduler wake-up.
+        self._proactive_kick()
 
     def _reply_pending_list(self) -> None:
         pend = self.tasks.list_pending()
@@ -1647,6 +2696,30 @@ class AuraApp:
             "La barra nativa esta arrancando; dame unos segundos y "
             "vuelve a pedirme los ajustes.", speak=True)
 
+    @staticmethod
+    def _nested_lookup(data: Any, path: str) -> Any:
+        for part in (path or "").split("."):
+            if not part:
+                continue
+            if not isinstance(data, dict) or part not in data:
+                return None
+            data = data[part]
+        return data
+
+    @staticmethod
+    def _nested_set(data: dict, path: str, value: Any) -> None:
+        parts = [part for part in (path or "").split(".") if part]
+        if not parts:
+            return
+        target = data
+        for part in parts[:-1]:
+            child = target.get(part)
+            if not isinstance(child, dict):
+                child = {}
+                target[part] = child
+            target = child
+        target[parts[-1]] = value
+
     def _get_native_setting(self, key: str) -> Any:
         """Valor actual para el panel de ajustes de la barra."""
         try:
@@ -1658,23 +2731,35 @@ class AuraApp:
             return None
 
     RESTART_KEYS = frozenset({
-        "hotkey", "voice_hotkey", "overlay_enabled", "overlay_style",
+        "hotkey", "voice_hotkey", "stop_hotkey", "overlay_enabled", "overlay_style",
         "connection_wave_enabled", "connection_wave_sound",
         "connection_wave_play_on", "connection_wave_duration",
         "connection_wave_origin", "connection_wave_monitors", "tts_warmup",
     })
 
     def _apply_native_setting(self, full_key: str, value: Any) -> None:
-        """Persiste un cambio hecho DESDE el panel de la barra (hilo Qt)."""
+        """Persiste un cambio hecho DESDE el panel de la barra (hilo Qt).
+
+        Supports nested paths (``proactive:quiet_hours.start``) and the
+        panel's test button (``proactive:test``), which is an action rather
+        than a stored value.
+        """
         key, _, sub = full_key.partition(":")
+        if key == "proactive" and sub == "test":
+            self._proactive_test_from_panel()
+            return
+        if full_key == "proactive:gmail_vip_rules" and isinstance(value, str):
+            value = [part.strip() for part in value.split(",")
+                     if part.strip()]
         try:
             old = self.settings.get(key)
             if sub:
-                grants = dict(old or {})
-                if bool(grants.get(sub, False)) == bool(value):
+                base = old if isinstance(old, dict) else {}
+                if self._nested_lookup(base, sub) == value:
                     return
-                grants[sub] = bool(value)
-                self.settings.set(key, grants)
+                updated = copy.deepcopy(base)
+                self._nested_set(updated, sub, value)
+                self.settings.set(key, updated)
             else:
                 if old == value:
                     return
@@ -1684,12 +2769,49 @@ class AuraApp:
                              exc_info=True)
             return
         self.window.post(lambda: self.db.audit(
-            "settings_panel", f"{key}{('.' + sub) if sub else ''}={value}"))
+            "settings_panel", f"{full_key.replace(':', '.')}={value}"))
+        if key == "proactive":
+            self._proactive_settings_changed(sub, value)
         if key in self.RESTART_KEYS:
             self._chat_message(
                 "system",
                 "Guardado. Ese ajuste aplica cuando reinicies AURA.",
                 speak=True)
+
+    def _proactive_test_from_panel(self) -> None:
+        message = self.proactive.test_message()
+        self._chat_message("aura", message, speak=False)
+
+    def _proactive_settings_changed(self, sub: str, value: Any) -> None:
+        """Apply proactive settings without a restart."""
+        enabled = bool((self.settings.get("proactive") or {}).get("enabled"))
+        if sub == "enabled":
+            if enabled:
+                self.proactive.start()
+                self.proactive.reload()
+                if not getattr(self, "_proactive_explained", False):
+                    self._proactive_explained = True
+                    self._chat_message(
+                        "system",
+                        "Aura proactiva activada. Te hablo solo cuando pasa "
+                        "algo real y con datos que ya tengo: recordatorios "
+                        "vencidos o por vencer, resultados de trabajos que "
+                        "pediste, tu resumen diario y tu vuelta tras estar "
+                        "fuera. Nada de mirar tu pantalla, tus teclas ni tu "
+                        "micrófono. Si estás ocupado, en no molestar o en "
+                        "pantalla completa, me callo y lo dejo en cola.",
+                        speak=False)
+                    self._audit("proactive_control", "enabled=first_time")
+            else:
+                self.proactive.stop(clear_queue=False)
+                if self.proactive.dnd_active():
+                    self.proactive.clear_dnd()
+                self._set_tray_dnd(False)
+                self._chat_message(
+                    "system", "Aura proactiva apagada. La narración de tus "
+                    "pedidos sigue funcionando.", speak=False)
+            return
+        self.proactive.reload()
 
     # -- Spotify: API real (playlists privadas + Me gusta) --------------------
     # -- Spotify: biblioteca del usuario, busqueda y reproduccion -----------
@@ -1861,20 +2983,42 @@ class AuraApp:
             return
         self._chat_message(
             "system", f"Abriendo '{display_name or playlist_id}'...",
-            speak=True)
+            speak=False)       # the narrator owns the one short start line
         self.db.audit("music_play",
                       f"playlist={playlist_id} name={display_name!r} "
                       f"source={source}")
+        play_id = f"spotify-{time.monotonic_ns()}"
+        started = time.monotonic()
+        self._work_event(events_mod.TASK_STARTED, play_id, "spotify",
+                         detail="abriendo tu playlist en Spotify",
+                         expected_seconds=12.0)
 
         def worker() -> None:
-            result = spotify_play_mod.play_playlist(
-                playlist_id, display_name,
-                ui_automation=self._spotify_ui_enabled(),
-                variant=self._spotify_variant(),
-                launch=not spotaut.find_spotify_hwnd())
+            try:
+                result = spotify_play_mod.play_playlist(
+                    playlist_id, display_name,
+                    ui_automation=self._spotify_ui_enabled(),
+                    variant=self._spotify_variant(),
+                    launch=not spotaut.find_spotify_hwnd())
+            except Exception:
+                self.log.warning("spotify play crashed", exc_info=True)
+                self._work_event(
+                    events_mod.TASK_FAILED, play_id, "spotify",
+                    detail="Spotify no respondió", verified=False, ok=False,
+                    facts={"spoken": True},
+                    duration_seconds=time.monotonic() - started)
+                self._chat_message(
+                    "system", "No pude abrir Spotify; no afirmo que esté "
+                    "sonando nada.", speak=True)
+                return
             if result.ok and result.status:
                 title = result.status.get("title") or ""
                 artist = result.status.get("artist") or ""
+                self._work_event(
+                    events_mod.TASK_DONE, play_id, "spotify",
+                    detail=("sonando: " + title) if title else "sonando",
+                    verified=True, ok=True, facts={"spoken": True},
+                    duration_seconds=time.monotonic() - started)
                 self._chat_message(
                     "system",
                     f"Sonando: {title}" + (f" de {artist}" if artist else "")
@@ -1888,6 +3032,11 @@ class AuraApp:
                     pass
                 return
             # fallo: se dice QUE paso, sin inventar
+            self._work_event(
+                events_mod.TASK_FAILED, play_id, "spotify",
+                detail="no pude confirmar que esté sonando", verified=False,
+                ok=False, facts={"spoken": True},
+                duration_seconds=time.monotonic() - started)
             self.db.audit("music_play",
                           f"failed={result.step} status={result.status}")
             self._chat_message(
@@ -1933,6 +3082,23 @@ class AuraApp:
         browser window the service requires; AURA never opens a web UI),
         and the post-connection destination is chosen chatting, by name.
         """
+        match = _INTEGRATION_TOKEN_RE.match(text)
+        if match:
+            token = match.group(1).strip()
+            if len(token) < 20:
+                self._chat_message(
+                    "system",
+                    "Ese token de Notion se ve incompleto; cópialo entero "
+                    "desde la configuración de tu integración.", speak=True)
+                return True
+            self._chat_message(
+                "system",
+                "Token recibido. Probando la conexión con Notion...",
+                speak=True)
+            threading.Thread(target=self._connect_notion_token,
+                             args=(token,), name="aura-notion-token",
+                             daemon=True).start()
+            return True
         match = _INTEGRATION_CLIENT_RE.match(text)
         if match:
             service, client_id, client_secret = (
@@ -2044,6 +3210,737 @@ class AuraApp:
             return True
         return False
 
+    # -- Notion: notas rapidas (captura) --------------------------------------
+    def _connect_notion_token(self, token: str) -> None:
+        """Valida y guarda un token estatico de Notion (integracion interna).
+
+        Evita registrar una app OAuth para el caso personal: se pega el
+        token UNA vez, se prueba contra la API y solo entonces se marca la
+        integracion como conectada. El token jamas se loguea ni se repite
+        en el chat.
+        """
+        try:
+            pages = integrations_mod.search_notion_pages(token)
+            sources = integrations_mod.list_notion_data_sources(token)
+        except Exception:
+            self.log.warning("notion token validation failed", exc_info=True)
+            self.db.audit("integration_token", "service=notion ok=false")
+            self._chat_message(
+                "system",
+                "Notion rechazó ese token (inválido, vencido o sin "
+                "permisos). No guardé nada. Revisa que lo copiaste entero "
+                "y que la integración tiene acceso a tu workspace.",
+                speak=True)
+            return
+        try:
+            self.secrets.set_integration_oauth_tokens(
+                "notion", token, "", None)
+        except Exception:
+            self.log.warning("notion token save failed", exc_info=True)
+            self.db.audit("integration_token", "service=notion saved=false")
+            self._chat_message(
+                "system",
+                "El token es válido, pero no pude guardarlo en el "
+                "Administrador de credenciales de Windows.", speak=True)
+            return
+        cfg = dict(self.settings.get("integrations", {}))
+        cfg["notion"] = True
+        notes_page = None
+        if pages and not cfg.get("notion_notes_page_id"):
+            if len(pages) == 1:
+                notes_page = pages[0]
+                cfg["notion_notes_page_id"] = notes_page["id"]
+        self.settings.set("integrations", cfg)
+        self.db.audit("integration_token", "service=notion ok=true")
+        detail = (f"Veo {len(pages)} páginas y {len(sources)} bases de datos."
+                  if pages or sources else
+                  "Todavía no veo páginas compartidas con la integración.")
+        self._chat_message(
+            "system",
+            f"Notion quedó conectado con tu token. {detail}"
+            + (f" Las notas irán a «{notes_page['name']}»."
+               if notes_page else
+               " Para anotar: «apunta en notion: lo que sea» y elegimos "
+               "la página de notas la primera vez."),
+            speak=True)
+        # DESDE YA: recojo TODO tu Notion a mi memoria local (aura.db).
+        # Despues cada busqueda sale de ahi, sin API y sin gastar tokens.
+        self._chat_message(
+            "system",
+            "Ahora mismo me pongo a leer TODAS tus páginas a mi memoria "
+            "local, para que preguntarle a tu Notion no gaste llamadas "
+            "ni tokens.", speak=True)
+        threading.Thread(target=self._crawl_worker, args=("notion", True),
+                         name="aura-index", daemon=True).start()
+        if sources and not cfg.get("notion_data_source_id"):
+            # elige o pregunta el destino de TAREAS por chat, sin IDs a mano
+            self.after_integration_oauth("notion")
+
+    def _notion_token(self) -> str | None:
+        if not (self.settings.get("integrations", {}) or {}).get("notion"):
+            return None
+        try:
+            from aura import integration_oauth
+
+            return integration_oauth.refresh_if_expiring("notion",
+                                                          self.secrets) or None
+        except Exception:
+            self.log.warning("notion token refresh failed", exc_info=True)
+            return None
+
+    def _notion_notes_page(self) -> str:
+        cfg = self.settings.get("integrations", {}) or {}
+        return str(cfg.get("notion_notes_page_id") or "")
+
+    def _save_notion_notes_page(self, page_id: str, name: str = "") -> None:
+        self._set_integration_target("notion", "notion_notes_page_id", page_id)
+        self.db.audit("integration_capture", "service=notion page_set=true")
+        label = f" «{name}»" if name else ""
+        self._chat_message(
+            "system",
+            f"Listo: las notas de Aura irán a tu página de Notion{label}.",
+            speak=True)
+
+    def _flow_notion_note(self, text: str) -> None:
+        """'apunta en notion: ...' -> pagina hija en la pagina elegida."""
+        body = (text or "").strip()
+        if not body:
+            self._chat_message(
+                "aura", "Dime qué anoto: «apunta en notion: llamar al "
+                        "banco mañana».", speak=True)
+            return
+        token = self._notion_token()
+        if not token:
+            self.db.audit("integration_capture",
+                          "service=notion ok=false reason=not-connected")
+            self._chat_message(
+                "system",
+                "Notion no está conectado. Escribe «notion token "
+                "<tu token>» (si usas una integración interna) o "
+                "«conecta notion» para autorizarlo. Lo que quieres anotar "
+                "sigue aquí: «" + body[:160] + "».",
+                speak=True)
+            return
+        page_id = self._notion_notes_page()
+        if page_id:
+            self._create_notion_note_async(page_id, body)
+            return
+        self._pending_notion_note = body
+        try:
+            pages = integrations_mod.search_notion_pages(token)
+        except Exception:
+            self.log.warning("notion pages catalog failed", exc_info=True)
+            self._chat_message(
+                "system",
+                "No pude leer tus páginas de Notion para elegir el destino "
+                "de la nota. Pásame el enlace directo: «notion pagina "
+                "https://www.notion.so/...».", speak=True)
+            return
+        if not pages:
+            self._awaiting_notion_page = True
+            self._chat_message(
+                "system",
+                "Todavía no tengo una página de Notion para notas. Abre la "
+                "página en Notion, compártela con tu integración de Aura "
+                "(menú ··· > Conexiones) y pégame aquí su enlace.",
+                speak=True)
+            return
+        if len(pages) == 1:
+            page = pages[0]
+            self._pending_notion_note = None
+            self._save_notion_notes_page(page["id"], page["name"])
+            self._create_notion_note_async(page["id"], body)
+            return
+        shown = pages[:8]
+        self._pending_integration_pick = {
+            "service": "notion", "key": "notion_notes_page_id",
+            "options": pages}
+        lines = "\n".join(f"{i + 1}. {p['name']}"
+                          for i, p in enumerate(shown))
+        self._chat_message(
+            "system",
+            f"¿En qué página de Notion anoto?\n{lines}"
+            + ("\n(tengo más; dime el nombre)" if len(pages) > len(shown)
+               else "")
+            + "\nResponde con el número o el nombre; la nota queda "
+              "guardada mientras eliges.",
+            speak=True)
+
+    def _handle_notion_page_answer(self, cleaned: str) -> bool:
+        """Respuesta al 'pégame el enlace de la pagina de notas'."""
+        normalized = prompt.normalize(cleaned)
+        if normalized in {"cancela", "cancelar", "no", "nada", "dejalo"}:
+            self._awaiting_notion_page = False
+            self._pending_notion_note = None
+            self._chat_message("system", "Vale, no anoté nada en Notion.",
+                               speak=True)
+            return True
+        page_id = integrations_mod.notion_page_id_from_url(cleaned)
+        if not page_id:
+            # no es un enlace: si es el comando de pagina por NOMBRE, deja
+            # viva la nota para que _flow_notion_page la complete; si es
+            # otra cosa, suelta la espera y no guardes un pendiente huerfano.
+            self._awaiting_notion_page = False
+            if not normalized.startswith(("notion pagina",
+                                          "usa la pagina de notion")):
+                self._pending_notion_note = None
+            return False
+        self._awaiting_notion_page = False
+        pending_note = self._pending_notion_note
+        self._pending_notion_note = None
+        self._save_notion_notes_page(page_id)
+        if pending_note:
+            self._create_notion_note_async(page_id, pending_note)
+        return True
+
+    def _flow_notion_page(self, target: str) -> None:
+        """Elige la pagina de notas por enlace o por nombre."""
+        token = self._notion_token()
+        if not token:
+            self._chat_message(
+                "system",
+                "Conecta Notion primero: «notion token <token>» o "
+                "«conecta notion».", speak=True)
+            return
+        page_id = integrations_mod.notion_page_id_from_url(target)
+        if page_id:
+            pending_note = self._pending_notion_note
+            self._pending_notion_note = None
+            self._save_notion_notes_page(page_id)
+            if pending_note:
+                self._create_notion_note_async(page_id, pending_note)
+            return
+        try:
+            pages = integrations_mod.search_notion_pages(token, target)
+        except Exception:
+            self.log.warning("notion page search failed", exc_info=True)
+            self._chat_message(
+                "system",
+                "No pude buscar esa página en Notion; pásame el enlace "
+                "completo en vez del nombre.", speak=True)
+            return
+        wanted = prompt.normalize(target)
+        matches = [p for p in pages
+                   if wanted and (prompt.normalize(p["name"]) == wanted
+                                  or wanted in prompt.normalize(p["name"]))]
+        if not matches:
+            names = ", ".join(f"«{p['name']}»" for p in pages[:6]) or "(ninguna)"
+            self._chat_message(
+                "system",
+                f"No encontré «{target}». Páginas que veo: {names}.",
+                speak=True)
+            return
+        if len(matches) == 1:
+            page = matches[0]
+            pending_note = self._pending_notion_note
+            self._pending_notion_note = None
+            self._save_notion_notes_page(page["id"], page["name"])
+            if pending_note:
+                self._create_notion_note_async(page["id"], pending_note)
+            return
+        self._pending_integration_pick = {
+            "service": "notion", "key": "notion_notes_page_id",
+            "options": matches}
+        lines = "\n".join(f"{i + 1}. {p['name']}"
+                          for i, p in enumerate(matches[:8]))
+        self._chat_message(
+            "system", f"Varias páginas coinciden:\n{lines}\nDime el número.",
+            speak=True)
+
+    def _create_notion_note_async(self, page_id: str, text: str) -> None:
+        threading.Thread(target=self._create_notion_note,
+                         args=(page_id, text), name="aura-notion-note",
+                         daemon=True).start()
+
+    def _create_notion_note(self, page_id: str, text: str) -> None:
+        note_id = f"notion-note-{time.monotonic_ns()}"
+        started = time.monotonic()
+        self._work_event(events_mod.TASK_STARTED, note_id, "notion",
+                         detail="creando la nota en Notion",
+                         expected_seconds=8.0)
+        try:
+            token = self._notion_token()
+            if not token:
+                raise RuntimeError("Notion sin conexion")
+            adapter = integrations_mod.NotionAdapter(token, "")
+            created = adapter.create_note(page_id, text)
+        except Exception as exc:
+            self.log.warning("notion note failed", exc_info=True)
+            self.db.audit("integration_capture",
+                          "service=notion ok=false reason=request")
+            self._work_event(
+                events_mod.TASK_FAILED, note_id, "notion",
+                detail="no pude crear la nota", verified=False, ok=False,
+                facts={"spoken": True},
+                duration_seconds=time.monotonic() - started)
+            self._chat_message(
+                "system",
+                "No pude crear la nota en Notion (" + str(exc)[:160] +
+                "). No la guardé en otro sitio: dime «apunta en notion: "
+                "...» para reintentarlo.",
+                speak=True)
+            return
+        title = integrations_mod.notion_note_title(text)
+        self.db.audit("integration_capture", "service=notion ok=true")
+        link = f" {created['url']}" if created.get("url") else ""
+        # la nota nueva entra YA a la memoria local: su ubicacion (pagina
+        # hija) queda en el indice sin esperar al proximo crawl.
+        self.db.content_index_upsert(
+            "notion", str(created.get("id") or ""), title,
+            created.get("url") or "", text)
+        self._work_event(
+            events_mod.TASK_DONE, note_id, "notion",
+            detail=f"nota guardada: {title}", verified=True, ok=True,
+            facts={"spoken": True},
+            duration_seconds=time.monotonic() - started)
+        self._chat_message(
+            "aura", f"Anotado en Notion: «{title}».{link}", speak=True)
+
+    # -- lector del Notion: busca en TODO lo compartido y resume --------------
+    def _flow_notion_lookup(self, query: str) -> None:
+        """'busca en mi notion X' / 'que dice mi notion de X'.
+
+        PRIMERO busca en su memoria local (aura.db, indexado el crawl): si
+        ahi esta, responde con eso — cero llamadas a la API de Notion y al
+        LLM solo le manda los recortes que matchean (tokens al minimo). Si
+        la memoria no sabe, va LIVE a Notion y DEJA LO LEIDO GUARDADO para
+        la proxima vez.
+        """
+        query = (query or "").strip()
+        if self._flow_content_lookup(query, "notion"):
+            return
+        token = self._notion_token()
+        if not token:
+            self.db.audit("notion_lookup", "ok=false reason=not-connected")
+            self._chat_message(
+                "system",
+                "Notion no está conectado todavía. Escribe «notion token "
+                "<tu token>» o «conecta notion» y comparte las páginas "
+                "que quieras que conozca.", speak=True)
+            return
+        self.set_status("📚 revisando tu Notion: " + (query or "todo")[:42])
+        self._bar_thinking(True)
+        threading.Thread(target=self._notion_lookup_worker,
+                         args=(token, query), name="aura-notion-lookup",
+                         daemon=True).start()
+
+    def _flow_content_lookup(self, query: str, service: str) -> bool:
+        """Memoria local primero; False = sin respuesta local (va live)."""
+        query = (query or "").strip()
+        try:
+            stats = self.db.content_index_stats() or {}
+            service_rows = int((stats.get("services") or {}).get(service, 0))
+        except Exception:
+            service_rows = 0              # DB rara: mejor live que mentir
+        if service_rows == 0:
+            return False                 # memoria vacia: nada que buscar
+        if not query:
+            # sin consulta: muestra lo que ya tiene indexado (sin API)
+            rows = self.db.query(
+                "SELECT title, url FROM content_index WHERE service=? "
+                "ORDER BY synced_at DESC LIMIT 12", (service,))
+            names = "\n".join(
+                f"• «{r['title']}»" + (f" {r['url']}" if r["url"] else "")
+                for r in rows)
+            self._chat_message(
+                "system",
+                f"Tengo {service_rows} página(s) de {service} en mi "
+                f"memoria local. Lo que veo primero:\n{names}",
+                speak=True)
+            return True
+        tokens = [word for word in re.findall(r"[a-z0-9ñ]+",
+                                              prompt.normalize(query))]
+        rows = self.db.content_index_match(service, tokens, 6)
+        if not rows:
+            return False                 # no está en memoria: va LIVE
+        digest_items = []
+        for r in rows:
+            digest_items.append({
+                "name": r["title"] or "(sin título)",
+                "url": r["url"] or "",
+                "text": integrations_mod.snippets_for_query(
+                    r["content"], query)})
+        reply = self.brain.notion_reply(query,
+                                        integrations_mod.notion_digest(
+                                            digest_items))
+        self._audit("intent_decision",
+                    f"content_lookup service={service} local=true "
+                    f"rows={len(rows)}"
+                    + ((" " + reply.audit) if reply.audit else ""))
+        if reply.message:
+            self._chat_message(
+                "aura" if reply.source == "llm" else "system",
+                reply.message, speak=bool(reply.message),
+                say_text=reply.spoken or None)
+        return True
+
+    def _crawl_worker(self, service: str, announce: bool = False) -> None:
+        """Recorre el servicio completo a su DB local (una a la vez)."""
+        if getattr(self, "_index_running", False):
+            if announce:
+                self._chat_message(
+                    "system",
+                    "Ya estoy leyendo tu contenido a fondo; espera un "
+                    "momento y luego pruébalo otra vez.", speak=True)
+            return
+        self._index_running = True
+        try:
+            if service == "notion":
+                self._crawl_notion(announce)
+            elif service == "ticktick":
+                self._crawl_ticktick(announce)
+        finally:
+            self._index_running = False
+
+    def _crawl_worker_sequential(self) -> None:
+        """Ambos servicios en fila dentro del mismo hilo (misma guardia)."""
+        for service in ("notion", "ticktick"):
+            self._crawl_worker(service, announce=True)
+
+    def _crawl_notion(self, announce: bool) -> None:
+        try:
+            token = self._notion_token()
+            if not token:
+                return
+            known = self.db.content_index_snapshot("notion")
+            pages = integrations_mod.crawl_notion_index(token, known)
+            added = updated = 0
+            for page in pages:
+                if not page.get("updated"):
+                    continue
+                changed = self.db.content_index_upsert(
+                    "notion", page["id"], page["name"], page["url"],
+                    page["text"], page["last_edited"])
+                if changed:
+                    updated += 1
+                if page["id"] not in known:
+                    added += 1
+        except Exception:
+            self.log.warning("notion index crawl failed", exc_info=True)
+            self.db.audit("content_index", "service=notion ok=false")
+            if announce:
+                self._chat_message(
+                    "system",
+                    "No pude leer tu Notion completo ahora mismo; quedó "
+                    "en el log local y lo reintento en el próximo "
+                    "ciclo.", speak=True)
+            return
+        total = int((self.db.content_index_stats().get("services") or {})
+                    .get("notion", 0))
+        self.db.audit("content_index",
+                      f"service=notion ok=true total={total} "
+                      f"new={added} updated={updated}")
+        if announce:
+            self._chat_message(
+                "system",
+                f"Memoria de Notion lista: {total} página(s) guardadas en "
+                f"mi base local ({added} nuevas, {updated} actualizadas). "
+                "Desde ahora busco AQUÍ primero: sin llamar a Notion y "
+                "sin gastar tokens para respuesta.", speak=True)
+
+    def _crawl_ticktick(self, announce: bool) -> None:
+        try:
+            from aura import integration_oauth
+
+            token = integration_oauth.refresh_if_expiring(
+                "ticktick", self.secrets)
+            if not token:
+                return
+            entries = integrations_mod.ticktick_index_entries(token)
+            changed = 0
+            for entry in entries:
+                if self.db.content_index_upsert(
+                        "ticktick", entry["remote_id"], entry["title"],
+                        entry["url"], entry["content"],
+                        entry["last_edited"]):
+                    changed += 1
+            self.db.content_index_prune(
+                "ticktick", [e["remote_id"] for e in entries])
+        except Exception:
+            self.log.warning("ticktick index crawl failed", exc_info=True)
+            self.db.audit("content_index", "service=ticktick ok=false")
+            if announce:
+                self._chat_message(
+                    "system",
+                    "No pude leer tu TickTick completo; quedará en el "
+                    "log y reintento en el próximo ciclo.", speak=True)
+            return
+        total = int((self.db.content_index_stats().get("services") or {})
+                    .get("ticktick", 0))
+        self.db.audit("content_index",
+                      f"service=ticktick ok=true total={total} "
+                      f"changed={changed}")
+        if announce:
+            self._chat_message(
+                "system",
+                f"Memoria de TickTick lista: {total} tarea(s) de TODAS "
+                "sus listas guardadas en mi base local. Busco aquí "
+                "primero, sin gastar llamadas ni tokens.", speak=True)
+
+    def _flow_ticktick_lookup(self, query: str) -> None:
+        """'busca en (mi) ticktick X': memoria local, ajuste completo."""
+        query = (query or "").strip()
+        try:
+            stats = self.db.content_index_stats() or {}
+            indexed = int((stats.get("services") or {}).get("ticktick", 0))
+        except Exception:
+            indexed = 0
+        if indexed:
+            if self._flow_content_lookup(query, "ticktick"):
+                return
+        # memoria vacia o sin match: indexo (una vez) y busco ahi
+        self.set_status("📋 revisando tu TickTick…")
+        self._bar_thinking(True)
+        threading.Thread(target=self._ticktick_lookup_worker,
+                         args=(query,), name="aura-ticktick-lookup",
+                         daemon=True).start()
+
+    def _ticktick_lookup_worker(self, query: str) -> None:
+        work_id = f"ticktick-lookup-{time.monotonic_ns()}"
+        started = time.monotonic()
+        self._work_event(events_mod.TASK_STARTED, work_id, "ticktick",
+                         detail="revisando tu TickTick",
+                         expected_seconds=12.0)
+        try:
+            from aura import integration_oauth
+
+            token = integration_oauth.refresh_if_expiring(
+                "ticktick", self.secrets)
+            if not token:
+                raise RuntimeError("TickTick sin conexion")
+            try:
+                already = int(((self.db.content_index_stats() or {})
+                               .get("services") or {}).get("ticktick", 0))
+            except Exception:
+                already = 0
+            if not already:
+                self._crawl_ticktick(announce=True)
+        except Exception as exc:
+            self.log.warning("ticktick lookup failed", exc_info=True)
+            self._work_event(
+                events_mod.TASK_FAILED, work_id, "ticktick",
+                detail="no pude leer tu TickTick", verified=False, ok=False,
+                facts={"spoken": True},
+                duration_seconds=time.monotonic() - started)
+            self._chat_message(
+                "system",
+                "No pude leer tu TickTick (" + str(exc)[:120] + "). "
+                "Conéctalo con «conecta ticktick» y lo releo.", speak=True)
+            return
+        tokens = [word for word in re.findall(r"[a-z0-9ñ]+",
+                                              prompt.normalize(query))]
+        rows = self.db.content_index_match("ticktick", tokens, 6)
+        if not rows:
+            text = (f"No veo nada de «{query}» en tu TickTick (tus "
+                    "listas van por memoria local; escribe «actualiza "
+                    "ticktick» para releerlas).") if query else \
+                "Tu TickTick está en mi memoria; dime qué buscas " \
+                "(«busca en mi ticktick lo que sea»)."
+            self._work_event(
+                events_mod.TASK_DONE, work_id, "ticktick",
+                detail="sin resultados en tu TickTick", verified=True,
+                ok=True, facts={"spoken": True},
+                duration_seconds=time.monotonic() - started)
+            self._chat_message("system", text, speak=True)
+            return
+        lines = "\n".join(
+            f"• «{r['title']}» — {r['content'].splitlines()[0]}"
+            for r in rows)
+        self._work_event(
+            events_mod.TASK_DONE, work_id, "ticktick",
+            detail="encontré eso en tu TickTick", verified=True, ok=True,
+            facts={"spoken": True},
+            duration_seconds=time.monotonic() - started)
+        self._chat_message(
+            "system",
+            (f"En tu TickTick encontré esto de «{query}»:\n{lines}"),
+            speak=True)
+
+    def _flow_reindex(self, service: str) -> None:
+        """'actualiza (mi) notion/ticktick': releer TODO a memoria."""
+        service = (service or "").strip().lower()
+        if service == "todo":
+            self._chat_message(
+                "system",
+                "Voy a releer TU Notion y tu TickTick completos para "
+                "dejar la memoria local fresca.", speak=True)
+            threading.Thread(target=self._crawl_worker_sequential,
+                             name="aura-index", daemon=True).start()
+            return
+        if service not in ("notion", "ticktick"):
+            self._chat_message(
+                "system",
+                "Dime qué releo: «actualiza notion» o «actualiza "
+                "ticktick».", speak=True)
+            return
+        cfg = bool((self.settings.get("integrations", {}) or {}).get(service))
+        if not cfg:
+            self._chat_message(
+                "system",
+                f"{service.capitalize()} no está conectado: "
+                f"«conecta {service}» y de una lo meto en mi memoria.",
+                speak=True)
+            return
+        self._chat_message(
+            "system",
+            f"Voy a releer todo tu {service} y dejarlo fresquito en mi "
+            "memoria local.", speak=True)
+        threading.Thread(target=self._crawl_worker, args=(service, True),
+                         name="aura-index", daemon=True).start()
+
+    def _index_status_reply(self) -> None:
+        stats = self.db.content_index_stats()
+        total = int(stats.get("items") or 0)
+        counts = stats.get("services") or {}
+        last = stats.get("last_sync")
+        age = (f", última lectura hace {int((time.time() - float(last)) / 60)} "
+               "min" if last else ", todavía nada leído")
+        notion = int(counts.get("notion", 0))
+        tick = int(counts.get("ticktick", 0))
+        self._chat_message(
+            "system",
+            f"Memoria de contenido: {total} ítem(s) — Notion {notion}, "
+            f"TickTick {tick}{age}. Se refresca solo cada "
+            f"{max(5, int(self.settings.get('index_interval_minutes', 60)))} "
+            "min, o dile «actualiza notion» / «actualiza ticktick».",
+            speak=True)
+
+    def _flow_notion_lookup_live(self, token: str, query: str) -> None:
+        self.set_status("📚 revisando tu Notion: " + (query or "todo")[:42])
+        self._bar_thinking(True)
+        threading.Thread(target=self._notion_lookup_worker,
+                         args=(token, query), name="aura-notion-lookup",
+                         daemon=True).start()
+
+    def _notion_lookup_worker(self, token: str, query: str) -> None:
+        work_id = f"notion-lookup-{time.monotonic_ns()}"
+        started = time.monotonic()
+        self._work_event(events_mod.TASK_STARTED, work_id, "notion",
+                         detail="buscando en tu Notion",
+                         expected_seconds=12.0)
+        try:
+            findings = integrations_mod.investigate_notion(token, query)
+        except IntegrationError as exc:
+            self.log.warning("notion lookup failed: %s", exc)
+            self.db.audit("notion_lookup", "ok=false reason=request")
+            self._work_event(
+                events_mod.TASK_FAILED, work_id, "notion",
+                detail="no pude leer tu Notion", verified=False, ok=False,
+                facts={"spoken": True},
+                duration_seconds=time.monotonic() - started)
+            self._chat_message(
+                "system",
+                "No pude leer tu Notion ahora mismo (" + str(exc)[:160]
+                + "). Revisa la conexión y pruébalo otra vez.", speak=True)
+            return
+        except Exception:
+            self.log.warning("notion lookup crashed", exc_info=True)
+            self.db.audit("notion_lookup", "ok=false reason=crash")
+            self._work_event(
+                events_mod.TASK_FAILED, work_id, "notion",
+                detail="falló la lectura de tu Notion", verified=False,
+                ok=False, facts={"spoken": True},
+                duration_seconds=time.monotonic() - started)
+            self._chat_message(
+                "system",
+                "Algo falló revisando tu Notion; quedó en el log local.",
+                speak=True)
+            return
+        if not findings:
+            self.db.audit("notion_lookup", f"ok=true query={bool(query)} "
+                                           "results=0")
+            self._work_event(
+                events_mod.TASK_DONE, work_id, "notion",
+                detail="sin resultados en tu Notion", verified=True, ok=True,
+                facts={"spoken": True},
+                duration_seconds=time.monotonic() - started)
+            self._chat_message(
+                "system",
+                ("No encontré nada de «" + query + "» en tu Notion. Si la "
+                 "página aún no está compartida conmigo (menú ··· > "
+                 "Conexiones), no puedo verla.")
+                if query else
+                "Tu Notion no me muestra ninguna página. Compártelas con "
+                "la integración (menú ··· > Conexiones) y lo releo.",
+                speak=True)
+            return
+        readable = [f for f in findings if (f.get("text") or "").strip()]
+        self.db.audit("notion_lookup",
+                      f"ok=true results={len(findings)} "
+                      f"read={len(readable)}")
+        if not readable:
+            names = ", ".join(f"«{f['name']}»" for f in findings[:5])
+            self._work_event(
+                events_mod.TASK_DONE, work_id, "notion",
+                detail="páginas sin texto legible", verified=True, ok=True,
+                facts={"spoken": True},
+                duration_seconds=time.monotonic() - started)
+            self._chat_message(
+                "system",
+                f"Vi {len(findings)} página(s) ({names}) pero están "
+                "vacías de texto legible (imágenes, bases o permisos "
+                "parciales). Compártelas completas con la integración "
+                "si esperas contenido.", speak=True)
+            return
+        # deja lo leido en TU memoria local: la proxima busqueda sale de
+        # aqui (cero API de Notion y tokens al minimo)
+        saved = 0
+        for item in readable:
+            page_id = str(item.get("id") or "")
+            if not page_id:
+                continue
+            if self.db.content_index_upsert(
+                    "notion", page_id, item["name"],
+                    item.get("url") or "", item["text"]):
+                saved += 1
+        evidence = integrations_mod.notion_digest(readable)
+        reply = self.brain.notion_reply(query, evidence)
+        self._audit("intent_decision",
+                    f"notion_lookup query={query[:40]!r} "
+                    f"pages={len(readable)} saved_index={saved}"
+                    + ((" " + reply.audit) if reply.audit else ""))
+        if reply.source == "llm" and reply.message:
+            self._work_event(
+                events_mod.TASK_DONE, work_id, "notion",
+                detail="resumen de tu Notion listo", verified=True, ok=True,
+                facts={"spoken": True},
+                duration_seconds=time.monotonic() - started)
+            self._chat_message("aura", reply.message, speak=True)
+            return
+        if reply.message:
+            # error del cerebro: el aviso es honesto, pero no tira el
+            # trabajo: el recorte crudo queda visible en el chat.
+            self._work_event(
+                events_mod.TASK_DONE, work_id, "notion",
+                detail="leí tu Notion; el resumen falló", verified=True,
+                ok=True, facts={"spoken": bool(reply.spoken)},
+                duration_seconds=time.monotonic() - started)
+            self._chat_message("system",
+                               reply.message + "\n\nLo que leí crudo:\n"
+                               + integrations_mod.notion_digest(readable)[:1200],
+                               speak=bool(reply.spoken),
+                               say_text=reply.spoken or None)
+            return
+        # sin cerebro: muestra la lectura cruda con enlaces
+        lines = []
+        for f in readable[:5]:
+            lines.append(f"• «{f['name']}»"
+                         + (f" {f['url']}" if f.get("url") else "")
+                         + ("\n" + f["text"][:400] if f.get("text") else ""))
+        self._work_event(
+            events_mod.TASK_DONE, work_id, "notion",
+            detail="lectura cruda de tu Notion lista", verified=True, ok=True,
+            facts={"spoken": True},
+            duration_seconds=time.monotonic() - started)
+        self._chat_message(
+            "system",
+            "Conecta el cerebro IA para que te lo resuma; esto es lo "
+            "crudo que leí de tu Notion:\n" + "\n\n".join(lines),
+            speak=True,
+            say_text="Leí tu Notion: lo que encontré quedó escrito en el "
+                     "chat. Conecta el cerebro para que te lo resuma en "
+                     "voz.")
+
     def after_integration_oauth(self, service: str) -> None:
         """Paso final del 'conectar por cuenta' (lo llama el webserver).
 
@@ -2060,6 +3957,10 @@ class AuraApp:
                 f"{display} quedo autorizado, pero no encontre el token de "
                 f"acceso; escribe 'conecta {service}' otra vez.", speak=True)
             return
+        # ya hay token valido: AQUI arranca la memoria local del servicio
+        # (páginas de Notion completas o todas las listas de TickTick).
+        threading.Thread(target=self._crawl_worker, args=(service,),
+                         name="aura-index", daemon=True).start()
         key = ("notion_data_source_id" if service == "notion"
                else "ticktick_project_id")
         try:
@@ -2133,9 +4034,15 @@ class AuraApp:
         if not pending:
             return
         normalized = prompt.normalize(cleaned)
+        notes_pick = pending["key"] == "notion_notes_page_id"
         if normalized in {"no", "ninguna", "ninguno", "cancela", "cancelar",
                           "deja asi", "dejalo", "nada"}:
             self._pending_integration_pick = None
+            if notes_pick:
+                self._pending_notion_note = None
+                self._chat_message(
+                    "system", "Vale, no anoté nada en Notion.", speak=True)
+                return
             display = self._integration_display(pending["service"])
             self._chat_message(
                 "system",
@@ -2144,13 +4051,17 @@ class AuraApp:
                 speak=True)
             return
         chosen: dict | None = None
-        digits = re.match(r"^\s*(?:la\s+|el\s+)?(?:lista\s+|opcion\s+|base\s+)?"
-                          r"(\d+)", cleaned, re.IGNORECASE)
-        if digits:
+        direct_page = (integrations_mod.notion_page_id_from_url(cleaned)
+                       if notes_pick else None)
+        if direct_page:
+            chosen = {"id": direct_page, "name": "tu pagina"}
+        digits = re.match(r"^\s*(?:la\s+|el\s+)?(?:lista\s+|opcion\s+|base\s+|"
+                          r"pagina\s+)?(\d+)", cleaned, re.IGNORECASE)
+        if not chosen and digits:
             index = int(digits.group(1)) - 1
             if 0 <= index < len(pending["options"]):
                 chosen = pending["options"][index]
-        else:
+        elif not chosen:
             candidate = prompt.normalize(cleaned)
             for option in pending["options"]:
                 name = prompt.normalize(option.get("name", ""))
@@ -2169,6 +4080,15 @@ class AuraApp:
                                      chosen["id"])
         self.db.audit("integration_target",
                       f"service={pending['service']} pick=true")
+        if notes_pick:
+            note = self._pending_notion_note
+            self._pending_notion_note = None
+            self._chat_message(
+                "system",
+                f"Listo: anoto en «{chosen['name']}».", speak=True)
+            if note:
+                self._create_notion_note_async(chosen["id"], note)
+            return
         self._chat_message(
             "system",
             f"Listo: uso '{chosen['name']}'. Prueba 'sincroniza ahora'.",
@@ -3402,6 +5322,111 @@ class AuraApp:
         threading.Thread(target=worker, name="aura-close-app",
                          daemon=True).start()
 
+    # -- sesión de trabajo / cierre de jornada (modo Jarvis) ----------------
+    def _start_work_session(self) -> None:
+        self._work_session("work")
+
+    def _finish_work_session(self) -> None:
+        self._work_session("wrap_up")
+
+    def _work_session(self, mode: str) -> None:
+        """Abre el entorno y cierra lo que distrae, con un solo reporte."""
+        raw = self.settings.get("work_session") or {}
+        try:
+            plan = workmode.build_plan(raw, mode)
+        except (TypeError, ValueError) as exc:
+            self.log.warning("work_session settings invalidos: %s", exc)
+            plan = None
+        if plan is None:
+            self._chat_message(
+                "system",
+                "El modo trabajo está apagado en tu configuración "
+                "(work_session.enabled).", speak=True)
+            return
+        self._chat_message(
+            "aura",
+            "Modo trabajo: abro tu entorno y cierro lo que distrae."
+            if mode == "work" else
+            "Cerrando la jornada: dejo el PC sin distracciones.")
+        self._bar_thinking(True)
+        threading.Thread(target=self._run_work_session, args=(plan,),
+                         name="aura-work-session", daemon=True).start()
+
+    @staticmethod
+    def _short_name(name: str) -> str:
+        base = Path((name or "").strip()).name
+        return base[:-4] if base.lower().endswith(".exe") else base
+
+    @classmethod
+    def _name_list(cls, names: list[str], limit: int = 6) -> str:
+        pretty = [cls._short_name(name) for name in names if name]
+        if len(pretty) > limit:
+            extra = len(pretty) - limit
+            pretty = pretty[:limit] + [f"y {extra} más"]
+        return ", ".join(pretty)
+
+    def _launch_session_app(self, alias: str) -> tuple[bool, str, str]:
+        """Abrir una app de la sesión SIN ensuciar el chat. (ok, nombre, error)."""
+        try:
+            if self.apps.resolve(alias) is not None:
+                result = self.apps.launch(alias)
+                ok = bool(result.get("ok"))
+                return ok, result.get("name", alias), "" if ok else "no arrancó"
+            if access.is_granted(self._grants(), access.GRANT_OPEN_APPS_FULL):
+                target = self._resolve_open_target(alias)
+                result = self.apps.launch_path(target)
+                return True, result.get("name", alias), ""
+            return False, alias, "no está en mi lista de apps"
+        except launcher.LauncherError as exc:
+            return False, alias, str(exc)
+
+    def _run_work_session(self, plan: "workmode.WorkPlan") -> None:
+        """Trabajo de fondo: abrir apps y cerrar procesos, luego UN reporte."""
+        try:
+            self._perform_work_session(plan)
+        except Exception:
+            self.log.warning("work session fallo", exc_info=True)
+            self._chat_message(
+                "system",
+                "No pude completar la sesión de trabajo; el detalle quedó en "
+                "el log.", speak=True)
+        finally:
+            self._bar_thinking(False)
+
+    def _perform_work_session(self, plan: "workmode.WorkPlan") -> None:
+        opened: list[str] = []
+        failed: list[str] = []
+        for alias in plan.open_apps:
+            ok, name, reason = self._launch_session_app(alias)
+            if ok:
+                opened.append(name)
+            else:
+                failed.append(f"{name} ({reason})" if reason else name)
+        running = workmode.running_processes()
+        report = workmode.close_processes(plan.close, running=running)
+        self.db.audit(
+            "work_session",
+            f"mode={plan.mode} opened={','.join(opened) or '-'} "
+            f"closed={','.join(report.closed) or '-'} "
+            f"protected={','.join(report.protected) or '-'} "
+            f"failed={','.join(report.failed) or '-'} "
+            f"open_failed={','.join(failed) or '-'}")
+        headline = "Listo" if plan.mode == "work" else "Jornada cerrada"
+        parts: list[str] = []
+        if opened:
+            parts.append("abrí " + self._name_list(opened))
+        if report.closed:
+            parts.append("cerré " + self._name_list(report.closed))
+        if report.failed:
+            parts.append("no pude cerrar " + self._name_list(report.failed))
+        if failed:
+            parts.append("no pude abrir " + self._name_list(failed))
+        if not parts:
+            parts.append("no había nada abierto que cerrar")
+        tail = ". A darle." if plan.mode == "work" else ". Descansa."
+        self._chat_message("aura", f"{headline}: {'; '.join(parts)}{tail}",
+                           speak=True)
+
     _FOLDER_HOME = ("Downloads", "Desktop", "Documents", "Pictures",
                     "Music", "Videos")
 
@@ -3706,6 +5731,224 @@ class AuraApp:
                 "prueba a mirar de nuevo.", speak=True)
             return
         self._chat_message("aura", text.replace("*", "").strip())
+
+    # -- modo Jarvis (OpenJarvis dentro de AURA) -----------------------------
+    def _jarvis(self):
+        """Puente único y perezoso (no importa OpenJarvis si no se usa)."""
+        with self._jarvis_lock:
+            if self._jarvis_bridge_obj is None:
+                bridge = jarvis_mod.get_bridge(self.settings, self.secrets)
+                bridge.attach_runtime(
+                    list_tasks=self._jarvis_list_tasks,
+                    add_task=self._jarvis_add_task,
+                    complete_task=self._jarvis_complete_task,
+                    remember=self._jarvis_remember,
+                    search_memory=self._jarvis_search_memory,
+                    launch_app=self._jarvis_launch_app,
+                    speak=self._jarvis_speak_tool,
+                )
+                self._jarvis_bridge_obj = bridge
+            return self._jarvis_bridge_obj
+
+    def _jarvis_progress(self, detail: str) -> None:
+        try:
+            self.set_status("Jarvis: " + (detail or "trabajando")[:60])
+        except Exception:
+            pass
+
+    def _execute_jarvis(self, command) -> None:
+        """Corre un comando Jarvis en su hilo y responde hablado."""
+        self._bar_thinking(True)
+        self.db.audit("jarvis", f"kind={command.kind}")
+        try:
+            text, spoken, speak = self._run_jarvis_command(command)
+        except Exception as exc:              # nunca rompe el hilo de la app
+            self.log.warning("comando jarvis falló", exc_info=True)
+            text = ("El modo Jarvis falló: " + type(exc).__name__ + ": "
+                    + str(exc)[:300])
+            spoken = "El modo Jarvis falló, revisa el log."
+            speak = True
+        finally:
+            self._bar_thinking(False)
+            try:
+                self.set_status("Atajo: " + self.settings.get("hotkey"))
+            except Exception:
+                pass
+        if text:
+            self._chat_message("aura", text, say_text=spoken or None,
+                               speak=speak)
+
+    def _run_jarvis_command(self, command) -> tuple[str, str, bool]:
+        bridge = self._jarvis()
+        kind = command.kind
+
+        if kind == jarvis_mod.STATUS:
+            text = bridge.describe_status()
+            return text, self._spoken(text, 3), True
+        if kind == jarvis_mod.AGENTS:
+            text = bridge.describe_agents()
+            return text, self._spoken(text, 3), True
+        if kind == jarvis_mod.SKILLS:
+            text = bridge.describe_skills()
+            return text, self._spoken(text, 3), True
+        if kind == jarvis_mod.HELP:
+            text = "\n".join(jarvis_mod.HELP_LINES)
+            return text, ("El modo Jarvis usa agentes con herramientas, "
+                          "skills y conocimiento local. Di «ayuda de "
+                          "jarvis» para ver los comandos."), True
+        if kind == jarvis_mod.GRANTS:
+            return self._jarvis_permissions(bridge, command.payload)
+        if kind == jarvis_mod.SKILL_RUN:
+            self._jarvis_progress(f"skill {command.payload}")
+            run = bridge.run_skill(command.payload, command.arguments,
+                                   progress=self._jarvis_progress)
+            return self._jarvis_result(run)
+        if kind == jarvis_mod.KNOWLEDGE_INDEX:
+            self._jarvis_progress("indexando")
+            run = bridge.index_path(command.payload)
+            return self._jarvis_result(run)
+        if kind == jarvis_mod.KNOWLEDGE_SEARCH:
+            self._jarvis_progress("buscando en tu conocimiento")
+            run = bridge.search_knowledge(command.payload)
+            return self._jarvis_result(run)
+        if kind == jarvis_mod.RESEARCH:
+            self._chat_message(
+                "system", f"Investigación profunda: {command.payload}")
+            run = bridge.research(command.payload,
+                                  progress=self._jarvis_progress)
+            return self._jarvis_result(run)
+        if kind == jarvis_mod.AGENT:
+            self._chat_message("system", f"Modo Jarvis: {command.payload}")
+            run = bridge.run_agent(command.payload, "orchestrator",
+                                   progress=self._jarvis_progress)
+            return self._jarvis_result(run)
+        return ("No entendí ese comando de Jarvis.", "", False)
+
+    def _jarvis_result(self, run) -> tuple[str, str, bool]:
+        self.db.audit(
+            "jarvis_run",
+            f"agent={getattr(run, 'agent', '')} ok={run.ok} "
+            f"tools={','.join(getattr(run, 'tools_used', []) or [])[:200]}")
+        if not run.ok:
+            message = run.error or "El agente no pudo terminar."
+            return ("Jarvis no pudo terminar: " + message,
+                    "No pude terminar eso: " + self._spoken(message, 2), True)
+        text = (run.content or "Listo.").strip()
+        used = list(getattr(run, "tools_used", []) or [])
+        if used:
+            text += "\n(Escrito con Jarvis; herramientas: " \
+                    + ", ".join(used[:12]) + ")"
+        return text, self._spoken(run.content or "Listo.", 3), True
+
+    def _jarvis_permissions(self, bridge, payload: str) -> tuple[str, str, bool]:
+        """Permisos propios de Jarvis, con la misma filosofía de Aura."""
+        from aura.jarvis.bridge import (
+            GRANT_JARVIS_FILES, GRANT_JARVIS_SHELL)
+
+        if payload == "status" or not payload:
+            text = bridge.describe_grants()
+            return text, self._spoken(text, 3), True
+        if payload == "revoke":
+            grants = self._grants()
+            for perm in (GRANT_JARVIS_SHELL, GRANT_JARVIS_FILES):
+                grants = access.revoke(grants, perm)
+            self.settings.set("grants", grants)
+            bridge.refresh_grants()
+            self.db.audit("revoke", "jarvis_shell,jarvis_files")
+            text = ("Listo: Jarvis vuelve a solo lectura, red y memoria. "
+                    "Ya no puede tocar tu terminal ni escribir archivos.")
+            return text, text, True
+        if payload == "shell":
+            self.settings.set(
+                "grants", access.grant(self._grants(), GRANT_JARVIS_SHELL))
+            bridge.refresh_grants()
+            self.db.audit("grant", GRANT_JARVIS_SHELL)
+            text = ("Listo: Jarvis puede usar la terminal y ejecutar código "
+                    "en tu PC. Cada uso queda auditado. «revoca los permisos "
+                    "de jarvis» lo apaga.")
+            return text, text, True
+        if payload == "files":
+            self.settings.set(
+                "grants", access.grant(self._grants(), GRANT_JARVIS_FILES))
+            bridge.refresh_grants()
+            self.db.audit("grant", GRANT_JARVIS_FILES)
+            text = ("Listo: Jarvis puede escribir y modificar archivos de tu "
+                    "PC. «revoca los permisos de jarvis» lo apaga.")
+            return text, text, True
+        return ("Permiso de Jarvis no reconocido.", "", False)
+
+    # -- hooks de las tools nativas de Aura para Jarvis ----------------------
+    def _jarvis_list_tasks(self):
+        return [
+            {"title": task.title, "due_display": task.due_display,
+             "due_utc": task.due_utc}
+            for task in self.tasks.list_pending()
+        ]
+
+    def _jarvis_add_task(self, title: str, due_text: str) -> dict:
+        raw = f"{title} {due_text}".strip()
+        due, cleaned = dates_es.parse_due(raw, self.settings.get("timezone"))
+        final_title = (cleaned.strip(" ,;.") or title).strip()
+        iso, has_time, display = due.as_row()
+        task = self.tasks.create_raw(
+            final_title, due_utc=iso, has_time=bool(has_time),
+            due_display=display)
+        self.db.audit("jarvis_task", f"task_id={task.id} title={task.title}")
+        return {"title": task.title, "due_display": task.due_display,
+                "id": task.id}
+
+    def _jarvis_complete_task(self, query: str) -> dict:
+        try:
+            task = self.tasks.unique_match(query)
+        except tasks.AmbiguousMatch as exc:
+            options = ", ".join(t.title for t in exc.tasks) if exc.tasks else ""
+            return {"ok": False,
+                    "message": f"Hay varias tareas que coinciden: {options}."}
+        if task is None:
+            return {"ok": False,
+                    "message": f"No encontré una tarea pendiente con «{query}»."}
+        done = self.tasks.complete(task.id)
+        ok = done.status == "completed"
+        return {"ok": ok,
+                "message": (f"Marqué «{done.title}» como completada." if ok
+                            else f"No pude completar «{done.title}».")}
+
+    def _jarvis_remember(self, content: str) -> dict:
+        try:
+            item_id, created = self.memory.remember(content)
+        except ValueError as exc:
+            return {"message": str(exc)}
+        return {"message": (f"Guardado en tu memoria (#{item_id})."
+                            if created else "Ya lo tenía guardado.")}
+
+    def _jarvis_search_memory(self, query: str):
+        items = self.memory.search_items(query, limit=8)
+        return [f"[{item.kind}] {item.content}" for item in items]
+
+    def _jarvis_launch_app(self, name: str) -> str:
+        if self.apps.resolve(name) is None:
+            if access.is_granted(self._grants(), access.GRANT_OPEN_APPS_FULL):
+                shortcut = self.apps.find_installed_app(name)
+                if shortcut:
+                    self.apps.launch_path(shortcut)
+                    self.db.audit("jarvis_launch", f"app={name} full")
+                    return f"Abriendo {name}."
+            raise launcher.LauncherError(
+                f"«{name}» no está en mi lista de apps. Puedes decir "
+                "«permite abrir todo» para que abra cualquier app.")
+        result = self.apps.launch(name)
+        ok = bool(result.get("ok"))
+        self.db.audit("jarvis_launch", f"app={name} ok={ok}")
+        if not ok:
+            raise launcher.LauncherError(
+                f"Intenté abrir {name} pero no confirmé que arrancara.")
+        return f"Abriendo {name}."
+
+    def _jarvis_speak_tool(self, text: str) -> str:
+        if self.tts.muted:
+            return "La voz está silenciada; no dije nada."
+        self.tts.say(self._spoken(text, max_sentences=2))
+        return "Dicho."
 
     # -- misc -------------------------------------------------------------
     def _say_greeting(self) -> None:

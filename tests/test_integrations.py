@@ -12,6 +12,8 @@ from aura.integrations import (
     NotionAdapter,
     RemoteTask,
     TickTickAdapter,
+    notion_note_title,
+    notion_page_id_from_url,
 )
 from aura.tasks import TaskStore
 
@@ -149,6 +151,51 @@ class AdapterTests(unittest.TestCase):
             session.calls[-1][2]["json"]["properties"]["Due"],
             {"date": {"start": "2026-10-20"}})
 
+    def test_notion_note_is_a_child_page_with_real_paragraphs(self):
+        parent = "1234567890abcdef1234567890abcdef"
+        page_id = "abcdef1234567890abcdef1234567890"
+        session = FakeSession([FakeResponse({
+            "id": page_id, "url": "https://notion.example/nota",
+        })])
+        adapter = NotionAdapter("token", "", session)
+        created = adapter.create_note(
+            "https://www.notion.so/Mi-Pagina-" + parent,
+            "Idea para Vyncs\n\nUsar una lista compacta en el inicio.")
+        payload = session.calls[-1][2]["json"]
+        self.assertEqual(payload["parent"],
+                         {"type": "page_id", "page_id":
+                          "12345678-90ab-cdef-1234-567890abcdef"})
+        self.assertIn("Idea para Vyncs",
+                      payload["properties"]["title"]["title"][0]["text"]
+                      ["content"])
+        self.assertEqual(payload["children"][0]["type"], "paragraph")
+        self.assertIn("lista compacta",
+                      payload["children"][0]["paragraph"]["rich_text"][0]
+                      ["text"]["content"])
+        self.assertEqual(created["url"], "https://notion.example/nota")
+
+    def test_notion_note_rejects_empty_destination(self):
+        adapter = NotionAdapter("token", "", FakeSession([]))
+        with self.assertRaisesRegex(IntegrationError, "pagina valida"):
+            adapter.create_note("una pagina cualquiera", "nota")
+
+    def test_notion_page_id_accepts_urls_and_compact_ids(self):
+        compact = "1234567890abcdef1234567890abcdef"
+        dashed = "12345678-90ab-cdef-1234-567890abcdef"
+        self.assertEqual(notion_page_id_from_url(compact), dashed)
+        self.assertEqual(
+            notion_page_id_from_url(
+                "https://www.notion.so/Proyecto-" + dashed + "?pvs=4"),
+            dashed)
+        self.assertIsNone(notion_page_id_from_url("mi pagina de notas"))
+
+    def test_notion_note_title_is_short_and_readable(self):
+        self.assertEqual(notion_note_title("  Idea   corta \n detalle"),
+                         "Idea corta")
+        long = notion_note_title("palabra " * 30)
+        self.assertLessEqual(len(long), 81)
+        self.assertTrue(long.endswith("…"))
+
     def test_notion_requires_pending_and_complete_status_options(self):
         schema = {"properties": {
             "Task": {"type": "title"},
@@ -194,6 +241,37 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(task.status, "completed")
         self.assertEqual(task.list_id, "project-1")
         self.assertEqual(session.headers["Authorization"], "Bearer tick-token")
+
+    def test_ticktick_create_sets_due_time_and_reminder(self):
+        session = FakeSession([
+            FakeResponse([{"id": "project-1", "kind": "TASK"}]),
+            FakeResponse({"id": "task-9", "title": "Llamar banco",
+                          "dueDate": "2026-10-22T09:00:00-0400",
+                          "projectId": "project-1"}),
+        ])
+        adapter = TickTickAdapter("tick-token", session=session)
+        created = adapter.create_task(RemoteTask(
+            "", "Llamar banco", due_utc="2026-10-22T13:00:00+00:00",
+            has_time=True))
+        payload = session.calls[-1][2]["json"]
+        self.assertEqual(created.id, "task-9")
+        self.assertEqual(payload["dueDate"], "2026-10-22T09:00:00-0400")
+        self.assertEqual(payload["timeZone"], "America/Santo_Domingo")
+        self.assertEqual(payload["reminders"], ["TRIGGER:PT0S"])
+
+    def test_ticktick_all_day_has_no_midnight_reminder(self):
+        session = FakeSession([
+            FakeResponse([{"id": "project-1", "kind": "TASK"}]),
+            FakeResponse({"id": "task-10", "title": "Pagar",
+                          "isAllDay": True, "projectId": "project-1"}),
+        ])
+        adapter = TickTickAdapter("tick-token", session=session)
+        adapter.create_task(RemoteTask(
+            "", "Pagar", due_utc="2026-10-20T04:00:00+00:00",
+            has_time=False))
+        payload = session.calls[-1][2]["json"]
+        self.assertTrue(payload["isAllDay"])
+        self.assertNotIn("reminders", payload)
 
     def test_ticktick_all_day_date_uses_local_midnight(self):
         session = FakeSession([
@@ -331,6 +409,28 @@ class SyncTests(unittest.TestCase):
 
         self.assertEqual(len(self.db.query("SELECT id FROM tasks")), 1)
         self.assertEqual(len(self.db.query("SELECT id FROM task_mapping")), 0)
+
+    def test_push_task_creates_remote_now_and_maps_it(self):
+        adapter = Mock()
+        adapter.create_task.side_effect = lambda task: RemoteTask(
+            "remote-new", task.title, due_utc=task.due_utc,
+            status=task.status, url="https://todo.example/1")
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+
+        pushed = self.sync.push_task(self.local.id)
+
+        self.assertEqual(pushed, {"ticktick": "https://todo.example/1"})
+        adapter.create_task.assert_called_once()
+        mapping = self.db.query_one(
+            "SELECT ticktick_task_id FROM task_mapping WHERE local_task_id=?",
+            (self.local.id,))
+        self.assertEqual(mapping["ticktick_task_id"], "remote-new")
+        # un segundo empuje no duplica: el mapeo ya existe
+        self.assertEqual(self.sync.push_task(self.local.id), {})
+
+    def test_push_task_without_integrations_is_a_noop(self):
+        self.sync.configured_adapters = lambda: []
+        self.assertEqual(self.sync.push_task(self.local.id), {})
 
     def test_sync_requires_an_enabled_integration(self):
         self.sync.configured_adapters = lambda: []

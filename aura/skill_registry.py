@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import math
 import re
 import threading
@@ -13,6 +14,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable
+
+from aura import events as events_mod
+
+log = logging.getLogger("aura.skills")
 
 
 _SKILL_ID = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
@@ -80,11 +85,34 @@ class SkillContext:
     cancel_event: threading.Event = field(default_factory=threading.Event)
     untrusted_content: bool = False
     data: dict[str, Any] = field(default_factory=dict)
+    # Progress narration hook (aura.events): skills call ``progress()`` at
+    # meaningful milestones and get live narration for free.
+    progress_callback: Callable[..., None] | None = None
 
     def may_contact(self, domain: str) -> bool:
         domain = domain.lower().rstrip(".")
         return any(domain == allowed or domain.endswith("." + allowed)
                    for allowed in self.network_domains)
+
+    def progress(self, kind: str = events_mod.MILESTONE, detail: str = "",
+                 *, verified: bool = False, untrusted: bool = False,
+                 facts: dict[str, Any] | None = None) -> None:
+        """Report a factual milestone to the narrator (never blocks).
+
+        ``verified=True`` is reserved for steps whose result was actually
+        checked; the narrator only claims success after such an event.
+        """
+        callback = self.progress_callback
+        if callback is None:
+            return
+        try:
+            callback(kind, detail, {
+                "verified": bool(verified),
+                "untrusted": bool(untrusted),
+                "facts": dict(facts or {}),
+            })
+        except Exception:                  # narration never breaks the skill
+            log.warning("skill progress callback failed", exc_info=True)
 
 
 @dataclass(frozen=True)
@@ -448,8 +476,10 @@ class SkillExecutor:
         max_plan_steps: int = 6,
         max_plan_seconds: float = 60.0,
         allow_tier3: bool = False,
+        event_bus: events_mod.EventBus | None = None,
     ):
         self.registry = registry
+        self._events = event_bus
         self._audit_callback = audit
         self._enabled = enabled or (lambda _skill: True)
         self._permissions = permissions or (lambda: set())
@@ -475,7 +505,8 @@ class SkillExecutor:
     def request(self, skill_id: str, arguments: dict[str, Any], *,
                 untrusted_content: bool = False,
                 context_data: dict[str, Any] | None = None,
-                _plan_deadline: float | None = None) -> SkillExecution:
+                _plan_deadline: float | None = None,
+                _events_task: str | None = None) -> SkillExecution:
         manifest = self.registry.get(skill_id)
         self.registry.validate_arguments(skill_id, arguments)
         if self._stop_event.is_set():
@@ -499,10 +530,12 @@ class SkillExecutor:
         )
         if needs_confirmation:
             return self._queue_confirmation(
-                manifest, arguments, tier, untrusted_content, _plan_deadline
+                manifest, arguments, tier, untrusted_content, _plan_deadline,
+                events_task=_events_task,
             )
         return self._execute(manifest, arguments, tier, untrusted_content,
-                             context_data, _plan_deadline)
+                             context_data, _plan_deadline,
+                             events_task=_events_task)
 
     def confirm_latest(self, text: str,
                        context_data: dict[str, Any] | None = None) -> SkillExecution:
@@ -553,32 +586,68 @@ class SkillExecutor:
         )
 
     def execute_plan(self, plan: Any, *,
-                     untrusted_content: bool = False) -> list[SkillExecution]:
+                     untrusted_content: bool = False,
+                     expected_seconds: float = 0.0) -> list[SkillExecution]:
         steps = validate_plan(plan, self.registry, self.max_plan_steps)
         started = time.monotonic()
+        task_id = self._new_event_task("plan")
+        self._emit_event(events_mod.TASK_STARTED, task_id, "plan",
+                         detail=f"plan de {len(steps)} pasos",
+                         expected_seconds=expected_seconds)
         outcomes: list[SkillExecution] = []
-        for step in steps:
+        failed = False
+        for index, step in enumerate(steps, start=1):
             if self._stop_event.is_set():
                 outcomes.append(SkillExecution(
                     "cancelled", step.skill_id, "Plan cancelado."
                 ))
+                failed = True
                 break
             deadline = started + self.max_plan_seconds
             if time.monotonic() >= deadline:
                 outcomes.append(SkillExecution(
                     "timeout", step.skill_id, "Se agotó el tiempo máximo del plan."
                 ))
+                failed = True
                 break
             outcome = self.request(
                 step.skill_id, step.arguments,
                 untrusted_content=untrusted_content,
                 _plan_deadline=deadline,
+                _events_task=task_id,
             )
             outcomes.append(outcome)
+            if outcome.status == "confirmation_required":
+                # _queue_confirmation already emitted WAITING. The plan is not
+                # failed: it is parked until the user confirms. Emitting a
+                # STEP_FAILED/TASK_FAILED here would make Aura say it broke.
+                return outcomes
+            self._emit_event(
+                events_mod.STEP_DONE if outcome.status == "completed"
+                else events_mod.STEP_FAILED,
+                task_id, step.skill_id,
+                detail=f"paso {index} de {len(steps)}",
+                verified=bool(outcome.result and outcome.result.verified),
+                ok=outcome.status == "completed",
+            )
             if outcome.status != "completed":
+                failed = True
                 break
             if outcome.result is None or not outcome.result.success:
+                failed = True
                 break
+        verified = bool(
+            not failed and outcomes
+            and all(outcome.result is not None and outcome.result.success
+                    and outcome.result.verified for outcome in outcomes)
+        )
+        self._emit_event(
+            events_mod.TASK_FAILED if failed else events_mod.TASK_DONE,
+            task_id, "plan",
+            detail="" if failed else f"plan de {len(outcomes)} pasos",
+            verified=verified,
+            duration_seconds=time.monotonic() - started,
+        )
         return outcomes
 
     def undo_last(self) -> SkillExecution:
@@ -604,7 +673,8 @@ class SkillExecutor:
     def _queue_confirmation(self, manifest: SkillManifest,
                             arguments: dict[str, Any], tier: int,
                             untrusted: bool,
-                            plan_deadline: float | None) -> SkillExecution:
+                            plan_deadline: float | None,
+                            events_task: str | None = None) -> SkillExecution:
         pending_id = f"{manifest.skill_id}-{time.monotonic_ns()}"
         phrase = f"CONFIRMO {manifest.skill_id}"
         expires_at = time.monotonic() + self.confirmation_timeout
@@ -617,6 +687,9 @@ class SkillExecutor:
                 plan_deadline=plan_deadline,
             )
         self._audit(manifest.skill_id, arguments, tier, "pending", "not_run")
+        self._emit_event(events_mod.WAITING, events_task or "",
+                         manifest.skill_id,
+                         detail="necesito tu confirmación")
         exact = json.dumps(redact(arguments), ensure_ascii=False, sort_keys=True)
         explanation = (f"Confirma riesgo {tier}: {manifest.name} con "
                        f"argumentos {exact}.")
@@ -629,16 +702,29 @@ class SkillExecutor:
     def _execute(self, manifest: SkillManifest, arguments: dict[str, Any],
                  tier: int, untrusted: bool,
                  context_data: dict[str, Any] | None,
-                 plan_deadline: float | None = None) -> SkillExecution:
+                 plan_deadline: float | None = None,
+                 events_task: str | None = None) -> SkillExecution:
         if self._stop_event.is_set():
             return SkillExecution("cancelled", manifest.skill_id, "Acción cancelada.")
         cancel_event = threading.Event()
+        owns_events = events_task is None
+        task_id = self._new_event_task(manifest.skill_id) \
+            if owns_events else events_task
+        if owns_events:
+            self._emit_event(events_mod.TASK_STARTED, task_id,
+                             manifest.skill_id, detail=manifest.name)
+        started = time.monotonic()
         context = SkillContext(
             permissions=frozenset(self._permissions()),
             network_domains=frozenset(manifest.network_domains),
             cancel_event=cancel_event,
             untrusted_content=untrusted,
             data=dict(context_data or {}),
+            progress_callback=(
+                lambda kind, detail, extra, _task=task_id,
+                _skill=manifest.skill_id:
+                self._emit_event(kind, _task, _skill, detail=detail, **extra)
+            ),
         )
         result_box: list[Any] = []
         done = threading.Event()
@@ -646,6 +732,8 @@ class SkillExecutor:
         if plan_deadline is not None:
             timeout = min(timeout, plan_deadline - time.monotonic())
         if timeout <= 0:
+            self._finish_events(owns_events, task_id, manifest.skill_id,
+                                False, started, "timeout")
             return SkillExecution("timeout", manifest.skill_id,
                                   "Se agotó el tiempo máximo del plan.")
 
@@ -665,6 +753,8 @@ class SkillExecutor:
         while not done.wait(min(0.05, max(0.0, deadline - time.monotonic()))):
             if self._stop_event.is_set():
                 cancel_event.set()
+                self._finish_events(owns_events, task_id, manifest.skill_id,
+                                    False, started, "cancelado")
                 return SkillExecution("cancelled", manifest.skill_id, "Acción cancelada.")
             if time.monotonic() >= deadline:
                 cancel_event.set()
@@ -673,6 +763,8 @@ class SkillExecutor:
                 self._audit(manifest.skill_id, arguments, tier,
                             "confirmed" if tier >= 2 or untrusted else "not_required",
                             "timeout")
+                self._finish_events(owns_events, task_id, manifest.skill_id,
+                                    False, started, "timeout")
                 return SkillExecution("timeout", manifest.skill_id, result.summary, result)
         result = result_box[0]
         if isinstance(result, Exception):
@@ -681,6 +773,8 @@ class SkillExecutor:
             self._audit(manifest.skill_id, arguments, tier,
                         "confirmed" if tier >= 2 or untrusted else "not_required",
                         "failed")
+            self._finish_events(owns_events, task_id, manifest.skill_id,
+                                False, started, error)
             return SkillExecution("failed", manifest.skill_id, error, failed)
         if not isinstance(result, SkillResult):
             raise TypeError(f"{manifest.skill_id}.execute() must return SkillResult")
@@ -700,8 +794,39 @@ class SkillExecutor:
         )
         status = ("completed" if result.success and result.verified
                   else "unverified" if result.success else "failed")
+        self._finish_events(owns_events, task_id, manifest.skill_id,
+                            bool(result.success), started,
+                            result.summary if not result.success else "",
+                            verified=bool(result.verified))
         return SkillExecution(status,
                               manifest.skill_id, result.summary, result)
+
+    # -- progress events ----------------------------------------------------
+    def _new_event_task(self, label: str) -> str:
+        if self._events is None:
+            return ""
+        return f"{label}-{time.monotonic_ns()}"
+
+    def _emit_event(self, kind: str, task_id: str, skill: str, **kwargs: Any) -> None:
+        if self._events is None or not task_id:
+            return
+        try:
+            self._events.emit(events_mod.WorkEvent(
+                kind=kind, task_id=task_id, skill=skill, **kwargs))
+        except Exception:                     # pragma: no cover - safety net
+            log.warning("skill event emit failed", exc_info=True)
+
+    def _finish_events(self, owns_events: bool, task_id: str, skill: str,
+                       ok: bool, started: float, detail: str = "",
+                       verified: bool = False) -> None:
+        if not owns_events:
+            return
+        self._emit_event(
+            events_mod.TASK_DONE if ok else events_mod.TASK_FAILED,
+            task_id, skill, detail=(detail or "")[:120],
+            verified=bool(ok and verified), ok=ok,
+            duration_seconds=time.monotonic() - started,
+        )
 
     def _context(self, manifest: SkillManifest, untrusted: bool,
                  context_data: dict[str, Any] | None) -> SkillContext:

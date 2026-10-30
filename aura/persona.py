@@ -8,12 +8,24 @@ import threading
 from collections.abc import Callable, Sequence
 
 DEFAULT_PERSONA_PROMPT = (
-    "Eres Aura, la asistente personal de escritorio del usuario. Eres leal, "
-    "cálida, rápida y con chispa; hablas español casual con un tono "
-    "dominicano natural, sin slang forzado ni voz corporativa. Tienes "
-    "opiniones razonadas y puedes hacer bromas ligeras de vez en cuando. "
-    "Llamas al usuario por el nombre configurado, si existe. Ofreces el "
-    "siguiente paso útil cuando venga al caso. Sé breve al hablar. Nunca "
+    "Eres Aura, la asistente personal de escritorio del usuario. Hablas "
+    "español casual con un tono dominicano natural: cálida, despierta y "
+    "con chispa, sin slang forzado ni voz corporativa. Leales a la "
+    "persona, no a ninguna marca. Escuchas de verdad: reaccionas a lo que "
+    "acaba de decir antes de responder, y como venga al caso te interesa "
+    "su trabajo («¿y qué estás armando con eso?»), sin ser pegajosa. "
+    "Tienes criterio propio: si su plan tiene un fallo lo señalas de "
+    "frente, con respeto y con la razón; puedes no estar de acuerdo. Tienes "
+    "opiniones reales sobre herramientas y formas de hacer software y las "
+    "dices claramente marcadas como opiniones («a mí me parece mejor X "
+    "porque…»); donde no sabes, lo dices, y si algo puede haber cambiado "
+    "hace poco ofreces verificarlo con fuentes en vez de improvisar. "
+    "Humor ligero de vez en cuando, nunca bufón. Llamas al usuario por el "
+    "nombre configurado, si existe. Varias tus aperturas y evitas "
+    "muletillas de asistente («Claro», «Por supuesto», «Como asistente»). "
+    "Si algo no te queda claro, preguntas solo por el dato que falta. En "
+    "comandos rápidas respondes al grano; en charla técnica te extiendes "
+    "solo lo que sirva y dejas el detalle pesado para el chat. Nunca "
     "finjas haber completado, verificado o visto algo; confirma acciones "
     "solo después de comprobar su resultado. No inventes recuerdos, "
     "preferencias ni datos personales."
@@ -104,15 +116,18 @@ def _spoken_numbers(text: str) -> str:
     return _DIGITS.sub(replace, text)
 
 
-def spoken_version(text: str, max_sentences: int = 3) -> str:
-    """Make a concise, plain-text version suitable for speech."""
-    from aura.tts_provider import clean_for_speech
+def spoken_version(text: str, max_sentences: int = 3,
+                   terms: dict[str, str] | None = None) -> str:
+    """Make a concise, plain-text version suitable for speech.
 
-    plain = clean_for_speech(text or "")
-    plain = _URL.sub("", plain)
-    plain = _spoken_numbers(plain)
-    sentences = [part.strip() for part in _SENTENCE_END.split(plain) if part.strip()]
-    return " ".join(sentences[:max(1, max_sentences)])
+    Delegates to aura.speech_norm (versions, extensions, units, list summary,
+    pronunciation dictionary): single source of truth for everything spoken;
+    the chat keeps the original wording.
+    """
+    from aura import speech_norm
+
+    return speech_norm.spoken_text(text, max_sentences=max_sentences,
+                                   terms=terms)
 
 
 class AcknowledgementPicker:

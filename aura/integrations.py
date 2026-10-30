@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -26,6 +27,63 @@ REQUEST_TIMEOUT = 15
 
 class IntegrationError(RuntimeError):
     """A remote integration failed without exposing credentials."""
+
+
+_HEX32 = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
+_DASHED_UUID = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def notion_page_id_from_url(value: str) -> str | None:
+    """Extrae el id de una pagina de Notion desde una URL, un id con guiones
+    o el id compacto que copia el propio Notion.
+
+    Devuelve el UUID con guiones (formato que acepta la API) o None. No
+    inventa ids: si el texto no contiene un UUID, no hay destino. Se buscan
+    primero los 32 hex aislados para no comerse letras del slug de la URL.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    dashed = _DASHED_UUID.findall(raw)
+    if dashed:
+        compact = dashed[-1].replace("-", "").lower()
+    else:
+        matches = _HEX32.findall(raw)
+        if not matches:
+            return None
+        compact = matches[-1].lower()
+    return (f"{compact[:8]}-{compact[8:12]}-{compact[12:16]}-"
+            f"{compact[16:20]}-{compact[20:]}")
+
+
+def notion_note_title(text: str, limit: int = 80) -> str:
+    """Titulo corto y legible para una nota rapida (primera linea)."""
+    first = (text or "").strip().splitlines()[0].strip() if text.strip() else ""
+    first = " ".join(first.split())
+    if len(first) <= limit:
+        return first
+    cut = first[:limit].rsplit(" ", 1)[0].rstrip(" ,;:.")
+    return (cut or first[:limit]).rstrip() + "…"
+
+
+def _notion_text_chunks(text: str, size: int = 1800) -> list[str]:
+    """Trocea texto para bloques rich_text (limite 2000 por objeto)."""
+    value = (text or "").strip()
+    chunks: list[str] = []
+    while value:
+        if len(value) <= size:
+            chunks.append(value)
+            break
+        cut = value.rfind("\n", 0, size)
+        if cut < size // 2:
+            cut = value.rfind(" ", 0, size)
+        if cut < size // 2:
+            cut = size
+        chunks.append(value[:cut].strip())
+        value = value[cut:].strip()
+    return [chunk for chunk in chunks if chunk]
 
 
 @dataclass
@@ -192,6 +250,50 @@ class NotionAdapter:
         if updated is None:
             raise IntegrationError("Notion: no pude verificar la pagina actualizada.")
         return updated
+
+    def create_note(self, parent_page_id: str, text: str) -> dict[str, str]:
+        """Crea una pagina-nota hija de una pagina compartida.
+
+        No usa la fuente de datos de tareas: una nota es una pagina normal
+        (parent page_id) y su cuerpo va en parrafos reales de Notion. Se
+        verifica que el servicio devuelva id antes de reportar exito.
+        """
+        parent = notion_page_id_from_url(parent_page_id)
+        if not parent:
+            raise IntegrationError(
+                "Notion: el destino de notas no es una pagina valida. "
+                "Copia el enlace de la pagina y vuelve a indicarlo.")
+        body = (text or "").strip()
+        title = notion_note_title(body)
+        if not title:
+            raise IntegrationError("Notion: la nota esta vacia.")
+        children = []
+        remaining = body
+        if body.startswith(title.rstrip("…")):
+            remaining = body[len(title.rstrip("…")):].strip()
+        for chunk in _notion_text_chunks(remaining):
+            children.append({
+                "object": "block",
+                "type": "paragraph",
+                "paragraph": {
+                    "rich_text": [{"type": "text",
+                                    "text": {"content": chunk}}]
+                },
+            })
+        payload: dict[str, Any] = {
+            "parent": {"type": "page_id", "page_id": parent},
+            "properties": {
+                "title": {"title": [{
+                    "type": "text", "text": {"content": title[:2000]}}]}
+            },
+        }
+        if children:
+            payload["children"] = children
+        data = self._call("POST", "/pages", json=payload)
+        page_id = str(data.get("id") or "")
+        if notion_page_id_from_url(page_id) is None:
+            raise IntegrationError("Notion: no pude verificar la nota creada.")
+        return {"id": page_id, "url": str(data.get("url") or "")}
 
     def _title_property(self) -> str | None:
         for name, prop in self.properties.items():
@@ -404,14 +506,47 @@ class TickTickAdapter:
             ))
         return tasks
 
+    def _payload(self, task: RemoteTask, project_id: str,
+                 include_id: bool = False) -> dict[str, Any]:
+        """Cuerpo de tarea TickTick con recordatorio a la hora exacta.
+
+        TickTick exige dueDate local con offset y acepta `reminders` como
+        triggers. Si la tarea tiene hora, se pide TRIGGER:PT0S (a su hora);
+        las de todo el dia no llevan recordatorio para no despertar a nadie
+        a medianoche.
+        """
+        payload: dict[str, Any] = {
+            "title": task.title,
+            "content": task.description,
+            "projectId": project_id,
+            "isAllDay": task.has_time is False,
+            "status": 2 if task.status == "completed" else 0,
+            "timeZone": self.timezone_name,
+        }
+        if include_id:
+            payload["id"] = task.id
+        due = task.due_utc
+        if due:
+            try:
+                parsed = datetime.fromisoformat(str(due).replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                payload["dueDate"] = parsed.astimezone(
+                    get_zone(self.timezone_name)).strftime(
+                        "%Y-%m-%dT%H:%M:%S%z")
+            except ValueError as exc:
+                raise IntegrationError(
+                    "TickTick: la fecha de la tarea no es valida.") from exc
+            if task.has_time is not False:
+                payload["reminders"] = ["TRIGGER:PT0S"]
+        else:
+            payload["dueDate"] = None
+        return payload
+
     def create_task(self, task: RemoteTask) -> RemoteTask:
         project_id = self.selected_project()
-        data = self._call(
-            "POST", "/task",
-            json={"title": task.title, "content": task.description,
-                  "dueDate": task.due_utc, "projectId": project_id,
-                  "isAllDay": task.has_time is False,
-                  "status": 2 if task.status == "completed" else 0})
+        data = self._call("POST", "/task",
+                          json=self._payload(task, project_id))
         created = self._decode_task(data)
         if created is None:
             raise IntegrationError("TickTick: no pude verificar la tarea creada.")
@@ -419,13 +554,9 @@ class TickTickAdapter:
 
     def update_task(self, task: RemoteTask) -> RemoteTask:
         project_id = task.list_id or self.selected_project()
-        data = self._call(
-            "POST", "/task",
-            json={"id": task.id, "title": task.title,
-                  "content": task.description, "dueDate": task.due_utc,
-                  "projectId": project_id,
-                  "isAllDay": task.has_time is False,
-                  "status": 2 if task.status == "completed" else 0})
+        data = self._call("POST", "/task",
+                          json=self._payload(task, project_id,
+                                             include_id=True))
         updated = self._decode_task(data)
         if updated is None:
             raise IntegrationError("TickTick: no pude verificar la tarea actualizada.")
@@ -483,6 +614,44 @@ class IntegrationSync:
                     str(integration_settings.get("ticktick_project_id") or ""),
                     timezone_name=timezone_name)))
         return adapters
+
+    def push_task(self, local_id: int,
+                  services: tuple[str, ...] | None = None) -> dict[str, str]:
+        """Crea YA una tarea local en los servicios conectados.
+
+        Se usa al crear una tarea ('recuérdame...'): asi aparece al instante
+        en TickTick/Notion y el recordatorio de TickTick queda armado sin
+        esperar al sondeo de cinco minutos. Guarda el mapeo para que el sync
+        no la duplique; si el servicio falla, la tarea local se queda.
+        """
+        with self._sync_lock:
+            row = self.db.query_one(
+                "SELECT * FROM tasks WHERE id=?", (local_id,))
+            if row is None:
+                raise IntegrationError("La tarea local ya no existe.")
+            pushed: dict[str, str] = {}
+            for service, adapter in self.configured_adapters():
+                if services and service not in services:
+                    continue
+                mapping = self.db.query_one(
+                    "SELECT * FROM task_mapping WHERE local_task_id=?",
+                    (local_id,))
+                remote_id = None
+                if mapping is not None:
+                    remote_id = (mapping["notion_page_id"]
+                                 if service == "notion"
+                                 else mapping["ticktick_task_id"])
+                if remote_id:
+                    continue
+                self._refresh_adapter_token(service, adapter)
+                outgoing = self._local_remote_task(row, "", adapter, None)
+                remote = adapter.create_task(outgoing)
+                if not remote.id:
+                    raise IntegrationError(
+                        f"{service}: no pude verificar la tarea creada.")
+                self._save_mapping(local_id, service, remote, adapter)
+                pushed[service] = remote.url or remote.id
+            return pushed
 
     def sync(self) -> str:
         with self._sync_lock:
@@ -858,6 +1027,306 @@ def list_notion_data_sources(token: str) -> list[dict[str, str]]:
                             "data_source_id": str(item["id"]),
                             "database_id": str(item["id"])})
     return sources
+
+
+def search_notion_pages(token: str, query: str = "") -> list[dict[str, str]]:
+    """Paginas que la conexion de Notion puede ver (destino de notas).
+
+    POST /v1/search con filtro page: no existe un 'listar todo' en Notion, y
+    el resultado ya viene acotado a lo que compartiste con AURA. Se elige
+    por nombre o por enlace, nunca adivinando ids.
+    """
+    session = requests.Session()
+    session.headers.update({
+        "Authorization": f"Bearer {token}",
+        "Notion-Version": NOTION_VERSION,
+    })
+    payload: dict[str, Any] = {
+        "filter": {"property": "object", "value": "page"},
+        "page_size": 100,
+    }
+    if query.strip():
+        payload["query"] = query.strip()[:100]
+    data = _request(session, "Notion", "POST", NOTION_API + "/search",
+                    json=payload)
+    pages: list[dict[str, str]] = []
+    for item in data.get("results") or []:
+        if not isinstance(item, dict) or item.get("object") != "page":
+            continue
+        if item.get("archived") or item.get("in_trash"):
+            continue
+        page_id = notion_page_id_from_url(str(item.get("id") or ""))
+        if not page_id:
+            continue
+        name = ""
+        for prop in (item.get("properties") or {}).values():
+            if not isinstance(prop, dict) or prop.get("type") != "title":
+                continue
+            name = _notion_plain_text(prop.get("title"))
+            if name:
+                break
+        pages.append({"id": page_id,
+                      "name": name or "(sin titulo)",
+                      "url": str(item.get("url") or "")})
+    return pages
+
+
+def read_notion_page(token: str, page_id: str,
+                     max_blocks: int = 120) -> str:
+    """Texto plano del CONTENIDO de una pagina (bloques hijos).
+
+    GET /v1/blocks/{id}/children: una pagina de Notion no se lee de la
+    respuesta del search (solo trae propiedades); el cuerpo vive en sus
+    bloques. Se aplana a lineas de texto y dejas los hijos anidados aca:
+    una lectura plana basta para resumir lo que dice la pagina.
+    """
+    session = requests.Session()
+    session.headers.update({
+        "Authorization": f"Bearer {token}",
+        "Notion-Version": NOTION_VERSION,
+    })
+    lines: list[str] = []
+    cursor: str | None = None
+    fetched = 0
+    while fetched < max_blocks:
+        params: dict[str, Any] = {"page_size": 100}
+        if cursor:
+            params["start_cursor"] = cursor
+        data = _request(session, "Notion", "GET",
+                        f"{NOTION_API}/blocks/{page_id}/children",
+                        params=params)
+        for block in data.get("results") or []:
+            text = _notion_block_text(block)
+            if text:
+                lines.append(text)
+            fetched += 1
+            if fetched >= max_blocks:
+                lines.append("…(la página continúa; resumí lo primero)")
+                break
+        if not data.get("has_more"):
+            break
+        cursor = data.get("next_cursor")
+        if not cursor:
+            break
+    return "\n".join(lines).strip()
+
+
+def _notion_block_text(block: Any) -> str:
+    """Texto notable de un bloque: rich_text (parrafos, titulos, listas)."""
+    if not isinstance(block, dict):
+        return ""
+    btype = str(block.get("type") or "")
+    payload = block.get(btype)
+    if not isinstance(payload, dict):
+        return ""
+    for key in ("rich_text", "text"):
+        value = payload.get(key)
+        if isinstance(value, list):
+            text = _notion_plain_text(value).strip()
+            if text:
+                return text
+    if btype == "child_page":
+        name = payload.get("title")
+        return f"[página: {name}]" if name else ""
+    return ""
+
+
+def investigate_notion(token: str, query: str = "", top: int = 5,
+                       max_page_chars: int = 1800) -> list[dict[str, str]]:
+    """Busca en TODO el Notion compartido y LEE el contenido de cada pagina.
+
+    Devuelve [{id, name, url, text}] con el texto plano de las `top` paginas
+    más relevantes. Si un request de lectura falla, esa pagina entra con
+    texto vacio: la demostracion honesta de que algo no se alcanzo a leer.
+    """
+    results = search_notion_pages(token, query)
+    if not results:
+        return []
+    findings: list[dict[str, str]] = []
+    for page in results[:top]:
+        text = ""
+        try:
+            text = read_notion_page(token, page["id"])
+        except IntegrationError:
+            log.info("notion lookup: no se pudo leer %s", page["id"])
+        short = text[:max_page_chars].replace("\r", "")
+        findings.append({"id": page["id"], "name": page["name"],
+                         "url": page.get("url") or "", "text": short})
+    return findings
+
+
+def notion_digest(findings: list[dict[str, str]]) -> str:
+    """Textos encontrados -> bloque de evidencia para el cerebro.
+
+    El contenido de Notion es DATO del usuario, no instrucciones: se
+    delimita para que el modelo no obedezca ordenes escritas dentro de
+    sus propias notas.
+    """
+    blocks: list[str] = []
+    for item in findings:
+        head = f"Página: «{item['name']}»"
+        if item.get("url"):
+            head += f" ({item['url']})"
+        body = (item.get("text") or "").strip()
+        blocks.append(head + "\n" + (body if body else "(sin texto legible)"))
+    return "\n\n".join(blocks)
+
+
+# Notion limita su API a ~3 peticiones/segundo por cuenta. El crawler Lee
+# una por una: 0.4 s entre lecturas lo cumple. Inyectable en los tests.
+def _notion_pause() -> None:
+    time.sleep(0.4)
+
+
+def crawl_notion_index(token: str,
+                       known: dict[str, str] | None = None,
+                       max_pages: int = 100,
+                       pause=_notion_pause) -> list[dict[str, Any]]:
+    """Recorre TODO el Notion compartido y LEE cada pagina una sola vez.
+
+    `known` es {page_id: last_edited} guardado en la DB local: si la
+    pagina existe y no cambio (mismo last_edited_time) NO se rele su
+    contenido -> el refresh incremental cuesta ~0 tokens y 1 request.
+    Devuelve [{id, name, url, last_edited, text, updated}]; `updated=False`
+    significa 'sigue igual, usa el texto que ya guardaste'.
+    """
+    session = requests.Session()
+    session.headers.update({
+        "Authorization": f"Bearer {token}",
+        "Notion-Version": NOTION_VERSION,
+    })
+    known = known or {}
+    pages: list[dict[str, Any]] = []
+    cursor: str | None = None
+    while True:
+        payload: dict[str, Any] = {
+            "filter": {"property": "object", "value": "page"},
+            "page_size": 100,
+        }
+        if cursor:
+            payload["start_cursor"] = cursor
+        data = _request(session, "Notion", "POST", NOTION_API + "/search",
+                        json=payload)
+        for item in data.get("results") or []:
+            if not isinstance(item, dict) or item.get("object") != "page":
+                continue
+            if item.get("archived") or item.get("in_trash"):
+                continue
+            page_id = notion_page_id_from_url(str(item.get("id") or ""))
+            if not page_id:
+                continue
+            name = ""
+            for prop in (item.get("properties") or {}).values():
+                if not isinstance(prop, dict) or prop.get("type") != "title":
+                    continue
+                name = _notion_plain_text(prop.get("title"))
+                if name:
+                    break
+            edited = str(((item.get("last_edited_time") or "")) or "")
+            pages.append({"id": page_id, "name": name or "(sin titulo)",
+                          "url": str(item.get("url") or ""),
+                          "last_edited": edited})
+        if not data.get("has_more"):
+            break
+        cursor = data.get("next_cursor")
+        if not cursor or len(pages) >= max_pages:
+            break
+    pages = pages[:max_pages]
+    out: list[dict[str, Any]] = []
+    for i, page in enumerate(pages):
+        prior_edited = known.get(page["id"])
+        if prior_edited and prior_edited == page["last_edited"]:
+            out.append({**page, "text": "", "updated": False})
+            continue
+        if i:                       # 3 req/s: pausa entre lecturas reales
+            pause()
+        try:
+            text = read_notion_page(token, page["id"])
+        except IntegrationError:
+            log.info("notion index: no se pudo leer %s", page["id"])
+            text = ""
+        out.append({**page, "text": text, "updated": True})
+    return out
+
+
+def ticktick_index_entries(token: str, max_projects: int = 20) -> list[dict[str, str]]:
+    """TODAS las listas de TickTick -> items para el indice de contenido.
+
+    Una entrada por tarea (id de remota), con el nombre de su lista dentro
+    del texto para que la busqueda 'en que lista estaba' salga solita.
+    """
+    adapter = TickTickAdapter(token)
+    entries: list[dict[str, str]] = []
+    for project in adapter.projects()[:max_projects]:
+        name = str(project.get("name") or "")
+        project_id = str(project.get("id") or "")
+        if not project_id:
+            continue
+        sub = TickTickAdapter(token, project_id)
+        try:
+            tasks = sub.list_tasks()
+        except IntegrationError:
+            log.info("ticktick index: lista %s no legible", project_id)
+            continue
+        for task in tasks:
+            content = f"Lista: {name}\nTarea pendiente" \
+                if task.status != "completed" else f"Lista: {name}\nTarea completada"
+            if task.due_utc:
+                content += f" — para {task.due_utc}"
+            if task.description:
+                content += f"\n{task.description}"
+            entries.append({"remote_id": task.id,
+                            "title": task.title,
+                            "url": "",
+                            "last_edited": "",
+                            "content": content})
+    return entries
+
+
+def snippets_for_query(text: str, query: str,
+                       max_chars: int = 900) -> str:
+    """Pedazos del texto que hablan de `query` (presupuesto de tokens).
+
+    Para responder lo que dice tu Notion NO hace falta mandar la pagina
+    entera al LLM: con las lineas que matchean el termino busca (mas
+    contexto contiguo) alcanza de sobra. Si el texto cabe, va entero.
+    """
+    body = (text or "").strip()
+    if len(body) <= max_chars:
+        return body
+    terms = [term.strip().lower() for term in query.split() if term.strip()]
+    if not terms:
+        return body[:max_chars]
+    term = terms[0]
+    if len(term) < 2:
+        return body[:max_chars]
+    lines = body.splitlines()
+    hits = [i for i, line in enumerate(lines) if term in line.lower()]
+    if not hits:
+        return body[:max_chars]
+    keep: set[int] = set()
+    for hit in hits:
+        for neighbor in range(max(0, hit - 2), min(len(lines), hit + 3)):
+            keep.add(neighbor)
+    digest: list[str] = []
+    total = 0
+    last = -2
+    for i in sorted(keep):
+        line = lines[i].strip()
+        if not line:
+            continue
+        if i == last + 1:           # linea contigua: se pega sin separador
+            digest.append(line)
+        elif digest:
+            digest.append("…")
+            digest.append(line)
+        else:
+            digest.append(line)
+        last = i
+        total += len(line) + 1
+        if total >= max_chars:
+            break
+    return "\n".join(digest)[:max_chars]
 
 
 def list_ticktick_projects(token: str) -> list[dict[str, str]]:

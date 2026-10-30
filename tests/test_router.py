@@ -428,5 +428,100 @@ class SmalltalkPowerAndResearchTests(unittest.TestCase):
         self.assertIsNone(router.route("como investigo"))
 
 
+class NotionCaptureRoutingTests(unittest.TestCase):
+    """'Apunta en Notion' es una NOTA, no una tarea local con ese titulo."""
+
+    def test_note_phrases_route_to_notion_note(self):
+        cases = {
+            "apunta en notion: idea para Vyncs": "idea para Vyncs",
+            "anota esto en mi notion comprar café": "comprar café",
+            "me gustaría que anotes en notion la idea del logo":
+                "la idea del logo",
+            "quiero que apuntes esto en notion la reunión del lunes":
+                "la reunión del lunes",
+            "guarda en Notion el enlace de la reunión":
+                "el enlace de la reunión",
+        }
+        for text, expected in cases.items():
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "notion_note", text)
+            self.assertEqual(cmd.arg, expected, text)
+
+    def test_bare_note_phrase_still_routes_and_asks_for_text(self):
+        cmd = router.route("apunta en notion")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "notion_note")
+        self.assertEqual(cmd.arg, "")
+
+    def test_notion_notes_page_command(self):
+        cmd = router.route("notion pagina https://www.notion.so/Notas-"
+                           "1234567890abcdef1234567890abcdef")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "notion_page")
+        self.assertIn("notion.so", cmd.arg)
+
+    def test_plain_apunta_is_still_a_local_task(self):
+        cmd = router.route("apunta comprar pan")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "create_task")
+        self.assertEqual(cmd.arg, "comprar pan")
+
+    def test_reminder_still_creates_a_task_with_time(self):
+        cmd = router.route("recuérdame llamar al banco mañana a las 9")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "create_task")
+        self.assertIn("mañana a las 9", cmd.arg)
+
+
+class WorkSessionRoutingTests(unittest.TestCase):
+    """Modo trabajo / cierre de jornada: flexibles pero sin robar comandos."""
+
+    def test_work_start_variants(self):
+        for text in (
+                "es hora de trabajar", "Es hora de trabajar bro",
+                "ya es hora de trabajar", "hora de trabajar",
+                "a trabajar", "vamos a trabajar", "vamonos a trabajar",
+                "modo trabajo", "Modo Trabajo, ya", "ponme en modo trabajo",
+                "activar modo de trabajo", "modo enfoque",
+                "modo concentración", "modo focus", "deep work mode",
+                "a chambear", "es hora de chambear", "manos a la obra",
+                "time to work"):
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "work_mode", text)
+
+    def test_wrap_up_variants(self):
+        for text in (
+                "finalizar tarea", "finaliza la tarea",
+                "finalizar la tarea", "cerrar el día", "cerremos el dia",
+                "cierra todo", "ciérrame todo",
+                "cierra todo lo que tengo abierto",
+                "cierra todo lo que tenga abierto",
+                "ya terminé por hoy", "terminar por hoy",
+                "modo cierre", "cerrar la sesión de trabajo",
+                "finalizar la jornada"):
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "wrap_up", text)
+
+    def test_close_one_app_is_still_close_app(self):
+        for text in ("cierra spotify", "cierra el bloc de notas",
+                     "mata discord"):
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "close_app", text)
+
+    def test_completing_a_real_task_is_not_wrap_up(self):
+        cmd = router.route("terminé de arreglar el bug")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "complete_task")
+        self.assertEqual(cmd.arg, "arreglar el bug")
+
+    def test_power_lock_phrase_is_not_wrap_up(self):
+        self.assertEqual(router.route("cierra la sesion").intent,
+                         "power_lock")
+
+
 if __name__ == "__main__":
     unittest.main()

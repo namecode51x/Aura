@@ -11,6 +11,7 @@ def execute(arguments: dict, context: SkillContext) -> SkillResult:
     if context.cancel_event.is_set():
         return SkillResult(False, [], "Acción cancelada.", "cancelled")
 
+    context.progress("milestone", "leyendo datos del equipo")
     system = platform.system()
     release = platform.release()
     machine = platform.machine()

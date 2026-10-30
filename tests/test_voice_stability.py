@@ -155,7 +155,8 @@ class FallbackNoticeCooldownTests(unittest.TestCase):
 
 
 class SpeechMergeTests(unittest.TestCase):
-    """Agrupacion de frases en cola: el motor habla bloques corridos."""
+    """Agrupacion de frases en cola: el motor habla UN bloque; entre frases
+    va un salto de linea que la prosodia convierte en pausa de frase."""
 
     class OkEngine:
         def __init__(self):
@@ -183,7 +184,8 @@ class SpeechMergeTests(unittest.TestCase):
         worker._queue.put("Yo estoy aqui.")
         worker.warm()                     # enciende el hilo de voz
         self.assertTrue(_drain(worker))
-        self.assertEqual(engine.spoken, ["Hola como estas. Yo estoy aqui."])
+        self.assertEqual(engine.spoken,
+                         ["Hola como estas.\nYo estoy aqui."])
         self.assertEqual(worker._queue.unfinished_tasks, 0)
 
     def test_stale_feed_no_extra_window(self):
@@ -217,7 +219,7 @@ class SpeechMergeTests(unittest.TestCase):
         worker._queue.put("c.")
         worker.warm()
         self.assertTrue(_drain(worker))
-        self.assertEqual(engine.spoken, ["a. b. c."])
+        self.assertEqual(engine.spoken, ["a.\nb.\nc."])
         self.assertEqual(worker._queue.unfinished_tasks, 0)
 
 
