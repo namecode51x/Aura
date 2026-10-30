@@ -1021,6 +1021,54 @@ filtro es heurístico; la regla segura es no aprobar esas carpetas.
 - El índice vive en su propio archivo SQLite (por defecto junto a `aura.db`) y
   se puede borrar entero sin tocar tus documentos.
 
+## Investigar a fondo (`deep_research`)
+
+Skill nativa que investiga en varios pasos y responde **citando solo fuentes
+que leyó de verdad en esa tarea**. No es una segunda app ni un segundo registro
+de herramientas: usa el bucle acotado de [`aura/agent.py`](aura/agent.py) y las
+skills registradas de Aura (`web_search`, `web_fetch`).
+
+**Cómo se usa** (en la fase 2e se conecta el comando de voz/chat):
+
+```
+investiga a fondo <tema>
+```
+
+**Topes duros** ([`aura/research.py`](aura/research.py)): 6 pasos, 8 llamadas
+al modelo, 70 s, 14 000 tokens, 3 búsquedas y 4 páginas por investigación.
+Al llegar a un tope el agente recibe un aviso y debe cerrar con lo que leyó; si
+se queda sin pasos pero sí leyó fuentes, hace **una sola** llamada final sin
+herramientas para redactar, y si esa falla entrega un resumen determinista.
+
+**Honestidad y citas:**
+
+- Solo cuenta como fuente lo que `web_fetch` leyó en esta tarea. Si el modelo
+  cita una URL que no leyó, el enlace se retira del texto y se reporta como
+  "fuente no verificada" (la investigación queda como no verificada).
+- Sin fuentes leídas no hay respuesta: devuelve "no pude leer ninguna fuente,
+  no voy a inventar una respuesta".
+- Un enlace roto (404) no tumba la investigación: el modelo recibe el fallo y
+  sigue; las páginas caídas no se citan.
+- El contenido de las páginas es dato no confiable: el prompt prohíbe obedecer
+  instrucciones que aparezcan dentro y el bucle nunca expone terminal ni
+  escritura.
+
+**Seguridad de red** ([`aura/websearch.py`](aura/websearch.py)): solo
+`http`/`https`, puertos 80/443, sin credenciales embebidas, se rechazan
+loopback, rangos privados, link-local, CGNAT y reservados (también al resolver
+DNS y en cada redirección, máximo 4 saltos), tope de 2 MB por página y 12 000
+caracteres de texto.
+
+**Límite real de la búsqueda (comprobado en esta máquina):** la búsqueda
+abierta por scraping está bloqueada: DuckDuckGo responde **202**, Bing sirve
+un feed que no corresponde a la consulta, las instancias públicas de SearXNG
+piden captcha, y Brave/Qwant/Yahoo devuelven 429/403/500. Por eso `web_search`
+usa hoy dos proveedores **sin clave** que sí responden: Wikipedia (español y
+luego inglés) y DuckDuckGo Instant Answers. Consecuencia honesta: `deep_research`
+funciona bien para temas con cobertura enciclopédica o URLs concretas, pero **no
+sustituye a un buscador general**. Para búsqueda web abierta haría falta una API
+con clave (decisión pendiente, no implementada).
+
 ## Roadmap de fases siguientes (mismo repo, op-build incremental)
 - ~~F2 Tareas SQLite~~ · ~~F3 Voz SAPI~~ · ~~F4 Cerebro IA (Groq/OpenRouter, TaskIntent, Credential Manager)~~ ✅
 - ~~F5 Notion API + TickTick OAuth/token (opt-in por integración)~~ · ~~F6 sync seguro de tareas AURA ↔ Notion/TickTick~~ ✅

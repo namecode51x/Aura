@@ -53,6 +53,8 @@ DEFAULT_TIMEOUT_PER_CALL = 20.0
 
 #: Bounds the raw material fed back to the model per observation.
 MAX_OBS_CHARS = 700
+#: Research reads whole pages; its observations are larger but still capped.
+RESEARCH_OBS_CHARS = 2400
 
 SYSTEM_PROMPT = (
     "Eres Aura, un asistente local. Trabajas con un numero limitado de "
@@ -136,11 +138,15 @@ class AgentLoop:
         event_bus: events_mod.EventBus | None = None,
         caps: AgentCaps | None = None,
         audit: Callable[[str, str], None] | None = None,
+        max_obs_chars: int = MAX_OBS_CHARS,
     ) -> None:
         self.registry = registry
         self.executor = executor
         self.client = client
         self.caps = caps or AgentCaps()
+        # Research feeds whole page excerpts (bounded, but larger than the
+        # default). Token caps still apply per task.
+        self.max_obs_chars = max(200, int(max_obs_chars))
         self._events = event_bus
         self._audit = audit
         self._stop = threading.Event()
@@ -159,13 +165,23 @@ class AgentLoop:
     # -- run ----------------------------------------------------------------
     def run(self, task: str, skill_ids: list[str], *,
             untrusted_content: bool = False,
-            history: list[dict] | None = None) -> AgentRun:
-        """Run one bounded task; ``skill_ids`` must be registered skills."""
+            history: list[dict] | None = None,
+            instructions: str = "",
+            tolerate_failures: bool = False) -> AgentRun:
+        """Run one bounded task; ``skill_ids`` must be registered skills.
+
+        ``instructions`` appends task-specific rules to the fixed system
+        prompt (same loop, same caps; used by deep research).
+        ``tolerate_failures`` lets a recoverable step failure become an
+        observation instead of aborting the whole task (research: one dead
+        link must not kill the investigation). Default is strict.
+        """
         started = time.monotonic()
         catalogs = self.registry.planning_manifests(list(skill_ids))
         tools = self._tool_schema([item["skill"] for item in catalogs],
                                   catalogs)
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        system = SYSTEM_PROMPT + (instructions or "")
+        messages = [{"role": "system", "content": system}]
         messages.extend(history or [])
         messages.append({"role": "user", "content": str(task)})
 
@@ -218,8 +234,15 @@ class AgentLoop:
 
                 if not tool_calls:
                     run.status = "completed"
-                    run.reply = self._honest_reply((content or "").strip(),
-                                                   steps)
+                    reply = (content or "").strip()
+                    if tolerate_failures and reply and any(
+                            s.verified and s.status == "completed" for s in steps):
+                        # At least one step verified: keep the composed answer;
+                        # the caller adds its own honest notes (research does
+                        # it with the list of sources actually read).
+                        run.reply = reply
+                    else:
+                        run.reply = self._honest_reply(reply, steps)
                     break
 
                 # One skill per round; leftover calls get an explicit skip
@@ -249,6 +272,11 @@ class AgentLoop:
                     run.reply = step.summary
                     break
                 if step.status in ("failed", "timeout", "cancelled"):
+                    if tolerate_failures and step.status != "cancelled":
+                        # The step failed (dead link, timeout...) but the task
+                        # can continue; the model sees the failure as an
+                        # observation and steps/LLM caps still bound it.
+                        continue
                     run.status = "failed"
                     run.error = step.summary
                     break
@@ -285,13 +313,12 @@ class AgentLoop:
         step = AgentStep(skill_id, outcome.status, outcome.summary, verified)
         return step, outcome if step.status == "confirmation_required" else None
 
-    @staticmethod
-    def _observation(step: AgentStep) -> dict:
+    def _observation(self, step: AgentStep) -> dict:
         return {
             "skill": step.skill_id,
             "status": step.status,
             "verified": bool(step.verified),
-            "summary": step.summary[:MAX_OBS_CHARS],
+            "summary": step.summary[:self.max_obs_chars],
         }
 
     @staticmethod
