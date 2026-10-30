@@ -332,7 +332,9 @@ class LLMClient:
         def try_provider(provider_id: str) -> tuple[str, list[dict], dict]:
             message, usage = self._call_provider_tools(
                 provider_id, messages, tools, temperature, max_tokens, timeout)
-            return normalize(message, usage)
+            content, calls, meta = normalize(message, usage)
+            meta["provider"] = provider_id
+            return content, calls, meta
 
         try:
             return try_provider(ready[0])
