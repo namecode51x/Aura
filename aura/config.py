@@ -157,6 +157,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # preguntar antes de cerrarse.
     "work_session": dict(workmode.DEFAULT_WORK_SESSION),
     "user_name": "",
+    # Modo Jarvis: persona formal de mayordomo («señor»). APAGADO por defecto.
+    "jarvis_mode": False,
     "persona_prompt": DEFAULT_PERSONA_PROMPT,
     "acknowledgements": ["Dale", "Listo", "Va, ya lo hago", "Un segundo"],
     # ---- memoria de conversaciones (permanente y LOCAL) ---------------------

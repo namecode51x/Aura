@@ -254,13 +254,17 @@ class BrainStreamTests(unittest.TestCase):
         self.assertEqual(reply.result.source, "llm_error")
 
     def test_no_key_falls_back_to_classic_copy(self):
-        client, _ = make_stream_client([])
-        from aura.secrets import SecretStore
-        no_key = LLMClient(SecretStore(service="AURA", backend=FakeKeyring()),
-                           settings=FakeSettings())
-        brain = Brain(no_key)
-        reply = brain.stream_reply("hola")
-        self.assertEqual(list(reply.sentences), [])
+        from tests.support import without_env_keys
+
+        with without_env_keys():
+            client, _ = make_stream_client([])
+            from aura.secrets import SecretStore
+            no_key = LLMClient(
+                SecretStore(service="AURA", backend=FakeKeyring()),
+                settings=FakeSettings())
+            brain = Brain(no_key)
+            reply = brain.stream_reply("hola")
+            self.assertEqual(list(reply.sentences), [])   # aquí corre el stream
         self.assertEqual(reply.result.source, "no_key")
 
     def test_parse_intent_still_honest_on_garbage_json(self):

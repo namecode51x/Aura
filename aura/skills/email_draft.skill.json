@@ -1,0 +1,43 @@
+{
+  "name": "Borrador de correo",
+  "description": "Redacta un borrador de correo electrónico a partir de una solicitud del usuario. SOLO muestra el texto en el chat; nunca envía el correo.",
+  "aliases": {
+    "es": ["borrador de correo", "escribe un correo", "redacta mail"],
+    "en": ["email draft", "draft an email", "write an email"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "recipient": {
+        "type": "string",
+        "description": "A quién va dirigido el correo.",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "subject": {
+        "type": "string",
+        "description": "Asunto del correo.",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "body_prompt": {
+        "type": "string",
+        "description": "Instrucciones del contenido del correo.",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "target_language": {
+        "type": "string",
+        "description": "Idioma del correo; solo español o inglés.",
+        "enum": ["es", "en"]
+      }
+    },
+    "required": ["recipient", "subject", "body_prompt"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 30,
+  "network_domains": []
+}

@@ -76,6 +76,9 @@ class SkillResult:
     error: str | None = None
     verified: bool = False
     undo_token: Any = None
+    # La tarea se hizo (por ejemplo, el borrador se escribió) pero necesita
+    # que el usuario decida algo antes de darla por cerrada: no es un fallo.
+    requires_approval: bool = False
 
 
 @dataclass
@@ -792,8 +795,14 @@ class SkillExecutor:
             else "not_required",
             audit_result, result.evidence,
         )
-        status = ("completed" if result.success and result.verified
-                  else "unverified" if result.success else "failed")
+        if result.success and result.requires_approval:
+            status = "awaiting_approval"
+        elif result.success and result.verified:
+            status = "completed"
+        elif result.success:
+            status = "unverified"
+        else:
+            status = "failed"
         self._finish_events(owns_events, task_id, manifest.skill_id,
                             bool(result.success), started,
                             result.summary if not result.success else "",

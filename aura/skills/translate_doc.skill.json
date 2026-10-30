@@ -1,0 +1,37 @@
+{
+  "name": "Traducir un documento",
+  "description": "Lee un documento de texto local (md, txt, py, luau, lua, json, csv, rst) y escribe su traducción al español o al inglés en el chat. No escribe archivos. Rechaza archivos que parezcan contener claves o tokens (no los muestra). Si el documento es muy largo, traduce el inicio y lo dice.",
+  "aliases": {
+    "es": ["traduce este documento", "traducir el archivo", "pásalo al inglés", "pásalo al español"],
+    "en": ["translate document"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Ruta completa del archivo (por ejemplo C:\\Usuarios\\tú\\doc.md).",
+        "minLength": 4,
+        "maxLength": 500
+      },
+      "target_language": {
+        "type": "string",
+        "description": "Idioma destino: 'es' o 'en'. Opcional; por defecto 'es' (español).",
+        "enum": ["es", "en"]
+      },
+      "max_chars": {
+        "type": "integer",
+        "description": "Máximo de caracteres fuente a traducir (500 a 20000; por defecto 6000). Si el documento es más largo, se traduce el inicio y se avisa.",
+        "minimum": 500,
+        "maximum": 20000
+      }
+    },
+    "required": ["path"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 120,
+  "network_domains": []
+}

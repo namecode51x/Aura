@@ -1,0 +1,31 @@
+{
+  "name": "Reunión",
+  "description": "Crea actas de reunión a partir de un texto o resumen. Si está conectado Notion, guarda la nota allí; también deja una copia en SQLite local. Siempre pide confirmación antes de crear.",
+  "aliases": {
+    "es": ["acta de reunión", "haz acta", "anota la reunión"],
+    "en": ["meeting notes", "meeting minutes", "write the minutes"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "transcription": {
+        "type": "string",
+        "description": "Texto de la transcripción o resumen de la reunión.",
+        "minLength": 10,
+        "maxLength": 20000
+      },
+      "target_language": {
+        "type": "string",
+        "description": "Idioma de la acta; solo español o inglés.",
+        "enum": ["es", "en"]
+      }
+    },
+    "required": ["transcription"],
+    "additionalProperties": false
+  },
+  "risk_level": 1,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "timeout_seconds": 30,
+  "network_domains": []
+}

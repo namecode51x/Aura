@@ -35,6 +35,7 @@ from aura import config, db, dates_es, events as events_mod, hotkey, launcher, \
     persona, secrets as secrets_mod, singleinstance, \
     stt as stt_mod, tasks, tts, tray, updater as updater_mod, webserver, \
     workmode
+from aura import commands as aura_commands
 from aura.version import VERSION
 
 # Ruido de charla en pedidos de musica: 'en spotify bro' / 'porfa'.
@@ -186,13 +187,16 @@ HELP_TEXT = (
     "  - mira mi pantalla y dime X      respondo TU pregunta mirando la pantalla\n"
     "  - deja de mirar           apaga el modo vigia\n"
     "  - investiga sobre <tema>  busco en internet y te lo explico (con cerebro)\n"
-    "  - jarvis, <tarea>       MODO AGENTE: razona y usa herramientas de verdad\n"
+    "  - aura, <tarea>         MODO AGENTE: razona y usa herramientas de verdad\n"
+    "                          («jarvis, <tarea>» sigue valiendo como alias)\n"
     "  - investiga a fondo <tema>   investigacion multi-paso con fuentes\n"
     "  - que skills tienes / usa la skill <nombre> con <datos>\n"
-    "  - indexa la carpeta <ruta> en mi conocimiento   (indice local)\n"
+    "  - indexa la carpeta <ruta>   apruebo esa carpeta (pide frase escrita)\n"
     "  - busca en mi conocimiento sobre <tema>\n"
-    "  - permite a jarvis usar la terminal / escribir archivos\n"
-    "  - permisos de jarvis / estado de jarvis   diagnostico del modo agente\n"
+    "  - que carpetas tengo / re-indexa / quita la carpeta X / borra el indice\n"
+    "  - activa el modo Jarvis / desactiva el modo Jarvis   (formal, apagado)\n"
+    "  - permite a aura usar la terminal / escribir archivos\n"
+    "  - permisos de aura / estado de aura   diagnostico del modo agente\n"
     "  - bloquea el pc           bloquea la sesion de Windows al instante\n"
     "  - apaga mi pc             te pregunto y con 'confirmo el apagado' lo hago\n"
     "  - cancela el apagado      anula un apagado pendiente\n"
@@ -368,6 +372,9 @@ class AuraApp:
         # captura de notas en Notion: texto pendiente y espera del enlace
         self._pending_notion_note: str | None = None
         self._awaiting_notion_page = False
+        # comandos propios de Aura: confirmación escrita y índice local
+        self._pending_aura_confirm = None
+        self._knowledge_index_obj = None
         # indice local de contenido (notion/ticktick): un crawl a la vez
         self._index_running = False
         self._last_index_refresh = 0.0
@@ -1371,6 +1378,44 @@ class AuraApp:
                 self._chat_message("aura", f"Va, tomo: «{corrected}».")
                 self.handle_user_text(corrected, voice=True)
                 return
+
+        # Comandos propios de Aura (skills, índice de conocimiento, modo
+        # Jarvis). Los que dan permiso o tocan el índice exigen una frase
+        # ESCRITA exacta: por voz se rechazan, nunca se conceden solos.
+        pending_aura = getattr(self, "_pending_aura_confirm", None)
+        if pending_aura is not None and time.monotonic() >= pending_aura[2]:
+            self._pending_aura_confirm = None
+            pending_aura = None
+        if pending_aura is not None:
+            phrase = pending_aura[1]
+            if cleaned.strip().casefold() == phrase.casefold():
+                if voice:
+                    # La intención no se pierde: sigue pendiente para que la
+                    # escriba, y por voz NUNCA se concede nada.
+                    self._chat_message(
+                        "aura",
+                        "Eso necesita confirmación escrita, no por voz. "
+                        "Escríbelo en el chat.")
+                    return
+                self._pending_aura_confirm = None
+                self._chat_message("user", cleaned)
+                threading.Thread(
+                    target=self._execute_aura_risky,
+                    args=(pending_aura[0],),
+                    name="aura-command", daemon=True).start()
+                return
+            self._pending_aura_confirm = None
+
+        aura_command = aura_commands.parse(cleaned)
+        if aura_command is not None:
+            self._audit(
+                "intent_decision",
+                f"intent=aura_{aura_command.kind} decision=fast_path")
+            self._chat_message("user", cleaned)
+            threading.Thread(target=self._execute_aura_command,
+                             args=(aura_command, voice),
+                             name="aura-command", daemon=True).start()
+            return
 
         secret = self.brain.secret_command(cleaned)
         memory_request = memory.parse_memory_command(cleaned)
@@ -5755,6 +5800,153 @@ class AuraApp:
             self.set_status("Jarvis: " + (detail or "trabajando")[:60])
         except Exception:
             pass
+
+    # -- comandos propios de Aura (skills, indice, modo Jarvis) ------------
+    def _aura_knowledge(self):
+        """Indice local perezoso: no abre SQLite hasta el primer comando."""
+        if getattr(self, "_knowledge_index_obj", None) is None:
+            from aura import knowledge as knowledge_mod
+
+            self._knowledge_index_obj = knowledge_mod.KnowledgeIndex(
+                knowledge_mod.default_db_path())
+        return self._knowledge_index_obj
+
+    def _execute_aura_command(self, command, voice: bool) -> None:
+        """Corre un comando de Aura en su hilo y responde (y habla)."""
+        self._bar_thinking(True)
+        self._audit("aura_command",
+                    f"kind={command.kind} voice={int(bool(voice))}")
+        try:
+            text, spoken = self._run_aura_command(command, voice)
+        except Exception:
+            self.log.warning("comando de Aura falló", exc_info=True)
+            text = "Ese comando falló; el detalle quedó en el registro."
+            spoken = "Falló ese comando, lo siento."
+        finally:
+            self._bar_thinking(False)
+        if text:
+            self._chat_message("aura", text, say_text=spoken or None)
+
+    def _execute_aura_risky(self, command) -> None:
+        """Ejecuta lo ya confirmado por ESCRITO (carpeta/índice)."""
+        self._bar_thinking(True)
+        self._audit("aura_command", f"kind={command.kind} confirmed=typed")
+        try:
+            text, spoken = self._run_aura_risky(command)
+        except Exception:
+            self.log.warning("comando de Aura falló", exc_info=True)
+            text = "Ese comando falló; el detalle quedó en el registro."
+            spoken = "Falló ese comando, lo siento."
+        finally:
+            self._bar_thinking(False)
+        if text:
+            self._chat_message("aura", text, say_text=spoken or None)
+
+    def _run_aura_command(self, command, voice: bool) -> tuple[str, str]:
+        kind = command.kind
+        if kind == aura_commands.SKILLS:
+            return self._aura_skills_text()
+        if kind == aura_commands.KNOWLEDGE_ADD:
+            if voice:
+                return ("Eso no se aprueba por voz: escríbelo en el chat y te "
+                        "pido la frase de confirmación.",
+                        "Eso tienes que escribirlo, no decirlo.")
+            phrase = command.confirmation_phrase
+            self._pending_aura_confirm = (
+                command, phrase, time.monotonic() + 60.0)
+            return (f"Para aprobar esa carpeta escribe exactamente:\n{phrase}\n"
+                    "(vale durante un minuto; aprobar una carpeta da permiso "
+                    "para leerla).",
+                    "Te leo la frase de confirmación en el chat.")
+        if kind in (aura_commands.KNOWLEDGE_REMOVE, aura_commands.KNOWLEDGE_CLEAR):
+            if voice:
+                return ("Eso no se hace por voz: escríbelo en el chat.",
+                        "Eso tienes que escribirlo.")
+            phrase = command.confirmation_phrase
+            self._pending_aura_confirm = (
+                command, phrase, time.monotonic() + 60.0)
+            return (f"Para seguir, escribe exactamente:\n{phrase}",
+                    "Te pido la frase en el chat.")
+        if kind == aura_commands.KNOWLEDGE_FOLDERS:
+            records = self._aura_knowledge().folders()
+            if not records:
+                return ("Todavía no aprobaste ninguna carpeta.",
+                        "No tienes carpetas aprobadas.")
+            lines = [f"- {r['path']} ({r['files']} archivos)" for r in records]
+            return ("Carpetas aprobadas:\n" + "\n".join(lines),
+                    f"Tienes {len(records)} carpetas aprobadas.")
+        if kind == aura_commands.KNOWLEDGE_SEARCH:
+            hits = self._aura_knowledge().search(command.arg, limit=8)
+            if not hits:
+                return ("Sin resultados en el índice local para «"
+                        + command.arg + "».", "Sin resultados.")
+            lines = [hit.evidence_line() for hit in hits]
+            return ("Resultados del índice local (evidencia):\n"
+                    + "\n".join(lines),
+                    f"Encontré {len(hits)} resultados locales.")
+        if kind == aura_commands.KNOWLEDGE_REINDEX:
+            report = self._aura_knowledge().reindex()
+            return (report.display(), "Reindexado.")
+        if kind == aura_commands.JARVIS_MODE_ON:
+            self.settings.set("jarvis_mode", True)
+            return ("Modo Jarvis activado: te hablaré con educación y te "
+                    "trataré de señor. Di «desactiva el modo Jarvis» para "
+                    "volver al trato normal.", "Modo Jarvis activado, señor.")
+        if kind == aura_commands.JARVIS_MODE_OFF:
+            self.settings.set("jarvis_mode", False)
+            return ("Modo Jarvis desactivado; vuelvo al trato normal.",
+                    "Modo Jarvis desactivado.")
+        if kind == aura_commands.JARVIS_MODE_STATUS:
+            on = bool(self.settings.get("jarvis_mode"))
+            return ("El modo Jarvis está " +
+                    ("activado." if on else "desactivado (por defecto)."),
+                    "Modo Jarvis " + ("activado." if on else "desactivado."))
+        return ("", "")
+
+    def _run_aura_risky(self, command) -> tuple[str, str]:
+        index = self._aura_knowledge()
+        if command.kind == aura_commands.KNOWLEDGE_ADD:
+            record = index.add_folder(command.arg)
+            report = index.reindex()
+            return (f"Carpeta aprobada e indexada: {record['path']}\n"
+                    + report.display(), "Carpeta indexada.")
+        if command.kind == aura_commands.KNOWLEDGE_REMOVE:
+            removed = index.remove_folder(command.arg)
+            if not removed:
+                return ("No encontré esa carpeta entre las aprobadas.",
+                        "No encontré esa carpeta.")
+            return ("Carpeta quitada del índice: " + command.arg,
+                    "Carpeta quitada.")
+        if command.kind == aura_commands.KNOWLEDGE_CLEAR:
+            deleted = index.clear()
+            return (f"Índice borrado ({deleted} archivo(s) fuera).",
+                    "Índice borrado.")
+        return ("", "")
+
+    def _aura_skills_text(self) -> tuple[str, str]:
+        manifests: dict = {}
+        executor = getattr(self, "skill_executor", None)
+        if executor is not None:
+            try:
+                manifests = executor.registry.manifests
+            except Exception:
+                manifests = {}
+        if not manifests:
+            try:
+                manifests = skill_registry.SkillRegistry().manifests
+            except Exception:
+                manifests = {}
+        if not manifests:
+            return ("No pude cargar el catálogo de skills.",
+                    "No pude cargar mis skills.")
+        lines = []
+        for skill_id in sorted(manifests):
+            manifest = manifests[skill_id]
+            lines.append(f"- {manifest.name} ({skill_id}, riesgo "
+                         f"{manifest.risk_level})")
+        text = (f"Tengo {len(lines)} skills disponibles:\n" + "\n".join(lines)
+                + "\nDi «usa la skill <id>» con los datos para ejecutar una.")
+        return (text, f"Tengo {len(lines)} skills disponibles.")
 
     def _execute_jarvis(self, command) -> None:
         """Corre un comando Jarvis en su hilo y responde hablado."""

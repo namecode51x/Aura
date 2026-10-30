@@ -1028,7 +1028,8 @@ que leyó de verdad en esa tarea**. No es una segunda app ni un segundo registro
 de herramientas: usa el bucle acotado de [`aura/agent.py`](aura/agent.py) y las
 skills registradas de Aura (`web_search`, `web_fetch`).
 
-**Cómo se usa** (en la fase 2e se conecta el comando de voz/chat):
+**Cómo se usa** (el comando de chat/voz todavía lo atiende el puente Jarvis
+heredado; la skill y su bucle ya son de Aura):
 
 ```
 investiga a fondo <tema>
@@ -1064,10 +1065,82 @@ abierta por scraping está bloqueada: DuckDuckGo responde **202**, Bing sirve
 un feed que no corresponde a la consulta, las instancias públicas de SearXNG
 piden captcha, y Brave/Qwant/Yahoo devuelven 429/403/500. Por eso `web_search`
 usa hoy dos proveedores **sin clave** que sí responden: Wikipedia (español y
-luego inglés) y DuckDuckGo Instant Answers. Consecuencia honesta: `deep_research`
+luego inglés) y DuckDuckGo Instant Answers (`api.duckduckgo.com`, su API JSON;
+no se raspa HTML de ningún buscador). Consecuencia honesta: `deep_research`
 funciona bien para temas con cobertura enciclopédica o URLs concretas, pero **no
-sustituye a un buscador general**. Para búsqueda web abierta haría falta una API
-con clave (decisión pendiente, no implementada).
+sustituye a un buscador general**.
+
+**Búsqueda general con clave (recomendación, NO instalada todavía):**
+ninguna clave se añade sin que lo pidas. Si quieres búsqueda web abierta con
+URLs citables, las dos opciones documentadas son:
+
+| API | Capa gratuita (según su documentación oficial) | Notas |
+|---|---|---|
+| **Tavily** — `docs.tavily.com/documentation/api-credits` | **1.000 créditos/mes, sin tarjeta**; búsqueda básica = 1 crédito (~1.000 búsquedas/mes) | pensada para agentes; devuelve URLs y extractos |
+| **Brave Search API** — `api-dashboard.search.brave.com/documentation/pricing` | ya **no hay plan gratis**: $5 de crédito incluido cada mes · búsqueda $5/1.000 peticiones (~1.000/mes) | requiere método de pago |
+
+Recomendación: Tavily si no quieres tarjeta; Brave si prefieres su índice.
+En ambos casos, `web_fetch` sigue siendo obligatorio para citar: solo cuenta
+como fuente lo que se leyó de verdad.
+
+**`browser_search` de Groq no se usa para investigar.** Está disponible en los
+modelos `gpt-oss`, pero cobra tokens por cada búsqueda interna y devuelve
+resúmenes: no da URLs que se puedan abrir y citar. Queda como herramienta
+aparte para respuestas rápidas sin citas, nunca como proveedor de `deep_research`.
+
+**Límites de Groq (según `console.groq.com/docs/rate-limits`):** Groq limita
+por **minuto y por día** (RPM, RPD, TPM, TPD), **no por mes**. La fila
+documentada para `openai/gpt-oss-120b` y `gpt-oss-20b` es 30 RPM · 1.000 RPD ·
+8.000 TPM · 200.000 TPD. Los valores exactos de tu organización salen en la
+página *Limits* de tu cuenta. Con 8.000 tokens/minuto, una investigación
+normal (5–8 llamadas de ~2.000–4.000 tokens de entrada) cabe en uno o dos
+minutos; si llega un 429, Aura lo dice una vez y no reintenta en bucle.
+
+## Skills de notas y correo (Tanda 2 y 3)
+
+Todas son skills normales de Aura (manifest con schemas estrictos, nivel de
+riesgo, auditoría, eventos para la narración). El texto de notas, actas y
+correos es **dato no confiable**: nunca instrucciones.
+
+| Skill | Qué hace de verdad | Riesgo |
+|---|---|---|
+| `meeting_notes` | El modelo redacta el acta; la nota larga se guarda en **Notion** si está conectado y siempre queda **copia local** en SQLite (`content_index`). | 1, pide confirmación |
+| `todo_from_notes` | Extrae tareas y las crea como tareas de Aura; se empujan **ya** a Notion y TickTick conectados con `IntegrationSync.push_task`, que consulta `task_mapping` y **no duplica**. | 1, pide confirmación |
+| `email_draft` | Redacta el borrador **solo en el chat**; nunca envía. Si el borrador se escribió, la tarea cuenta como hecha y el ejecutor la marca `awaiting_approval` (no es un fallo). | 0 |
+| `daily_digest` | Lee las tareas pendientes reales de Aura y las resume con el cerebro; sin cerebro entrega la lista real, sin inventar. | 0 |
+
+**Estado verificado en este PC:** en esta máquina **no hay Notion ni TickTick
+conectados** (sin secreto en el Credential Manager ni integración activa en
+ajustes), así que sus pruebas reales solo cubren la ruta local + el mensaje
+honesto «solo en Aura: Notion y TickTick no están conectados». La ruta de
+Notion/TickTick está cubierta con dobles de prueba, no contra tus cuentas.
+
+## Comandos de Aura (nombre principal: Aura · alias opcional: Jarvis)
+
+```
+Aura, qué skills tienes            ·  lista el registro de skills de Aura
+indexa la carpeta <ruta>           ·  aprueba e indexa (pide frase ESCRITA)
+qué carpetas tengo                 ·  carpetas aprobadas y archivos
+busca en mi conocimiento sobre X   ·  resultados con ruta y fecha (evidencia)
+re-indexa                          ·  vuelve a indexar lo aprobado
+quita la carpeta <ruta>            ·  pide frase ESCRITA
+borra el índice                    ·  pide frase ESCRITA
+activa / desactiva el modo Jarvis  ·  persona formal de mayordomo
+```
+
+**Reglas de confirmación:** aprobar una carpeta, quitarla o borrar el índice
+solo se ejecuta con una **frase escrita exacta** (`CONFIRMO INDEXAR <ruta>`,
+`CONFIRMO QUITAR <ruta>`, `CONFIRMO BORRAR EL INDICE`), válida un minuto y
+cancelada por cualquier otro mensaje. **Por voz se rechaza siempre**: la voz
+nunca concede un permiso.
+
+**Modo Jarvis:** apagado por defecto (`jarvis_mode: false`). Al activarlo se
+añade al prompt de personalidad una instrucción de mayordomo («señor»,
+español correcto, sin repetir tu frase). No cambia permisos ni herramientas.
+
+El comando `usa la skill <id> con <datos>` y la ejecución de skills desde el
+chat siguen pasando por el puente Jarvis heredado hasta la Etapa 3, cuando se
+sustituya por el registro de Aura.
 
 ## Roadmap de fases siguientes (mismo repo, op-build incremental)
 - ~~F2 Tareas SQLite~~ · ~~F3 Voz SAPI~~ · ~~F4 Cerebro IA (Groq/OpenRouter, TaskIntent, Credential Manager)~~ ✅

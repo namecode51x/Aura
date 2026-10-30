@@ -582,7 +582,11 @@ class Brain:
     def _persona_settings(self) -> tuple[str | None, str]:
         if self.settings is None:
             return None, ""
-        return (self.settings.get("persona_prompt"),
+        from aura.commands import persona_for
+
+        persona_prompt = persona_for(self.settings.get("persona_prompt"),
+                                     bool(self.settings.get("jarvis_mode")))
+        return (persona_prompt,
                 str(self.settings.get("user_name") or "").strip())
 
     def _memory_settings(self) -> dict:

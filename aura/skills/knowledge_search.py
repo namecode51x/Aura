@@ -20,9 +20,11 @@ def execute(arguments: dict, context: SkillContext) -> SkillResult:
     try:
         hits = index.search(arguments["query"],
                             limit=int(arguments.get("limit", 8)))
-    except Exception as exc:               # sqlite disphonesties stay local
-        return SkillResult(False, [], "La búsqueda local falló: " + str(exc),
-                           "search_error")  # detalle interno a la bitácora, no al usuario
+    except Exception as exc:
+        # El detalle técnico va a la bitácora; al usuario, solo el hecho.
+        return SkillResult(False, [],
+                           "La búsqueda local falló: " + str(exc),
+                           "search_error")
     if not hits:
         return SkillResult(
             True, [], "Sin resultados para esa búsqueda.", verified=True)

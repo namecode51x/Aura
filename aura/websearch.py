@@ -17,15 +17,20 @@ import html as html_mod
 import ipaddress
 import re
 import socket
+import threading
+import time
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
 import requests
 
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 AuraResearch/1.0"
-)
+# User-Agent descriptivo (politica de la API de Wikipedia: debe decir que
+# herramienta somos, no imitar un navegador). Sin tokens de navegador.
+USER_AGENT = "AuraResearch/1.0 (asistente local de escritorio; es)"
+#: Reintentos ante 403/429: maximo 1 reintento por peticion, esperando el
+#: Retry-After del proveedor (condensado por SPEED_CAP para los tests).
+RATE_LIMIT_RETRY = 1
+SPEED_CAP = 60.0
 #: Proveedores de búsqueda SIN clave. La búsqueda abierta por scraping
 #: (DuckDuckGo HTML, Bing, instancias públicas de SearXNG) responde con
 #: captcha/202/bloqueo desde muchas redes, así que no se usa. Estos dos
@@ -38,6 +43,12 @@ MAX_REDIRECTS = 4
 DEFAULT_TIMEOUT = 12.0
 DEFAULT_MAX_BYTES = 2_000_000
 DEFAULT_MAX_CHARS = 12_000
+
+_sleep = time.sleep      # inyectable en tests
+# Serializa las conexiones con IP fijada: el fijado de getaddrinfo es global
+# al proceso, así que dos fetch simultáneos se esperan (todo son lecturas
+# cortas; otro hilo nunca queda bloqueado de forma permanente).
+_PINNED_CONNECT = threading.RLock()
 
 _BLOCKED_HOST_SUFFIXES = (
     ".localhost", ".local", ".internal", ".home.arpa", ".lan",
@@ -75,6 +86,30 @@ class WebError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+def _sleep_cap(response) -> float:
+    """Segundos a esperar ante 403/429: Retry-After acotado, si no un paso fijo."""
+    try:
+        value = float(response.headers.get("Retry-After") or 0)
+    except (ValueError, TypeError):        # fecha u otra cosa: paso fijo
+        value = 0
+    return min(max(value, 5.0), SPEED_CAP)
+
+
+def get_with_retry(getter, url: str, *, timeout: float, retries: int = 1,
+                   **kwargs):
+    """GET con a lo sumo ``retries`` reintento ante 403/429 (con espera).
+
+    Nunca reintenta en bucle: un fallo de red o un 4xx distinto se propaga
+    tal cual. Respeta el ``Retry-After`` del proveedor (acotado).
+    """
+    response = getter.get(url, timeout=timeout, **kwargs)
+    if response.status_code in (403, 429) and retries > 0:
+        _sleep(_sleep_cap(response))
+        kwargs["headers"] = {**kwargs.get("headers", {})}
+        response = getter.get(url, timeout=timeout, **kwargs)
+    return response
 
 
 @dataclass(frozen=True)
@@ -221,15 +256,15 @@ def _wiki_search(query: str, limit: int, timeout: float, getter) -> list[SearchR
         endpoint = WIKI_ENDPOINT.format(lang=lang)
         check_url(endpoint)
         try:
-            response = getter.get(
-                endpoint,
+            response = get_with_retry(
+                getter, endpoint,
                 params={"action": "query", "list": "search",
                         "srsearch": query, "format": "json",
                         "srlimit": max(1, min(limit, 10)), "srprop": "snippet",
                         "utf8": 1},
                 headers={"User-Agent": USER_AGENT,
                          "Accept-Language": "es,en;q=0.8"},
-                timeout=timeout,
+                timeout=timeout, retries=RATE_LIMIT_RETRY,
             )
             if response.status_code != 200:
                 continue
@@ -252,17 +287,19 @@ def _wiki_search(query: str, limit: int, timeout: float, getter) -> list[SearchR
 
 def _ddg_instant(query: str, timeout: float, getter) -> SearchResult | None:
     """Respuesta directa de DuckDuckGo, cuando existe (entidades conocidas)."""
-    check_url(DDG_INSTANT)
+    headers = {"User-Agent": USER_AGENT}
     try:
-        response = getter.get(
-            DDG_INSTANT,
+        response = get_with_retry(
+            getter, DDG_INSTANT,
             params={"q": query, "format": "json", "no_html": 1},
-            headers={"User-Agent": USER_AGENT}, timeout=timeout,
+            headers=headers, timeout=timeout, retries=RATE_LIMIT_RETRY,
         )
         if response.status_code != 200:
             return None
         payload = response.json()
-    except (requests.RequestException, ValueError):
+    except ValueError:
+        return None
+    except requests.RequestException:
         return None
     abstract = str(payload.get("AbstractText") or "").strip()
     url = str(payload.get("AbstractURL") or "").strip()
@@ -312,62 +349,143 @@ def search(query: str, *, limit: int = 5, timeout: float = 10.0,
 
 
 # -- lectura de una página --------------------------------------------------
+class PinnedAddressAdapter(requests.adapters.HTTPAdapter):
+    """Adaptador que conecta SOLO a la IP validada en el check.
+
+    Vulnerabilidad cubierta: DNS rebinding. ``check_url`` valida el DNS ANTES
+    de la petición, pero la conexión re-resuelve por su cuenta un instante
+    después; un servidor malicioso puede responder con otra IP (privada) en
+    ese segundo. Aquí fijamos ``socket.getaddrinfo`` al hostname para que
+    siempre devuelva la IP que validamos, y entonces la conexión física sólo
+    puede ir a esa IP. No se marginal: se re-valida y se fija en cada salto
+    de redirección.
+    """
+
+    def __init__(self, pins: dict[str, str]) -> None:
+        super().__init__()
+        self._pins = {host.lower(): addr for host, addr in pins.items()}
+
+    def send(self, request, **kwargs):
+        host = ((urlparse(request.url).hostname or "")
+                .lower().rstrip("."))
+        pin = self._pins.get(host)
+        if not pin:
+            return super().send(request, **kwargs)
+        original = socket.getaddrinfo
+
+        def _pinned(hostname, port, family=0, type=0, proto=0, flags=0):
+            if str(hostname).lower().rstrip(".") == host:
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                         (pin, port))]
+            return original(hostname, port, family, type, proto, flags)
+
+        with _PINNED_CONNECT:
+            socket.getaddrinfo = _pinned
+            try:
+                return super().send(request, **kwargs)
+            finally:
+                socket.getaddrinfo = original
+
+
+def _validated_pin(url: str, pins: dict[str, str]) -> str:
+    """Valida la URL y marca en ``pins`` la IP pública a la que se conectará."""
+    current = check_url(url)          # resuelve y valida la IP pública
+    parsed = urlparse(current)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if host not in pins:
+        try:
+            literal = ipaddress.ip_address(host)
+        except ValueError:
+            addresses = _resolve(host.encode("idna").decode("ascii"), port)
+            if not addresses:
+                raise WebError("sin_dns", f"No pude resolver «{host}».")
+            literal = ipaddress.ip_address(addresses[0])
+        if not _is_public_address(str(literal)):
+            raise WebError("red_privada",
+                           "Esa dirección es de tu red local; no la abro.")
+        pins[host] = str(literal)
+    return current
+
+
 def fetch(url: str, *, timeout: float = DEFAULT_TIMEOUT,
           max_bytes: int = DEFAULT_MAX_BYTES,
           max_chars: int = DEFAULT_MAX_CHARS,
           session: requests.Session | None = None) -> Page:
     """Descarga una página pública y devuelve su texto (dato no confiable)."""
-    current = check_url(url)
-    getter = session or requests
-    for _hop in range(MAX_REDIRECTS + 1):
-        check_url(current)                 # también en cada salto
-        try:
-            response = getter.get(
-                current,
-                headers={"User-Agent": USER_AGENT,
-                         "Accept-Language": "es,en;q=0.8"},
-                timeout=timeout, allow_redirects=False, stream=True,
-            )
-        except requests.RequestException as exc:
-            raise WebError("red", "No pude descargar esa página.") from exc
-        try:
-            if response.status_code in (301, 302, 303, 307, 308):
-                location = response.headers.get("Location", "")
-                if not location:
-                    raise WebError("http_error",
-                                   "La página redirige a una dirección vacía.")
-                current = urljoin(current, location)
-                continue
-            if response.status_code != 200:
-                raise WebError("http_error",
-                               f"La página respondió con código {response.status_code}.")
-            content_type = (response.headers.get("Content-Type") or "").lower()
-            if content_type and not any(
-                    kind in content_type for kind in
-                    ("text/html", "text/plain", "application/xhtml")):
-                raise WebError("sin_texto",
-                               "Esa dirección no es una página de texto.")
-            chunks: list[bytes] = []
-            size = 0
-            for chunk in response.iter_content(8192):
-                if not chunk:
+    pins: dict[str, str] = {}
+    current = _validated_pin(url, pins)
+    own = session is None
+    getter = session or requests.Session()
+    try:
+        for _hop in range(MAX_REDIRECTS + 1):
+            current = _validated_pin(current, pins)   # también en cada salto
+            if own:
+                # El adaptador copia los pines: se re-monta con los nuevos
+                # (redirección a otro dominio) antes de cada petición.
+                adapter = PinnedAddressAdapter(pins)
+                getter.mount("http://", adapter)
+                getter.mount("https://", adapter)
+            try:
+                response = getter.get(
+                    current,
+                    headers={"User-Agent": USER_AGENT,
+                             "Accept-Language": "es,en;q=0.8"},
+                    timeout=timeout, allow_redirects=False, stream=True,
+                )
+            except requests.RequestException as exc:
+                raise WebError("red", "No pude descargar esa página.") from exc
+            if response.status_code in (403, 429):
+                # Fallo de frecuencia: esperamos lo que pida el servidor y UN
+                # reintento, sin entrar en ningún bucle.
+                _sleep(_sleep_cap(response))
+                response = getter.get(
+                    current,
+                    headers={"User-Agent": USER_AGENT,
+                             "Accept-Language": "es,en;q=0.8"},
+                    timeout=timeout, allow_redirects=False, stream=True,
+                )
+            try:
+                if response.status_code in (301, 302, 303, 307, 308):
+                    location = response.headers.get("Location", "")
+                    if not location:
+                        raise WebError("http_error",
+                                       "La página redirige a una dirección vacía.")
+                    current = urljoin(current, location)
                     continue
-                chunks.append(chunk)
-                size += len(chunk)
-                if size >= max_bytes:
-                    break
-        finally:
-            response.close()
-        data = b"".join(chunks)[:max_bytes]
-        encoding = response.encoding or "utf-8"
-        try:
-            markup = data.decode(encoding, errors="replace")
-        except LookupError:
-            markup = data.decode("utf-8", errors="replace")
-        text = html_to_text(markup)
-        if not text:
-            raise WebError("sin_texto", "La página no tenía texto legible.")
-        truncated = len(text) > max_chars
-        return Page(url=url, final_url=current, title=extract_title(markup),
-                    text=text[:max_chars], truncated=truncated)
-    raise WebError("redirecciones", "Esa página redirige demasiadas veces.")
+                if response.status_code != 200:
+                    raise WebError("http_error",
+                                   f"La página respondió con código {response.status_code}.")
+                content_type = (response.headers.get("Content-Type") or "").lower()
+                if content_type and not any(
+                        kind in content_type for kind in
+                        ("text/html", "text/plain", "application/xhtml")):
+                    raise WebError("sin_texto",
+                                   "Esa dirección no es una página de texto.")
+                chunks: list[bytes] = []
+                size = 0
+                for chunk in response.iter_content(8192):
+                    if not chunk:
+                        continue
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size >= max_bytes:
+                        break
+            finally:
+                response.close()
+            data = b"".join(chunks)[:max_bytes]
+            encoding = response.encoding or "utf-8"
+            try:
+                markup = data.decode(encoding, errors="replace")
+            except LookupError:
+                markup = data.decode("utf-8", errors="replace")
+            text = html_to_text(markup)
+            if not text:
+                raise WebError("sin_texto", "La página no tenía texto legible.")
+            truncated = len(text) > max_chars
+            return Page(url=url, final_url=current, title=extract_title(markup),
+                        text=text[:max_chars], truncated=truncated)
+        raise WebError("redirecciones", "Esa página redirige demasiadas veces.")
+    finally:
+        if own:
+            getter.close()

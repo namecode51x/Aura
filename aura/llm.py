@@ -352,8 +352,9 @@ class LLMClient:
                 ) from fallback_error
 
     def _attempts_for(self, category: str) -> int:
-        # auth / quota / model errors cannot get better by retrying
-        return 1 if category in ("auth", "quota", "model") \
+        # auth / quota / model / rate_limit no mejoran por reintentar: un 429
+        # se reporta con honestidad y sin bucle (el usuario decide cuándo).
+        return 1 if category in ("auth", "quota", "model", "rate_limit") \
             else MAX_ATTEMPTS_PER_PROVIDER
 
     def _call_provider(self, provider_id: str, messages: list[dict],

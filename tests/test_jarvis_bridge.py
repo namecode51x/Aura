@@ -234,8 +234,11 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("fuentes verificables", sent)
 
     def test_agent_without_key_is_honest(self):
+        from tests.support import without_env_keys
+
         bridge = self._bridge([], keys={})
-        run = bridge.run_agent("haz algo", "orchestrator")
+        with without_env_keys():
+            run = bridge.run_agent("haz algo", "orchestrator")
         self.assertFalse(run.ok)
         self.assertIn("clave", run.error.lower())
 

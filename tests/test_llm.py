@@ -142,16 +142,21 @@ class ErrorMappingTests(unittest.TestCase):
         llm_mod.BACKOFF_BASE_S = self._old_backoff
 
     STATUS_CASES = {
-        401: ("auth", 1), 404: ("model", 1), 429: ("rate_limit", 2),
+        # (categoría, intentos http). 429 NO se reintenta: la cuota no mejora
+        # esperando un segundo y el mensaje sale de una vez, sin bucle.
+        401: ("auth", 1), 404: ("model", 1), 429: ("rate_limit", 1),
         402: ("quota", 1), 500: ("network", 2), 503: ("network", 2),
     }
 
     def run_case(self, status):
+        from tests.support import without_env_keys
+
         transport = TransportRecorder(
             [FakeResponse(status)] * 3)
         client, _ = make_client({"groq": "sk"}, transport=transport)
-        with self.assertRaises(LLMError) as ctx:
-            client.chat([{"role": "user", "content": "hola"}])
+        with without_env_keys():
+            with self.assertRaises(LLMError) as ctx:
+                client.chat([{"role": "user", "content": "hola"}])
         return ctx.exception, transport
 
     def test_status_codes_map_to_categories_with_bounded_retries(self):
@@ -185,15 +190,15 @@ class ErrorMappingTests(unittest.TestCase):
 
     def test_openrouter_fallback_after_rate_limit(self):
         transport = TransportRecorder([
-            FakeResponse(429), FakeResponse(429),      # groq: 2 attempts
-            FakeResponse(200, OK_PAYLOAD),             # openrouter works
+            FakeResponse(429),                          # groq: 1 intento
+            FakeResponse(200, OK_PAYLOAD),              # openrouter works
         ])
         client, _ = make_client(
             {"groq": "sk", "openrouter": "or-sk"}, transport=transport)
         text, meta = client.chat([{"role": "user", "content": "x"}])
         self.assertEqual(meta["provider"], "openrouter")
         self.assertTrue(meta["fall_back"])
-        self.assertEqual(len(transport.calls), 3)
+        self.assertEqual(len(transport.calls), 2)
 
     def test_auth_error_short_circuits_fallback(self):
         transport = TransportRecorder([FakeResponse(401), FakeResponse(401)])
@@ -208,7 +213,7 @@ class ErrorMappingTests(unittest.TestCase):
 
     def test_fallback_both_fail_collects_categories(self):
         transport = TransportRecorder([
-            FakeResponse(429), FakeResponse(429),
+            FakeResponse(429),               # groq: 1 intento (sin reintento)
             FakeResponse(500), FakeResponse(500),
         ])
         client, _ = make_client(
@@ -216,13 +221,16 @@ class ErrorMappingTests(unittest.TestCase):
         with self.assertRaises(LLMError) as ctx:
             client.chat([{"role": "user", "content": "x"}])
         self.assertEqual(ctx.exception.category, "network")
-        self.assertEqual(len(transport.calls), 4)   # hard ceiling respected
+        self.assertEqual(len(transport.calls), 3)   # techo: 1 + 2
 
     def test_no_key_raises_no_key_without_transport(self):
-        client, _ = make_client({}, transport=TransportRecorder([]))
-        with self.assertRaises(LLMError) as ctx:
-            client.chat([{"role": "user", "content": "x"}])
-        self.assertEqual(ctx.exception.category, "no_key")
+        from tests.support import without_env_keys
+
+        with without_env_keys():
+            client, _ = make_client({}, transport=TransportRecorder([]))
+            with self.assertRaises(LLMError) as ctx:
+                client.chat([{"role": "user", "content": "x"}])
+            self.assertEqual(ctx.exception.category, "no_key")
 
     def test_ping_reports_latency_and_provider(self):
         transport = TransportRecorder([])
@@ -320,17 +328,20 @@ class BrowserSearchTests(unittest.TestCase):
         self.assertEqual(payload["tool_choice"], "required")
 
     def test_search_refuses_openrouter_and_without_flag_skips_tool(self):
+        from tests.support import without_env_keys
+
         transport = SseTransport()
         client = self._client(transport, {"openrouter": "or_x"})
-        with self.assertRaises(LLMError):
-            "".join(client.streamer(
-                [{"role": "user", "content": "tema"}],
-                browser_search=True))
-        self.assertEqual(transport.payloads, [])
-        transport2 = SseTransport()          # sin flag: tool nunca se manda
-        client2 = self._client(transport2, {"groq": "gsk_x"})
-        "".join(client2.streamer([{"role": "user", "content": "tema"}]))
-        self.assertNotIn("tools", transport2.payloads[0])
+        with without_env_keys():
+            with self.assertRaises(LLMError):
+                "".join(client.streamer(
+                    [{"role": "user", "content": "tema"}],
+                    browser_search=True))
+            self.assertEqual(transport.payloads, [])
+            transport2 = SseTransport()          # sin flag: tool nunca se manda
+            client2 = self._client(transport2, {"groq": "gsk_x"})
+            "".join(client2.streamer([{"role": "user", "content": "tema"}]))
+            self.assertNotIn("tools", transport2.payloads[0])
 
 
 class Utf8StreamTests(unittest.TestCase):
