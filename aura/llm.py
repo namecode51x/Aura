@@ -201,6 +201,154 @@ class LLMClient:
                  provider_id, latency_ms, len(text or ""))
         return text or ""
 
+    # -- tool calling (agent loop) ------------------------------------------------
+    def _post_once_tools(self, provider_id: str, key: str,
+                         payload: dict, timeout: float) -> tuple[dict, dict]:
+        """Non-streaming call that may return tool_calls (OpenAI-compatible).
+
+        Same error taxonomy as ``_post_once``; returns the raw first choice
+        message dict so the caller decides between ``content`` and
+        ``tool_calls``. Never logs the key.
+        """
+        provider = PROVIDERS[provider_id]
+        if self._transport is None:
+            import requests
+
+            self._transport = requests.post
+        url = f"{provider.base_url}/chat/completions"
+        started = time.monotonic()
+        try:
+            response = self._transport(
+                url,
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=timeout,
+            )
+        except Exception as exc:
+            raise LLMError("network", f"{provider.name}: {exc}",
+                           provider_id) from exc
+        if response.status_code == 401:
+            raise LLMError("auth", f"{provider.name}: clave invalida (401)",
+                           provider_id)
+        if response.status_code == 404:
+            raise LLMError("model", f"{provider.name}: modelo no disponible "
+                                    "(404)", provider_id)
+        if response.status_code == 429:
+            raise LLMError("rate_limit",
+                           f"{provider.name}: rate limit (429)", provider_id)
+        if response.status_code == 402:
+            raise LLMError("quota", f"{provider.name}: sin saldo (402)",
+                           provider_id)
+        if response.status_code >= 500:
+            raise LLMError("network", f"{provider.name}: servidor "
+                                      f"({response.status_code})", provider_id)
+        if response.status_code != 200:
+            raise LLMError("bad_response",
+                           f"{provider.name}: HTTP {response.status_code}",
+                           provider_id)
+        try:
+            data = response.json()
+            message = data["choices"][0]["message"]
+            assert isinstance(message, dict)
+        except Exception as exc:
+            raise LLMError("bad_response",
+                           f"{provider.name}: respuesta inesperada",
+                           provider_id) from exc
+        log.info("llm tools call ok provider=%s latency_ms=%s",
+                 provider_id, int((time.monotonic() - started) * 1000))
+        usage = data.get("usage") if isinstance(data, dict) else None
+        return message, (usage if isinstance(usage, dict) else {})
+
+    def _call_provider_tools(self, provider_id: str, messages: list[dict],
+                             tools: list[dict], temperature: float,
+                             max_tokens: int, timeout: float) -> tuple[dict, dict]:
+        """One provider, <=2 attempts; auth/quota/model fail immediately."""
+        key = resolve_key(self._secrets, provider_id)
+        if not key:
+            raise LLMError("no_key", f"{provider_id} sin clave", provider_id)
+        payload = {
+            "model": self._model_for(provider_id),
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "tool_choice": "auto",
+            "tools": tools,
+        }
+        last_error: LLMError | None = None
+        for attempt in range(1, MAX_ATTEMPTS_PER_PROVIDER + 1):
+            try:
+                return self._post_once_tools(provider_id, key, payload, timeout)
+            except LLMError as exc:
+                last_error = exc
+                log.warning("llm tools attempt %s provider=%s category=%s: %s",
+                            attempt, provider_id, exc.category, exc)
+                if attempt >= self._attempts_for(exc.category):
+                    break
+                time.sleep(BACKOFF_BASE_S * attempt)
+        assert last_error is not None
+        raise last_error
+
+    def chat_with_tools(self, messages: list[dict], tools: list[dict], *,
+                        temperature: float = 0.3, max_tokens: int = 700,
+                        timeout: float = 20.0) -> tuple[str, list[dict], dict]:
+        """Bounded tool-call round trip (spec §5 discipline).
+
+        Returns ``(content | "", tool_calls, meta)``; each tool call is
+        ``{"id": str, "name": str, "arguments": dict}`` (arguments parsed;
+        malformed ones are dropped, so the agent sees zero calls rather than
+        crashing). LLM errors raise with the usual category taxonomy; both
+        configured providers are tried in the same bounded order as ``chat``.
+        ``meta`` carries provider and usage totals when the provider reports
+        them (used by the agent's token ceiling).
+        """
+        ready = self.configured_providers()
+        if not ready:
+            raise LLMError("no_key", "ninguna clave configurada")
+
+        def normalize(message: dict, usage: dict) -> tuple[str, list[dict], dict]:
+            calls: list[dict] = []
+            for raw in message.get("tool_calls") or []:
+                if not isinstance(raw, dict):
+                    continue
+                function = raw.get("function") or {}
+                name = function.get("name") or ""
+                try:
+                    arguments = json.loads(function.get("arguments") or "{}")
+                    if not isinstance(arguments, dict):
+                        arguments = {}
+                except ValueError:
+                    arguments = {}
+                if name:
+                    calls.append({
+                        "id": raw.get("id") or f"call_{len(calls)}",
+                        "name": name,
+                        "arguments": arguments,
+                    })
+            return (message.get("content") or ""), calls, {"usage": usage}
+
+        def try_provider(provider_id: str) -> tuple[str, list[dict], dict]:
+            message, usage = self._call_provider_tools(
+                provider_id, messages, tools, temperature, max_tokens, timeout)
+            return normalize(message, usage)
+
+        try:
+            return try_provider(ready[0])
+        except LLMError as primary_error:
+            if len(ready) < 2 or primary_error.category in ("auth", "quota"):
+                raise
+            try:
+                return try_provider(ready[1])
+            except LLMError as fallback_error:
+                raise LLMError(
+                    fallback_error.category if fallback_error.category != "no_key"
+                    else "network",
+                    f"fallaron ambos proveedores",
+                    fallback_error.provider,
+                ) from fallback_error
+
     def _attempts_for(self, category: str) -> int:
         # auth / quota / model errors cannot get better by retrying
         return 1 if category in ("auth", "quota", "model") \
