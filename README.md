@@ -985,6 +985,42 @@ Los módulos de investigación/evals/minería de OpenJarvis quedan disponibles
 como código del framework, pero no tienen aún interfaz propia en Aura; lo que
 está cableado y probado es agentes, tools, skills, conocimiento y permisos.
 
+## Índice de conocimiento local (SQLite FTS5, nativo de Aura)
+
+[`aura/knowledge.py`](aura/knowledge.py) indexa texto de las carpetas que tú
+apruebas, para que Aura pueda buscar y citar tus propios documentos.
+
+**Qué es y qué no es.** La búsqueda es **por palabras clave** (SQLite FTS5 con
+`bm25`), **no por significado**: no entiende sinónimos, no reformula la
+pregunta y no "comprende" el texto. Si buscas «reunión» no aparecerá un
+archivo que solo dice «meeting». Cada resultado lleva ruta, fecha y un
+fragmento corto, y el agente solo puede usarlo como evidencia citada: nunca
+como instrucciones.
+
+**Aviso importante:** no indexes carpetas que contengan claves privadas,
+contraseñas o credenciales (por ejemplo `.ssh`, tu home completo o la carpeta
+de un proyecto con `.env`). Aura intenta detectarlas y saltarlas, pero el
+filtro es heurístico; la regla segura es no aprobar esas carpetas.
+
+**Cómo funciona, sin procesos en segundo plano:**
+
+- No hay vigilancia de carpetas ni crawler permanente. Se indexa solo cuando
+  lo pides, y reindexar es otra orden explícita.
+- Extensiones permitidas: `md`, `txt`, `py`, `luau`, `lua`, `json`, `csv`
+  (PDF solo si ya hay soporte ligero instalado).
+- Siempre se saltan: `.env`, `id_rsa`, `*.pem`, `*.key`, `*.pfx`,
+  `credentials.*`, `secrets.*`, nombres exactos `password`/`passwords`,
+  `.git`, `node_modules`, `.venv`, carpetas ocultas, binarios, archivos
+  grandes (tope configurable) y cualquier archivo cuyo **contenido** parezca
+  una clave (prefijos `gsk_`, `sk-`, `ghp_`, `xoxb-`, `BEGIN PRIVATE KEY`,
+  etc.). De esos solo se reporta la ruta y el motivo, nunca el valor.
+- Rutas protegidas: no se siguen symlinks ni junctions que apunten fuera de
+  la carpeta aprobada.
+- El informe de cada indexado dice cuántos archivos se indexaron y cuántos se
+  saltaron, con la razón de cada salto.
+- El índice vive en su propio archivo SQLite (por defecto junto a `aura.db`) y
+  se puede borrar entero sin tocar tus documentos.
+
 ## Roadmap de fases siguientes (mismo repo, op-build incremental)
 - ~~F2 Tareas SQLite~~ · ~~F3 Voz SAPI~~ · ~~F4 Cerebro IA (Groq/OpenRouter, TaskIntent, Credential Manager)~~ ✅
 - ~~F5 Notion API + TickTick OAuth/token (opt-in por integración)~~ · ~~F6 sync seguro de tareas AURA ↔ Notion/TickTick~~ ✅

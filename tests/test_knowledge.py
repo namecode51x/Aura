@@ -109,8 +109,8 @@ class IndexingTests(_TempBase):
         self.create("main.py", "print('hola')\n")
         self.create("data.csv", "monto,fecha\n20,2026-01-01\n")
         self.create("imagen.png", "no-texto")             # extension
-        self.create("api_key.txt", "sk-xxxxx")            # archivo_secreto
-        self.create("Credentials-Backup/creds.json", "{}")  # ruta sugerente
+        self.create("api_key.txt", "sk-xxxxx")            # name ok, fake short
+        self.create("Credentials-Backup/creds.json", "{}")  # name ok
         self.create(".hidden-dir/nota.txt", "oculto")     # carpeta_excluida
         self.create("node_modules/lib/nota.txt", "x")     # carpeta_excluida
         self.create("binario.py", "")                      # binario
@@ -118,12 +118,12 @@ class IndexingTests(_TempBase):
             b"\x00" * 20 + b"truly binary")
         self.index.add_folder(self.source)
         report = self.index.reindex()
-        self.assertEqual(report.indexed, 3)               # md, py, csv
+        # Indexed: readme.md, main.py, data.csv, api_key.txt, creds.json
+        self.assertEqual(report.indexed, 5)
         self.assertIn("extension", report.skip_reasons)
-        self.assertIn("archivo_secreto", report.skip_reasons)
         self.assertIn("carpeta_excluida", report.skip_reasons)
         self.assertIn("binario", report.skip_reasons)
-        self.assertEqual(self.index.stats()["docs"], 3)
+        self.assertEqual(self.index.stats()["docs"], 5)
 
     def test_incremental_pass_uses_unchanged_and_updates_touched(self):
         note = self.create("notas.md", "financiamiento del equipo")
@@ -181,6 +181,87 @@ class IndexingTests(_TempBase):
             self.index.reindex()
         with self.assertRaises(KnowledgeError):
             self.index.search("palabra")
+
+
+class SecretNameTests(_TempBase):
+    """Point 1+2: the name/content filter skips ONLY clearly sensitive stuff."""
+
+    # Names that must be skipped (reason: archivo_secreto).
+    TRUE_POSITIVE_NAMES = (
+        ".env", "credentials.json", "passwords.csv", "secret_keys.md",
+        "id_rsa", "server.key", "auth.pem", "cert.pfx",
+    )
+    # Legit code files that used to be caught by the old loose pattern and
+    # must now be indexed normally.
+    FALSE_POSITIVE_NAMES = (
+        "KeyboardController.lua", "KeybindService.luau", "monkey.py",
+        "password_validator.py", "api_key.txt", "creds.json",
+        "account_notes.md",
+    )
+
+    def test_true_positive_names_are_skipped_with_reason(self):
+        for name in self.TRUE_POSITIVE_NAMES:
+            self.create(name, "texto inofensivo")
+        self.index.add_folder(self.source)
+        report = self.index.reindex()
+        self.assertEqual(report.indexed, 0, report.display())
+        self.assertIn("archivo_secreto", report.skip_reasons)
+        skipped = set(report.skip_files.get("archivo_secreto", []))
+        for name in self.TRUE_POSITIVE_NAMES:
+            self.assertIn(name, skipped)
+
+    def test_false_positive_names_are_actually_indexed(self):
+        for name, content in [
+            ("KeyboardController.lua", "local self = KeyboardController.new()"),
+            ("KeybindService.luau", "local KeybindService = {}"),
+            ("monkey.py", "import monkey"),
+            ("password_validator.py", "def validate(pwd: str) -> bool:"),
+            ("api_key.txt", "sk-xxxxx"),   # fake, too short to be real
+            ("account_notes.md", "la contrase\u00f1a se cambia el viernes"),
+        ]:
+            self.create(name, content)
+        self.index.add_folder(self.source)
+        report = self.index.reindex()
+        self.assertEqual(report.indexed, 6, report.display())
+        self.assertNotIn("archivo_secreto", report.skip_reasons)
+
+
+class SecretContentTests(_TempBase):
+    """Point 2: content sniffing; the value itself is never reported."""
+
+    def test_file_with_real_token_prefix_is_skipped(self):
+        fake_gsk = "gsk_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3"   # 24 chars after prefix
+        self.create("config.py", f'GROQ_KEY = "{fake_gsk}"\n')
+        self.index.add_folder(self.source)
+        report = self.index.reindex()
+        self.assertEqual(report.indexed, 0)
+        self.assertIn("posible_secreto", report.skip_reasons)
+        self.assertEqual(report.skip_files.get("posible_secreto"), ["config.py"])
+        # The value must never appear in skip lists / reasons / display.
+        rendered = report.display()
+        self.assertNotIn(fake_gsk, rendered)
+
+    def test_file_with_pem_block_is_skipped(self):
+        self.create("backup.txt", "notas\n-----BEGIN PRIVATE KEY-----\nMIIEvQ\n")
+        self.index.add_folder(self.source)
+        report = self.index.reindex()
+        self.assertIn("posible_secreto", report.skip_reasons)
+
+    def test_short_fake_token_is_indexed(self):
+        self.create("example.txt", "donde sk-xxxxx es el placeholder de ejemplo")
+        self.index.add_folder(self.source)
+        report = self.index.reindex()
+        self.assertEqual(report.indexed, 1, report.display())
+        self.assertNotIn("posible_secreto", report.skip_reasons)
+
+    def test_prose_mentioning_a_password_is_indexed(self):
+        self.create("notas.md", "La password de la wifi se cambia el viernes.")
+        self.index.add_folder(self.source)
+        report = self.index.reindex()
+        self.assertEqual(report.indexed, 1, report.display())
+        self.assertNotIn("posible_secreto", report.skip_reasons)
+        # Indexed data: a later search may quote it, but nothing was withheld.
+        self.assertEqual(len(self.index.search("password")), 1)
 
 
 class SearchTests(_TempBase):
@@ -283,11 +364,15 @@ class InjectionSafetyTests(_TempBase):
 
 
 class SymlinkSafetyTests(_TempBase):
-    def test_symlink_pointing_outside_is_skipped(self):
+    def _make_outside_secret(self) -> tuple[Path, str]:
         outside_dir = Path(self._tmp.name) / "fuera-del-proyecto"
         outside_dir.mkdir()
         secret = outside_dir / "valorado.md"
         secret.write_text("La pista para invertir esta fuera", encoding="utf-8")
+        return secret, "pista para invertir"
+
+    def test_symlink_pointing_outside_is_skipped(self):
+        secret, needle = self._make_outside_secret()
         try:
             link = self.source / "atajo.md"
             link.symlink_to(secret)
@@ -297,7 +382,38 @@ class SymlinkSafetyTests(_TempBase):
         report = self.index.reindex()
         self.assertIn("symlink_fuera", report.skip_reasons)
         self.assertEqual(report.indexed, 0)
-        self.assertEqual(self.index.search("pista para invertir"), [])
+        self.assertEqual(self.index.search(needle), [])
+
+    def test_junction_to_outside_dir_is_not_descended(self):
+        # Point 4: a directory junction (mklink /J) needs NO special
+        # privileges, so this exercises the escape rule on Windows even
+        # when creating real symlinks is not allowed for this account.
+        secret, needle = self._make_outside_secret()
+        junction = self.source / "acceso"
+        created = False
+        try:
+            import _winapi
+            try:
+                # _winapi.CreateJunction(src, dst): create junction AT src
+                # that points to dst? The argument order differs across
+                # docs, so detect empirically which form linked the dir.
+                _winapi.CreateJunction(str(secret.parent), str(junction))
+                if junction.exists():
+                    created = True
+                else:
+                    _winapi.CreateJunction(str(junction), str(secret.parent))
+                    created = junction.exists()
+            except (OSError, AttributeError, ImportError):
+                created = False
+        except ImportError:
+            pass
+        if not created:
+            self.skipTest("junctions no disponibles (ni _winapi ni mklink)")
+        self.index.add_folder(self.source)
+        report = self.index.reindex()
+        self.assertIn("junction", report.skip_reasons)
+        self.assertEqual(report.indexed, 0, report.display())
+        self.assertEqual(self.index.search(needle), [])
 
 
 class SkillWrapperTests(_TempBase):
