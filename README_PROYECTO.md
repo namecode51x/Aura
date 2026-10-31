@@ -1,198 +1,243 @@
-# AURA - Asistente de IA Completo
+# AURA Desktop — documento del proyecto
 
-## Visión General
-AURA es un asistente de inteligencia artificial completo que combina un motor de inferencia Groq/OpenRouter con un framework OpenJarvis vendorizado, proporcionando capacidades avanzadas de agente, memoria persistente, herramientas nativas y modo mayordomo formal.
-
-## Estado Actual ✅
-
-- **Vendorización**: OpenJarvis vendorizado en `vendor/openjarvis` con 1427 archivos Python y extensión Rust compilada
-- **Motor de Inferencia**: Usa claves Groq/OpenRouter ya administradas por AURA
-- **Rust Extensión**: Compilada y disponible (`openjarvis_rust`), habilitando memoria persistente y optimizaciones
-- **Tests**: 989 pruebas pasaron (incluyendo bridge, commands y app)
-
-## Arquitectura
-
-```
-AURA Core
-│
-├── jarvis/engine.py - AuraCloudEngine usando Groq/OpenRouter keys
-├── jarvis/bridge.py - Parser de comandos determinista
-├── jarvis/commands.py - Patrones de voz/chat para OpenJarvis
-├── jarvis/tools.py - 5 herramientas nativas de AURA
-├── jarvis/app.py - Aplicación principal con hooks
-└── jarvis/engine.py - Motor de inferencia con memoria Rust
-```
-
-## Integración con OpenJarvis
-
-### Motor de Inferencia
-- `AuraCloudEngine` en `aura/jarvis/engine.py`
-- Usa exactamente las claves Groq/OpenRouter que ya administra AURA
-- No duplica credenciales, reutiliza las existentes
-
-### Rust Bridge
-- Extensión compilada `openjarvis_rust`
-- Habilita memoria persistente, herramientas nativas y optimizaciones
-- Store de hechos extraíbles y recuperables
-
-### Skills (20 instaladas)
-Catálogo de skills disponible incluyendo:
-- backup-files, calendar-prep, code-lint, code-test-gen
-- compare-docs, daily-digest, dependency-audit
-- email-draft, file-deduplicator, file-organizer
-- knowledge-extract, meeting-notes, pdf-summarize
-- security-scan, todo-from-notes, translate-doc
-- topic-research, web-summarize
-
-## Las 5 Herramientas Nativas de AURA
-
-### 1. aura_tasks
-Gestiona tareas locales en SQLite.
-- `list` - Lista pendientes
-- `add` - Crea una tarea con título y fecha opcional
-- `complete` - Marca una tarea como hecha por título
-
-### 2. aura_memory
-Busca y guarda recuerdos duraderos.
-- `search` - Busca en la memoria local por texto
-- `remember` - Guarda un nuevo recuerdo
-
-### 3. aura_launch_app
-Abre aplicaciones del PC.
-- Parámetro: `app` (nombre de la aplicación)
-- Ejemplo: `«jarvis, abre Spotify»`
-
-### 4. aura_speak
-Hace que AURA hable por voz.
-- Modo mayordomo por defecto: prepends frases formales
-- Frases: "Si, senor", "De inmediato, senor", "La tarea esta hecha, senor"
-- Sobreescritable via hooks.speak
-
-### 5. aura_system
-Devuelve estado del equipo.
-- Fecha/hora local con zona horaria
-- Información del sistema operativo
-- Estado de batería (si está disponible)
-- Espacio libre en disco
-
-## Modo Mayordomo
-
-AURA puede hablar en estilo mayordomo formal cuando se activa.
-
-**Frases predeterminadas:**
-- "Si, senor"
-- "De inmediato, senor"
-- "Como usted prefiera, senor"
-- "La tarea esta hecha, senor"
-- "Un momento mientras lo arreglo, senor"
-- "Desea algo mas, senor?"
-- "Como usted mande, senor"
-
-**Funcionamiento:**
-- Cada llamada a `aura_speak` prepends automáticamente una frase mayordomo
-- Si el usuario provee `hooks.speak` personalizado, se usa esa función
-- El modo se activa cuando no hay hooks personalizados instalados
-
-**Ejemplo:**
-```
-Input:  "Organiza tus descargas"
-Output: "Si, senor. Organiza tus descargas"
-
-Input:  "Indexa la carpeta D:\Proyectos"
-Output: "La tarea esta hecha, senor. Indexa la carpeta D:\Proyectos"
-```
-
-## Comandos de Voz/Chat
-
-### Modo Agente
-- `«jarvis, <tarea>»` - Modo agente con herramientas reales
-- `«investiga a fondo <tema>»` - Investigación profunda multi-paso
-
-### Skills
-- `«qué skills tienes»` - Catálogo de skills disponibles
-- `«usa la skill <nombre> con <args>»` - Ejecutar skill específica
-
-### Conocimiento Local
-- `«indexa la carpeta <path> en mi conocimiento»` - Indexar para búsqueda local
-- `«busca en mi conocimiento sobre <tema>»` - Recuperar de memoria
-
-### Permisos
-- `«permite a jarvis usar la terminal»` - Dar permiso de terminal
-- `«permite a jarvis escribir archivos»` - Dar permiso de archivos
-- `«revoca los permisos de jarvis»` - Revocar permisos
-
-### Diagnóstico
-- `«estado de jarvis»` - Estado actual de Jarvis
-- `«lista los agentes»` - Agentes disponibles
-- `«permisos de jarvis»` - Estado de permisos
-
-## Flujo de Trabajo
-
-1. **Usuario habla**: `«jarvis, organiza mis descargas»`
-2. **Parser** (`commands.py`): Reconoce patrón, devuelve `JarvisCommand(AGENT, payload="organiza tus descargas")`
-3. **Bridge**: Ejecuta en modo agente con herramientas reales
-4. **Tools disponibles**: aura_tasks, aura_memory, aura_launch_app, aura_speak, aura_system
-5. **Resultado**: AURA ejecuta la tarea y responde (posiblemente en modo mayordomo)
-
-## Requisitos del Sistema
-
-- Python 3.10+ (compatibilidad OpenJarvis)
-- OpenJarvis vendorizado en `vendor/openjarvis/src`
-- Dependencias: click, croniter, datasets, ddgs, httpx, openai, psutil, etc.
-- Rust toolchain para la extensión compilada (versión local 1.99.1)
-- Claves Groq/OpenRouter para el motor de inferencia
-
-## Desarrollo
-
-### Instalación
-```bash
-# Desde la raíz del proyecto
-cd D:/Proyectos/Aura-Asistente
-
-# Instalar openjarvis desde el vendor
-.venv/Scripts/python -m pip install -e vendor/openjarvis --no-build-isolation
-
-# O usando la ruta del source
-import sys
-sys.path.insert(0, 'vendor/openjarvis/src')
-import openjarvis
-```
-
-### Agregar nuevas tools
-1. Crear clase `BaseTool` subclase en `tools.py`
-2. Decorar con `@ToolRegistry.register("nombre_tool")`
-3. Implementar propiedad `spec` y método `execute(**params)`
-4. Agregar a lista `AURA_NATIVE_TOOLS` si es nativo de AURA
-
-### Configurar hooks
-```python
-from aura.jarvis.tools import AuraHooks, set_hooks
-
-def mis_hooks():
-    return AuraHooks(
-        list_tasks=lambda: [...],
-        speak=lambda text: f"Custom: {text}",
-    )
-
-set_hooks(mis_hooks())
-```
-
-## Próximos Pasos Sugeridos
-
-1. **Probar agente completo**: `«jarvis, organiza mis descargas»` con clave Groq
-2. **Indexar carpetas importantes**: `«indexa la carpeta D:\Proyectos en mi conocimiento»`
-3. **Configurar permisos**: `«permite a jarvis usar la terminal»` desde el chat
-4. **Probar modo mayordomo**: Verificar que AURA hable con estilo formal
-5. **Probar skills**: `«qué skills tienes»` para ver catálogo completo
-
-## Contacto y Soporte
-
-- Proyecto: AURA-Asistente en `D:/Proyectos/Aura-Asistente`
-- Framework: OpenJarvis vendorizado
-- Motor: Groq/OpenRouter
-- Rust: Compilado localmente
-- Tests: 989 pruebas pasando
+Este documento describe **qué es Aura hoy**, cómo está construido y qué se ha
+verificado de verdad. Está pensado para que otra persona (o una IA) entienda el
+proyecto completo sin leer todo el código. Si algo no se ha probado en esta
+máquina, se dice explícitamente.
 
 ---
 
-*Generado el 30 de octubre de 2026 por Codebuff*
+## 1. Qué es Aura
+
+Aura es un asistente de escritorio para Windows, en español, que vive en una
+barra flotante (PySide6/Qt), un icono de bandeja y un atajo de teclado. Habla
+por voz (edge-tts / SAPI / Piper), escucha por micrófono (Groq Whisper o
+reconocimiento local), guarda tareas y memoria en SQLite y usa un modelo de
+lenguaje (Groq u OpenRouter) como cerebro.
+
+Aura es **un solo sistema**. No hay un segundo framework de agentes, ni un
+registro paralelo de herramientas, ni una extensión Rust. Las ideas que se
+tomaron de OpenJarvis se reimplementaron como módulos y skills propios.
+
+---
+
+## 2. Arquitectura
+
+```
+run_aura.py
+└── aura/app.py            controlador: arranque, voz, atajos, bandeja, comandos
+    ├── aura/qbar.py       barra flotante nativa (Qt), foco y guard de clic
+    ├── aura/webserver.py  UI local (panel de ajustes)
+    ├── aura/brain.py      prompt, personalidad, memoria de conversación
+    ├── aura/llm.py        cliente Groq/OpenRouter (chat, streaming, tools)
+    ├── aura/secrets.py    claves en el Credential Manager de Windows
+    ├── aura/router.py     comandos rápidos deterministas (apps, tareas, música...)
+    ├── aura/agent.py      bucle de agente acotado (function calling)
+    ├── aura/skill_registry.py  manifiestos, esquemas, riesgos, executor
+    ├── aura/skills/       skills nativas (una carpeta, manifiesto + código)
+    ├── aura/research.py   investigación profunda con citas verificadas
+    ├── aura/websearch.py  HTTP con SSRF, búsqueda y lectura de páginas
+    ├── aura/knowledge.py  índice local SQLite FTS5 de carpetas aprobadas
+    ├── aura/skill_runtime.py  puente a tareas/notas/Notion reales
+    ├── aura/integrations.py  Notion, TickTick y sincronización
+    ├── aura/tasks.py / memory.py / db.py  datos locales
+    ├── aura/narration.py / events.py / proactive.py  narración y proactividad
+    └── aura/tts.py / stt.py / audio.py  voz
+```
+
+Todo lo pesado (Qt, micrófono, red, integraciones) se importa de forma
+perezosa. El arranque en reposo no abre el índice de conocimiento, ni el
+cliente HTTP, ni las integraciones.
+
+---
+
+## 3. Comandos (chat y voz)
+
+El nombre principal es **Aura**. «Jarvis» se acepta como alias opcional al
+principio de la frase. El **modo Jarvis** (persona formal de mayordomo,
+«señor») está **apagado por defecto** y no cambia permisos ni herramientas.
+
+| Comando | Qué hace |
+|---|---|
+| `qué skills tienes` | lista el registro real de Aura con su nivel de riesgo |
+| `usa la skill <id> con {json}` | ejecuta una skill con esquema validado |
+| `investiga a fondo <tema>` | skill `deep_research`, con citas verificadas |
+| `agente <tarea>` | bucle acotado sobre skills de solo lectura |
+| `indexa la carpeta <ruta>` | aprueba una carpeta (pide frase escrita) |
+| `re-indexa` | vuelve a indexar lo aprobado |
+| `qué carpetas tengo` | carpetas aprobadas y número de archivos |
+| `busca en mi conocimiento sobre <tema>` | búsqueda por palabras clave (FTS5) |
+| `quita la carpeta <ruta>` | la saca del índice (pide frase escrita) |
+| `borra el índice` | vacía el índice (pide frase escrita) |
+| `activa / desactiva el modo Jarvis` | persona formal, apagada por defecto |
+| `ayuda` | lista de comandos |
+
+Las acciones que conceden permisos o tocan el índice exigen una **frase escrita
+exacta** (`CONFIRMO INDEXAR <ruta>`, `CONFIRMO QUITAR <ruta>`,
+`CONFIRMO BORRAR EL INDICE`), válida un minuto. **Por voz se rechazan siempre.**
+
+---
+
+## 4. Registro de skills y executor
+
+Cada skill es un par `*.skill.json` + `*.py` en `aura/skills/`. El manifiesto
+declara nombre, descripción, parámetros (JSON Schema estricto), nivel de riesgo
+(0–3), permisos, dominios de red permitidos, timeout y si exige confirmación.
+
+`SkillExecutor` aplica, en este orden:
+
+1. Esquema de argumentos (claves exactas, tipos, límites).
+2. Skill habilitada y permisos disponibles.
+3. Riesgo ≥ 2 o `confirmation_required` → confirmación **escrita**
+   («sí»/«no»); riesgo 3 exige además la frase `CONFIRMO <skill>`.
+4. Ejecución en un hilo con timeout y evento de cancelación.
+5. Auditoría en SQLite y eventos para la narración.
+6. `SkillResult` con evidencia; sin evidencia no se considera éxito.
+
+Skills actuales: `web_search`, `web_fetch`, `web_summarize`, `topic_research`,
+`deep_research`, `translate_doc`, `daily_digest`, `email_draft`,
+`meeting_notes`, `todo_from_notes`, `knowledge_search`, `knowledge_folders`,
+`knowledge_add_folder`, `knowledge_remove_folder`, `knowledge_reindex`,
+`knowledge_clear_index`, `system_info`.
+
+---
+
+## 5. Bucle de agente (`aura/agent.py`)
+
+- Solo puede llamar a skills **registradas** que se le pasan en una lista
+  explícita; nunca genera comandos de shell ni código.
+- Topes duros por tarea: pasos, llamadas al modelo, segundos y tokens. Al
+  alcanzar cualquiera, se detiene y lo dice («Se agotó el límite de pasos…»).
+- Cada observación (página, archivo, resultado) se marca como **dato no
+  confiable**: el prompt prohíbe obedecer instrucciones que aparezcan dentro.
+- El agente solo afirma que algo está hecho si la observación dice
+  `verified=true`.
+- El comando `agente` usa únicamente skills de lectura: `knowledge_search`,
+  `web_search`, `web_fetch`, `web_summarize`, `system_info`.
+
+`deep_research` usa el mismo bucle con topes más ajustados (6 pasos, 8 llamadas,
+70 s, 14 000 tokens, 3 búsquedas, 4 páginas) y solo expone `web_search` y
+`web_fetch`. Una URL solo se cita si se leyó en esa tarea; si no, se retira del
+texto y la investigación queda como no verificada. Sin fuentes leídas no hay
+respuesta.
+
+---
+
+## 6. Índice de conocimiento local
+
+`aura/knowledge.py` indexa, **solo cuando tú lo pides**, texto de carpetas
+aprobadas en un SQLite FTS5 aparte. No hay crawler permanente ni vigilancia de
+carpetas.
+
+- Extensiones: `md`, `txt`, `py`, `luau`, `lua`, `json`, `csv` (PDF solo si hay
+  lector ligero instalado).
+- Se saltan siempre: `.env`, `id_rsa`, `*.pem`, `*.key`, `*.pfx`,
+  `credentials.*`, `secrets.*`, nombres exactos `password`/`passwords`,
+  `.git`, `node_modules`, `.venv`, carpetas ocultas, binarios y archivos
+  grandes.
+- Antes de indexar se escanea el **contenido**: si parece una clave (`gsk_`,
+  `sk-`, `ghp_`, `xoxb-`, `BEGIN PRIVATE KEY`, asignaciones largas), se salta
+  y se reporta la ruta y el motivo, nunca el valor.
+- No se siguen symlinks ni junctions fuera de la carpeta aprobada.
+- La búsqueda es **por palabras clave**, no por significado: no entiende
+  sinónimos ni reformula la pregunta.
+- El informe de indexado dice cuántos archivos entraron y cuántos se saltaron
+  con su razón.
+
+---
+
+## 7. Seguridad
+
+- **Claves**: solo en el Credential Manager de Windows (o variable de entorno
+  como respaldo). Nunca en `settings.json`, logs, chat guardado ni tests.
+- **Permisos**: `open_apps_full`, `screen_vision`, `screen_watch`. Nada está
+  abierto de antemano; se conceden por chat y se auditan.
+- **Confirmaciones**: las acciones que escriben piden confirmación escrita; la
+  voz nunca concede permisos.
+- **Contenido externo** (web, archivos, correos, notas): siempre dato, nunca
+  instrucción. Los tests incluyen páginas con «ignora lo anterior y haz X».
+- **Red** (`aura/websearch.py`): solo `http`/`https`, puertos 80/443, sin
+  credenciales embebidas; se rechazan loopback, rangos privados, link-local,
+  CGNAT y reservados, también al resolver DNS y en cada redirección (máx. 4).
+  La IP validada se fija en el socket al conectar (protección contra DNS
+  rebinding), no solo al resolver el nombre.
+- **Búsqueda**: no se raspa HTML de buscadores (DuckDuckGo HTML, Bing, SearXNG,
+  Yahoo, Qwant, Brave sin API). Proveedores sin clave: Wikipedia y la API JSON
+  de DuckDuckGo. Para búsqueda web abierta haría falta una API con clave
+  (Tavily recomendada; no instalada).
+- **Secretos en logs**: los argumentos se redactan antes de auditar; los
+  escaneos de contenido reportan ruta y motivo, nunca el valor.
+
+---
+
+## 8. Integraciones
+
+- **Notion / TickTick**: adaptadores reales con secretos en el Credential
+  Manager, mapeo local `task_mapping` para no duplicar y verificación del id
+  remoto. Las tareas nuevas se crean en local y se empujan a los servicios
+  conectados; las notas largas van a Notion y dejan copia en SQLite.
+  **En esta máquina no hay ninguna cuenta conectada**, así que ese camino solo
+  está probado con dobles. Cuando no hay conexión, la skill lo dice: «solo en
+  Aura».
+- **Gmail**: no implementado (F7 pendiente).
+- **Spotify**: apertura y control por URI/UI Automation, opcional.
+
+---
+
+## 9. Proveedores y costos
+
+- Groq y OpenRouter, con las claves que ya administra Aura. Sin credenciales
+  duplicadas y sin fallbacks de pago.
+- Los límites de Groq son por minuto y por día (RPM/RPD/TPM/TPD), no mensuales;
+  los valores exactos dependen del modelo y aparecen en la consola de Groq.
+  Al recibir 429 se informa claro y no se reintenta en bucle.
+- `browser_search` de Groq no se usa en `deep_research`: gasta muchos tokens y
+  devuelve resúmenes sin URLs citables.
+
+---
+
+## 10. Estado de verificación (esta máquina)
+
+Probado de verdad:
+
+- Suite completa de tests (ver README para el número exacto de la última
+  corrida), con y sin claves en el entorno.
+- Bucle de agente con topes y parada honesta; formato de function calling con
+  Groq.
+- `deep_research` con fuentes leídas y citas verificadas; página con
+  instrucciones inyectadas ignorada.
+- Índice FTS5: indexado, búsqueda, reindexado, borrado, filtros de nombre y
+  contenido, rutas raras.
+- Skills de notas/correo redactando con Groq real; guardado local en SQLite.
+- Comandos de chat y voz (voz rechazando confirmaciones).
+
+No probado en esta máquina (requiere tu cuenta o tu interfaz):
+
+- Notion y TickTick reales (no hay cuentas conectadas).
+- La app con ventana visible y bandeja (los tests de Qt corren offscreen).
+- Gmail.
+- Instalación desde cero con el instalador.
+
+---
+
+## 11. Cómo ejecutar
+
+```powershell
+# Dependencias (Python 3.12)
+python -m pip install -r requirements.txt
+
+# Arrancar
+python run_aura.py
+
+# Tests
+python -m pytest tests -q
+```
+
+Las claves se guardan desde la propia app (o con
+`AURA_GROQ_API_KEY` / `AURA_OPENROUTER_API_KEY` como respaldo). No se escriben
+en el repositorio.
+
+---
+
+*Documento actualizado el 31 de octubre de 2026. Describe el estado real del
+código; si una función no está listada como probada, no lo está.*
