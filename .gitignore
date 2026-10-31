@@ -16,12 +16,6 @@ build/
 dist/
 *.spec
 
-# Modo Jarvis: framework vendorizado (vendor/openjarvis). Se versiona su
-# código, pero nunca los artefactos de compilación/caché.
-vendor/openjarvis/rust/target/
-vendor/openjarvis/**/__pycache__/
-vendor/openjarvis/**/*.pyc
-
 # local runtime data (DB, logs) - normally under %LOCALAPPDATA%\AURA Desktop
 aura_data/
 *.db

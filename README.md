@@ -45,7 +45,7 @@ hardware de audio. Las mediciones de voz nuevas siguen pendientes de ejecutar.
 | **Lectura del Notion (investigación de tu workspace)**: `busca en mi notion X` / `¿qué dice mi notion de X?` / `investiga mi notion` busca en TODO lo compartido con Aura, LEE el contenido real de las páginas (bloques → texto plano) y lo resume con el cerebro IA, siempre citando página y enlace; sin cerebro muestra el texto crudo con enlaces. El contenido de Notion trata como DATO, no instrucciones | ✅ (25 tests nuevos: ruteo, lectura con paginación, digest, flujo de app y resumen) |
 | **Memoria local de contenido (índice en aura.db)**: TODO tu Notion y TickTick queda indexado LOCAL al conectar (y cada nota nueva al instante); las busquedas responden de ahí primero con recortes → gasta menos API y **menos tokens**; refresh incremental cada `index_interval_minutes` | ✅ (`busca en mi ticktick X`, `actualiza notion/ticktick`, `estado de la memoria`; 24 tests en `tests/test_content_index.py`) |
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
-| **Modo Jarvis (OpenJarvis unificado)**: agentes con function calling real (`orchestrator`, `deep_research`), 20 skills agentskills.io, 56 herramientas del framework (23 activas según permisos), memoria/conocimiento local (SQLite FTS + extensión Rust) y **tools nativas de Aura** (tareas, memoria, lanzador, voz, equipo); terminal/escritura **apagadas por defecto** | ✅ 22 tests propios + verificación viva del motor, tool loop, skills e indexado; requiere `python scripts/setup_jarvis.py` y tu clave Groq/OpenRouter (ver «Modo Jarvis» abajo) |
+| **Agente y skills nativos**: bucle acotado (`agente`), skills con manifiesto/esquema/riesgo/auditoría (`usa la skill`), investigación con citas verificadas (`investiga a fondo`) e índice local FTS5 | ✅ tests propios del bucle, executor, investigación e índice; sin framework vendorizado (ver «Agente y skills» abajo) |
 | **Instalador + auto-actualizador (Fase Setup)**: `scripts\install.ps1` instala en `%LOCALAPPDATA%\Programs\AURA Desktop` con venv propio y accesos directos; updater revisa un manifest, **avisa en bandeja + chat**, descarga y aplica al reiniciar | ✅ (check/notificación/descarga/staging/swap verificados con tests; la notificación real final depende de que configures `update.url`) |
 | Wake word y resumen Gmail | ❌ aún no implementados |
 | Barge-in (interrumpir TTS al empezar a hablar) | ❌ aún no implementado |
@@ -899,91 +899,21 @@ borra la clave de groq                 (o: quita/elimina la clave de openrouter)
 - Sin clave el adaptador ni siquiera importa `requests` (lazy), así el arranque
   sigue pesando lo mismo que Fase 3.
 
-## Modo Jarvis (OpenJarvis unificado dentro de AURA)
+## Agente y skills (todo dentro de Aura)
 
-AURA dejó de ser solo un asistente de voz: ahora lleva dentro **OpenJarvis**
-(vendorizado en `vendor/openjarvis`, Apache-2.0) como motor de agentes. No es
-un enlace ni un proceso aparte: el framework corre EN el proceso de Aura, con
-las claves, los permisos y la voz de Aura.
+Aura tiene un bucle de agente propio y acotado en [`aura/agent.py`](aura/agent.py)
+y un registro de skills con manifiestos estrictos en
+[`aura/skill_registry.py`](aura/skill_registry.py). No hay un framework de
+agentes vendorizado ni un segundo registro de herramientas.
 
-### Qué se unificó
-
-| Pieza de OpenJarvis | Cómo queda en Aura |
-|---|---|
-| **Motor de inferencia** (15 backends) | Motor propio `aura` que usa las claves de Groq/OpenRouter del Credential Manager, con **function calling real** y fallback entre proveedores. No hace falta Ollama. |
-| **20 agentes** (`orchestrator`, `deep_research`, `native_react`, `operative`, `monitor_operative`, ...) | Se invocan por voz/chat: «jarvis, <tarea>» y «investiga a fondo <tema>». |
-| **56 herramientas** (web, archivos, git, PDF, cálculo, memoria, HTTP, shell...) | 23 activas por defecto (solo lectura/red/memoria). `file_write` y `shell_exec` se encienden con permisos explícitos. |
-| **20 skills agentskills.io** | Catálogo real: «qué skills tienes» y «usa la skill <nombre> con <datos>». Se aceptan también skills markdown en `%LOCALAPPDATA%\AURA Desktop\jarvis\skills`. |
-| **Memoria / knowledge** (SQLite FTS5 + Rust) | «indexa la carpeta ... en mi conocimiento» y «busca en mi conocimiento sobre ...». El índice vive en la carpeta de datos de Aura. |
-| **Seguridad** (auditoría, SSRF, escáner de secretos, rate limit) | Activa: los secretos se redactan antes de salir y cada tool queda auditada en `jarvis\audit.db`. Analytics externo y telemetría **apagados**. |
-| **Tools nativas de Aura** | Los agentes pueden gestionar tus tareas, buscar en tu memoria, abrir apps del allowlist, hablar por la voz de Aura y leer el estado del equipo. |
-
-### Instalación (una vez)
-
-```powershell
-# dependencias + extensión Rust (memoria y tools nativos)
-python scripts\setup_jarvis.py
-
-# solo dependencias / solo comprobar / exigir Rust
-python scripts\setup_jarvis.py --skip-rust
-python scripts\setup_jarvis.py --require-rust
-```
-
-La extensión Rust se compila con `maturin` (el script usa el toolchain de Rust
-instalado, sin intentar bajar el pin 1.89 del repo). Si no compila, el modo
-Jarvis sigue funcionando con menos memoria y avisa honesto.
-
-### Comandos
-
-```
-jarvis, <tarea>                 modo agente con herramientas (orchestrator)
-investiga a fondo <tema>        investigación multi-paso con fuentes
-qué skills tienes / lista los agentes
-usa la skill web-summarize con https://...
-indexa la carpeta D:\Proyectos en mi conocimiento
-busca en mi conocimiento sobre <tema>
-permite a jarvis usar la terminal        (permiso code:execute)
-permite a jarvis escribir archivos       (permiso file:write)
-revoca los permisos de jarvis
-permisos de jarvis / estado de jarvis    diagnóstico
-```
-
-### Cómo está construido
-
-- [`aura/jarvis/commands.py`](aura/jarvis/commands.py): parser determinista en
-español (sin IA); va **después** del router de siempre, así no roba «abre
-Brave» ni «investiga sobre ...».
-- [`aura/jarvis/bridge.py`](aura/jarvis/bridge.py): carga perezosa del
-framework, HOME dentro de Aura, configuración, permisos, agentes, skills y
-conocimiento. Si algo falta, devuelve un mensaje honesto en vez de romper.
-- [`aura/jarvis/engine.py`](aura/jarvis/engine.py): motor OpenAI-compatible
-para Groq/OpenRouter con `tool_calls`, reintentos acotados y errores claros.
-- [`aura/jarvis/tools.py`](aura/jarvis/tools.py): tools `aura_tasks`,
-`aura_memory`, `aura_launch_app`, `aura_speak` y `aura_system`.
-- [`scripts/setup_jarvis.py`](scripts/setup_jarvis.py): instalación idempotente
-y smoke test real.
-
-### Privacidad y permisos
-
-- El estado de OpenJarvis vive en `%LOCALAPPDATA%\AURA Desktop\jarvis` (no en
-  tu home): `config`, `memory.db`, `audit.db`, skills instaladas.
-- Las claves siguen SOLO en el Credential Manager. El framework nunca las ve
-  en texto: el motor las pide en cada llamada.
-- Por defecto los agentes **no** pueden ejecutar shell ni escribir archivos.
-  Cada permiso se da con una frase, queda en `settings.json` y se audita.
-- La conversación del agente viaja al proveedor del cerebro (Groq/OpenRouter)
-  igual que cualquier respuesta de Aura; no hay telemetría a OpenJarvis.
-
-### Verificación
-
-```powershell
-python -m pytest tests\test_jarvis_commands.py tests\test_jarvis_bridge.py -q
-# esperado: 22 passed (motor, tool loop real, skills, permisos, indexado)
-```
-
-Los módulos de investigación/evals/minería de OpenJarvis quedan disponibles
-como código del framework, pero no tienen aún interfaz propia en Aura; lo que
-está cableado y probado es agentes, tools, skills, conocimiento y permisos.
+- `agente <tarea>` usa solo skills de lectura (`knowledge_search`, `web_search`,
+  `web_fetch`, `web_summarize`, `system_info`), con topes de pasos, llamadas,
+  tiempo y tokens. Al llegar a un tope se detiene y lo dice.
+- `usa la skill <id> con {json}` ejecuta una skill concreta con validación de
+  esquema, nivel de riesgo, auditoría y eventos para la narración.
+- `investiga a fondo <tema>` es la skill `deep_research` (ver más abajo).
+- Las skills que escriben piden confirmación escrita antes de ejecutarse; por
+  voz no se confirma nada.
 
 ## Índice de conocimiento local (SQLite FTS5, nativo de Aura)
 

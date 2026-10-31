@@ -338,7 +338,7 @@ _WHO_ARE_YOU = re.compile(
     r"^(?:quien(?:es)?\s+eres\??|que\s+eres\??|eres\s+(?:una?\s+)?(?:ia|ai)\??"
     r"|what\s+are\s+you\??|who\s+are\s+you\??)$")
 
-# -- sesion de trabajo / cierre de jornada (modo Jarvis) --------------------
+# -- sesion de trabajo / cierre de jornada ----------------------------------
 # Frases COMPLETAS, en minusculas y sin acentos (vista). Van antes de
 # close_app y de complete_task a proposito: "cierra todo" no es una app
 # llamada "todo" y "finalizar tarea" no completa una pendiente.

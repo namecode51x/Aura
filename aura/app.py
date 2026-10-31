@@ -5380,7 +5380,7 @@ class AuraApp:
         threading.Thread(target=worker, name="aura-close-app",
                          daemon=True).start()
 
-    # -- sesión de trabajo / cierre de jornada (modo Jarvis) ----------------
+    # -- sesión de trabajo / cierre de jornada ------------------------------
     def _start_work_session(self) -> None:
         self._work_session("work")
 
