@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
-from aura import commands, knowledge
+from aura import commands, knowledge, skill_registry
 from aura.app import AuraApp
 
 
@@ -38,6 +40,15 @@ def make_app(tmp: Path) -> AuraApp:
     app.db = FakeDB()
     app.log = logging.getLogger("test.aura_commands")
     app._pending_aura_confirm = None
+    app._pending_skill_confirm = None
+    app.brain = SimpleNamespace(llm=None)
+    app.events = None
+    app.tasks = None
+    app.secrets = None
+    app.integration_sync = None
+    app._pron_store = SimpleNamespace(map=lambda: {})
+    app.skill_executor = skill_registry.SkillExecutor(
+        skill_registry.SkillRegistry(), audit=app._audit)
     app._knowledge_index_obj = knowledge.KnowledgeIndex(tmp / "knowledge.db")
     app._audit = lambda event, detail: app.db.audit(event, detail)
     app._bar_thinking = lambda flag: None
@@ -121,6 +132,93 @@ class AuraCommandTests(unittest.TestCase):
         self.app._run_aura_command(
             commands.AuraCommand(commands.JARVIS_MODE_OFF), False)
         self.assertFalse(self.app.settings.get("jarvis_mode"))
+
+
+class NativeSkillCommandTests(unittest.TestCase):
+    """«usa la skill», «investiga a fondo» y «agente» usan el executor de Aura."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.app = make_app(Path(self._tmp.name))
+
+    def tearDown(self):
+        try:
+            self.app._knowledge_index_obj.close()
+        except Exception:
+            pass
+        self._tmp.cleanup()
+
+    def test_skill_run_requires_json_arguments(self):
+        command = commands.AuraCommand(commands.SKILL_RUN, "web_summarize",
+                                       payload="no-es-json")
+        text, _spoken = self.app._run_aura_command(command, False)
+        self.assertIn("JSON", text)
+
+    def test_unknown_skill_is_honest(self):
+        text, _spoken = self.app._run_skill("no_existe", {})
+        self.assertIn("No existe la skill", text)
+
+    def test_knowledge_search_runs_through_the_executor(self):
+        folder = Path(self._tmp.name) / "docs"
+        folder.mkdir()
+        (folder / "acta.md").write_text("presupuesto 2026", encoding="utf-8")
+        self.app._knowledge_index_obj.add_folder(str(folder))
+        self.app._knowledge_index_obj.reindex()
+        command = commands.parse(
+            'usa la skill knowledge_search con {"query": "presupuesto"}')
+        self.assertEqual(command.kind, commands.SKILL_RUN)
+        text, _spoken = self.app._run_aura_command(command, False)
+        self.assertIn("acta.md", text)
+
+    def test_write_skill_needs_typed_confirmation_then_runs(self):
+        folder = Path(self._tmp.name) / "nueva"
+        folder.mkdir()
+        command = commands.AuraCommand(
+            commands.SKILL_RUN, "knowledge_add_folder",
+            payload=json.dumps({"path": str(folder)}))
+        text, _spoken = self.app._run_aura_command(command, False)
+        self.assertIn("Escribe «sí»", text)
+        self.assertIsNotNone(self.app._pending_skill_confirm)
+        self.assertFalse(self.app._knowledge_index_obj.folders())
+        self.app._resolve_skill_confirm("sí")
+        self.assertTrue(self.app._knowledge_index_obj.folders())
+
+    def test_unknown_skill_json_shape_is_rejected(self):
+        command = commands.AuraCommand(commands.SKILL_RUN, "knowledge_search",
+                                       payload='["no", "objeto"]')
+        text, _spoken = self.app._run_aura_command(command, False)
+        self.assertIn("objeto JSON", text)
+
+
+class SkillConfirmationVoiceTests(unittest.TestCase):
+    """La voz nunca confirma una skill que escribe."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.app = make_app(Path(self._tmp.name))
+        self.app.narrator = None
+        self.app.tts = None
+        self.app.window = None
+        self.app._typing_until = 0.0
+        self.app.SETTINGS_COMMANDS = frozenset()
+        self.app.brain = SimpleNamespace(
+            llm=None,
+            secret_command=lambda *a: SimpleNamespace(
+                handled=False, thread_needed=False, message=""),
+            remember=lambda *a: None)
+        self.app._pending_skill_confirm = ("knowledge_add_folder", 9e9)
+
+    def tearDown(self):
+        try:
+            self.app._knowledge_index_obj.close()
+        except Exception:
+            pass
+        self._tmp.cleanup()
+
+    def test_voice_cannot_confirm_a_skill(self):
+        self.app.handle_user_text("sí", voice=True)
+        self.assertIn("confirmación escrita", self.app._messages[-1][1])
+        self.assertIsNotNone(self.app._pending_skill_confirm)
 
 
 class PendingConfirmationTests(unittest.TestCase):

@@ -16,6 +16,10 @@ from dataclasses import dataclass
 from unicodedata import combining, normalize as _unicodedata_normalize
 
 SKILLS = "skills"
+SKILL_RUN = "skill_run"
+RESEARCH = "research"
+AGENT = "agent"
+HELP = "help"
 KNOWLEDGE_ADD = "knowledge_add"
 KNOWLEDGE_SEARCH = "knowledge_search"
 KNOWLEDGE_FOLDERS = "knowledge_folders"
@@ -43,6 +47,8 @@ class AuraCommand:
     kind: str
     arg: str = ""
     original: str = ""
+    #: JSON literal de argumentos para ``SKILL_RUN`` (vacío = ninguno).
+    payload: str = ""
 
     @property
     def typed_only(self) -> bool:
@@ -73,6 +79,29 @@ _SKILLS = re.compile(
     r"^(?:que|cuales)\s+(?:skills|habilidades)\s+(?:tienes|hay)\b"
     r"|^lista\s+(?:tus\s+)?(?:skills|habilidades)\b"
     r"|^(?:tus|las)\s+skills\b$")
+
+_HELP = re.compile(
+    r"^(?:ayuda|comandos|que\s+puedes\s+hacer|que\s+sabes\s+hacer)\b")
+
+#: «usa la skill web_summarize con {"url": ...}» — el JSON se lee del texto
+#: ORIGINAL (las claves y los valores distinguen mayúsculas).
+_SKILL_RUN_RAW = re.compile(
+    r"^\s*(?:usa|usar|ejecuta|ejecutar|corre|lanza)\s+"
+    r"(?:la\s+|el\s+)?(?:skill|habilidad)\s+"
+    r"([\w\-./]+)\s*"
+    r"(?:(?:con|usando|para|sobre)\s+|:\s*)?"
+    r"(.*)$",
+    re.IGNORECASE | re.DOTALL)
+
+_RESEARCH_RAW = re.compile(
+    r"^\s*(?:(?:investiga|investigar)\s+a\s+fondo|investigacion\s+profunda|"
+    r"investigación\s+profunda)\s*"
+    r"(?:(?:sobre|de|acerca\s+de)\s+)?(.+?)\s*$",
+    re.IGNORECASE | re.DOTALL)
+
+_AGENT_RAW = re.compile(
+    r"^\s*(?:agente|modo\s+agente)\s*[:,]?\s+(.+?)\s*$",
+    re.IGNORECASE | re.DOTALL)
 
 _SEARCH = re.compile(
     r"^(?:busca|buscame|consulta)\s+en\s+(?:mi|el)\s+"
@@ -139,6 +168,20 @@ def parse(text: str) -> AuraCommand | None:
         return AuraCommand(JARVIS_MODE_STATUS, "", raw)
     if _SKILLS.search(flat):
         return AuraCommand(SKILLS, "", raw)
+    if _HELP.match(flat):
+        return AuraCommand(HELP, "", raw)
+    skill_match = _SKILL_RUN_RAW.match(body)
+    if skill_match is not None:
+        skill_id = skill_match.group(1).strip()
+        rest = skill_match.group(2).strip()
+        return AuraCommand(SKILL_RUN, skill_id, raw, rest)
+    research_match = _RESEARCH_RAW.match(body)
+    if research_match is not None:
+        return AuraCommand(RESEARCH, _strip_quotes(research_match.group(1)),
+                           raw)
+    agent_match = _AGENT_RAW.match(body)
+    if agent_match is not None:
+        return AuraCommand(AGENT, _strip_quotes(agent_match.group(1)), raw)
     if _CLEAR.search(flat):
         return AuraCommand(KNOWLEDGE_CLEAR, "", raw)
     if _FOLDERS.search(flat):

@@ -42,8 +42,24 @@ class SettingsTests(unittest.TestCase):
         settings.set("llm", {"provider": "groq"})
         raw = config.settings_path().read_text(encoding="utf-8")
         data = json.loads(raw)
-        for key in ("api_key", "token", "secret", "password"):
-            self.assertNotIn(key, json.dumps(data).lower(), key)
+        # Se miran NOMBRES de clave, no el texto entero: un ajuste legítimo
+        # como `agent_max_tokens` contiene "token" y no es una credencial.
+        forbidden = {"api_key", "token", "secret", "password"}
+        suffixes = ("_api_key", "_token", "_secret", "_password")
+
+        def names(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    yield str(key).lower()
+                    yield from names(item)
+            elif isinstance(value, list):
+                for item in value:
+                    yield from names(item)
+
+        for name in names(data):
+            self.assertNotIn(name, forbidden, name)
+            self.assertFalse(name.endswith(suffixes),
+                             f"credencial en settings.json: {name}")
 
 
 class DiscoveryTests(unittest.TestCase):

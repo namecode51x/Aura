@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import json
 import logging
 import os
 import re
@@ -28,7 +29,6 @@ from aura import config, db, dates_es, events as events_mod, hotkey, launcher, \
     memory, narration as narration_mod, presence as presence_mod, proactive as \
     proactive_mod, prompt, pronunciation as pronunciation_mod, router, \
     screen as screen_mod, skill_registry, \
-    jarvis as jarvis_mod, \
     spotaut, spotify_api as spotify_api_mod, \
     spotify_library as spotify_library_mod, \
     spotify_play as spotify_play_mod, spotify_uia as spotify_uia_mod, \
@@ -52,6 +52,11 @@ VOICE_ECHO_GUARD_S = 0.6
 # micrófono: el streaming habla por frases y no queremos que el oído se
 # despierte en el hueco entre una y otra.
 VOICE_RESUME_DELAY_S = 0.9
+
+#: Skills que el comando «agente <tarea>» puede usar: solo lectura y consulta.
+#: Nunca incluye escritura, tareas, archivos, apps ni permisos.
+AGENT_SKILLS = ("knowledge_search", "web_search", "web_fetch",
+                "web_summarize", "system_info")
 
 
 def clean_music_query(query: str) -> str:
@@ -281,9 +286,10 @@ class AuraApp:
             memory_store=self.memory, secret_store=self.secrets,
             settings=self.settings)
         self.updater = updater_mod.Updater(self)
-        # Modo Jarvis (OpenJarvis vendorizado): el puente se crea perezoso.
-        self._jarvis_bridge_obj = None
-        self._jarvis_lock = threading.Lock()
+        # Confirmación pendiente de una skill de riesgo: la resuelve el
+        # SkillExecutor de Aura y NUNCA se concede solo por voz.
+        self._pending_skill_confirm = None
+        self._aura_runtime_obj = None
 
         self.hotkey_worker = None
         self.voice_hotkey_worker = None
@@ -1406,6 +1412,31 @@ class AuraApp:
                 return
             self._pending_aura_confirm = None
 
+        # Confirmación pendiente de una skill (riesgo alto o escritura): se
+        # resuelve escribiendo «sí»/«no». Por voz NUNCA se confirma.
+        pending_skill = getattr(self, "_pending_skill_confirm", None)
+        if pending_skill is not None:
+            if time.monotonic() >= pending_skill[1]:
+                self._pending_skill_confirm = None
+            else:
+                answer = prompt.normalize(cleaned)
+                if voice:
+                    self._chat_message(
+                        "aura",
+                        "Eso necesita confirmación escrita, no por voz. "
+                        "Escribe «sí» o «no» en el chat.")
+                    return
+                if answer in {"si", "si confirmo", "confirmo", "dale",
+                              "adelante", "no", "no gracias", "mejor no",
+                              "cancela"}:
+                    self._pending_skill_confirm = None
+                    self._chat_message("user", cleaned)
+                    threading.Thread(
+                        target=self._resolve_skill_confirm, args=(cleaned,),
+                        name="aura-skill-confirm", daemon=True).start()
+                    return
+                self._pending_skill_confirm = None
+
         aura_command = aura_commands.parse(cleaned)
         if aura_command is not None:
             self._audit(
@@ -1524,24 +1555,6 @@ class AuraApp:
                                  name="aura-update", daemon=True).start()
             else:
                 self._finish_update_step(update)
-            return
-
-        # Modo Jarvis (OpenJarvis): sus patrones son deliberadamente
-        # específicos y van ANTES del router porque el router viejo también
-        # reclama «investiga a fondo», «busca en mi conocimiento» y
-        # «revoca los permisos de jarvis». Con Jarvis primero, esas frases
-        # llegan al agente correcto. «abre brave», «investiga sobre X»,
-        # «revoca todo» y el resto de Aura NO matchean aquí (hay tests).
-        jarvis_command = jarvis_mod.parse_command(cleaned)
-        if jarvis_command is not None:
-            self._audit(
-                "intent_decision",
-                f"intent=jarvis_{jarvis_command.kind} decision=fast_path")
-            self.brain.remember(
-                cleaned, f"Pedido al modo Jarvis ({jarvis_command.kind}).")
-            threading.Thread(target=self._execute_jarvis,
-                             args=(jarvis_command,),
-                             name="aura-jarvis", daemon=True).start()
             return
 
         command = router.route(cleaned)
@@ -5777,31 +5790,7 @@ class AuraApp:
             return
         self._chat_message("aura", text.replace("*", "").strip())
 
-    # -- modo Jarvis (OpenJarvis dentro de AURA) -----------------------------
-    def _jarvis(self):
-        """Puente único y perezoso (no importa OpenJarvis si no se usa)."""
-        with self._jarvis_lock:
-            if self._jarvis_bridge_obj is None:
-                bridge = jarvis_mod.get_bridge(self.settings, self.secrets)
-                bridge.attach_runtime(
-                    list_tasks=self._jarvis_list_tasks,
-                    add_task=self._jarvis_add_task,
-                    complete_task=self._jarvis_complete_task,
-                    remember=self._jarvis_remember,
-                    search_memory=self._jarvis_search_memory,
-                    launch_app=self._jarvis_launch_app,
-                    speak=self._jarvis_speak_tool,
-                )
-                self._jarvis_bridge_obj = bridge
-            return self._jarvis_bridge_obj
-
-    def _jarvis_progress(self, detail: str) -> None:
-        try:
-            self.set_status("Jarvis: " + (detail or "trabajando")[:60])
-        except Exception:
-            pass
-
-    # -- comandos propios de Aura (skills, indice, modo Jarvis) ------------
+    # -- comandos propios de Aura (skills e indice de conocimiento) ---------
     def _aura_knowledge(self):
         """Indice local perezoso: no abre SQLite hasta el primer comando."""
         if getattr(self, "_knowledge_index_obj", None) is None:
@@ -5846,6 +5835,14 @@ class AuraApp:
         kind = command.kind
         if kind == aura_commands.SKILLS:
             return self._aura_skills_text()
+        if kind == aura_commands.HELP:
+            return self._aura_help_text()
+        if kind == aura_commands.SKILL_RUN:
+            return self._run_skill_command(command, voice)
+        if kind == aura_commands.RESEARCH:
+            return self._run_research_command(command)
+        if kind == aura_commands.AGENT:
+            return self._run_agent_command(command)
         if kind == aura_commands.KNOWLEDGE_ADD:
             if voice:
                 return ("Eso no se aprueba por voz: escríbelo en el chat y te "
@@ -5945,202 +5942,209 @@ class AuraApp:
             lines.append(f"- {manifest.name} ({skill_id}, riesgo "
                          f"{manifest.risk_level})")
         text = (f"Tengo {len(lines)} skills disponibles:\n" + "\n".join(lines)
-                + "\nDi «usa la skill <id>» con los datos para ejecutar una.")
+                + "\nDi «usa la skill <id> con {json}», «investiga a fondo "
+                "<tema>» o «agente <tarea>».")
         return (text, f"Tengo {len(lines)} skills disponibles.")
 
-    def _execute_jarvis(self, command) -> None:
-        """Corre un comando Jarvis en su hilo y responde hablado."""
-        self._bar_thinking(True)
-        self.db.audit("jarvis", f"kind={command.kind}")
+    # -- skills nativas de Aura (chat y voz) --------------------------------
+    def _skill_context(self) -> dict:
+        """Servicios reales de ESTA app para las skills (sin duplicar nada)."""
+        executor = getattr(self, "skill_executor", None)
+        data = {
+            "llm_client": getattr(self.brain, "llm", None),
+            "aura_runtime": self._aura_runtime(),
+            "knowledge_index": self._aura_knowledge(),
+        }
+        if executor is not None:
+            data["skill_registry"] = executor.registry
+            data["skill_executor"] = executor
+        return data
+
+    def _aura_runtime(self):
+        """Runtime perezoso de tareas/notas con la DB y settings de la app."""
+        if getattr(self, "_aura_runtime_obj", None) is None:
+            from aura import skill_runtime
+
+            self._aura_runtime_obj = skill_runtime.Runtime(
+                db=self.db, settings=self.settings, secrets=self.secrets,
+                task_store=self.tasks, sync=self.integration_sync)
+        return self._aura_runtime_obj
+
+    def _skill_executor(self):
+        executor = getattr(self, "skill_executor", None)
+        if executor is None:
+            raise RuntimeError("El registro de skills no está disponible.")
+        return executor
+
+    def _run_skill(self, skill_id: str, arguments: dict) -> tuple[str, str]:
+        """Pide una skill al executor: permisos, topes, auditoría y eventos."""
         try:
-            text, spoken, speak = self._run_jarvis_command(command)
-        except Exception as exc:              # nunca rompe el hilo de la app
-            self.log.warning("comando jarvis falló", exc_info=True)
-            text = ("El modo Jarvis falló: " + type(exc).__name__ + ": "
-                    + str(exc)[:300])
-            spoken = "El modo Jarvis falló, revisa el log."
-            speak = True
+            outcome = self._skill_executor().request(
+                skill_id, arguments, context_data=self._skill_context())
+        except skill_registry.SkillValidationError as exc:
+            if "unregistered skill" in str(exc):
+                return (f"No existe la skill «{skill_id}». Di «qué skills "
+                        "tienes» para ver el catálogo.",
+                        "Esa skill no existe.")
+            return (f"Los datos de «{skill_id}» no son válidos: {exc}",
+                    "Los datos de esa skill no son válidos.")
+        except KeyError:
+            return (f"No existe la skill «{skill_id}». Di «qué skills tienes» "
+                    "para ver el catálogo.",
+                    "Esa skill no existe.")
+        if outcome.status == "confirmation_required":
+            self._pending_skill_confirm = (skill_id, time.monotonic() + 45.0)
+            return (outcome.summary + "\nEscribe «sí» para confirmarla o "
+                    "«no» para cancelar (por voz no se confirma).",
+                    "Necesito que lo confirmes por escrito.")
+        return self._format_skill_outcome(outcome)
+
+    def _resolve_skill_confirm(self, text: str) -> None:
+        self._bar_thinking(True)
+        try:
+            outcome = self._skill_executor().confirm_latest(
+                text, context_data=self._skill_context())
+            reply, spoken = self._format_skill_outcome(outcome)
+        except Exception:
+            self.log.warning("confirmación de skill falló", exc_info=True)
+            reply, spoken = ("No pude confirmar esa acción; el detalle quedó "
+                             "en el registro.", "No pude confirmar eso.")
         finally:
             self._bar_thinking(False)
+        self._chat_message("aura", reply, say_text=spoken or None)
+
+    def _format_skill_outcome(self, outcome) -> tuple[str, str]:
+        result = outcome.result
+        status = outcome.status
+        if status in ("completed", "awaiting_approval"):
+            text = (result.summary if result is not None else outcome.summary)
+            if result is not None and result.evidence:
+                lines = [str(item)[:400] for item in result.evidence[:6]]
+                text += "\n" + "\n".join("- " + line for line in lines)
+            if status == "awaiting_approval":
+                text += ("\n(Ojo: está hecho, pero requiere que TÚ decidas "
+                         "algo; no envié ni publiqué nada.)")
+            return text, self._spoken(text, 3)
+        if status == "unverified":
+            text = ("Lo ejecuté, pero no pude verificarlo: "
+                    + (result.summary if result is not None
+                       else outcome.summary))
+            return text, self._spoken(text, 2)
+        reason = (result.summary if result is not None else outcome.summary)
+        friendly = {
+            "denied": "Me falta un permiso para eso",
+            "disabled": "Esa habilidad está desactivada",
+            "timeout": "Se agotó el tiempo de esa habilidad",
+            "cancelled": "Cancelé esa acción",
+            "expired": "La confirmación venció",
+            "rejected": "La confirmación no coincidió",
+            "declined": "No hice nada",
+            "no_pending": "No había nada pendiente",
+            "failed": "No pude completar eso",
+        }.get(status, "No pude completar eso")
+        text = f"{friendly}: {reason}"
+        return text, self._spoken(friendly + ".", 2)
+
+    def _run_skill_command(self, command, voice: bool) -> tuple[str, str]:
+        self._chat_message("system", f"Skill: {command.arg}")
+        raw = (command.payload or "").strip()
+        if not raw:
+            arguments: dict = {}
+        else:
             try:
-                self.set_status("Atajo: " + self.settings.get("hotkey"))
-            except Exception:
-                pass
-        if text:
-            self._chat_message("aura", text, say_text=spoken or None,
-                               speak=speak)
+                arguments = json.loads(raw)
+            except (ValueError, TypeError):
+                return ("Necesito los datos en JSON, por ejemplo:\n"
+                        "usa la skill web_summarize con "
+                        "{\"url\": \"https://ejemplo.com\"}",
+                        "No entendí los datos de esa skill.")
+            if not isinstance(arguments, dict):
+                return ("Los datos de la skill deben ser un objeto JSON {...}.",
+                        "Los datos deben ser un objeto JSON.")
+        return self._run_skill(command.arg, arguments)
 
-    def _run_jarvis_command(self, command) -> tuple[str, str, bool]:
-        bridge = self._jarvis()
-        kind = command.kind
+    def _run_research_command(self, command) -> tuple[str, str]:
+        topic = (command.arg or "").strip()
+        if len(topic) < 3:
+            return ("Dime qué quieres investigar: «investiga a fondo <tema>».",
+                    "Dime qué investigo.")
+        self._chat_message("system", f"Investigación profunda: {topic}")
+        return self._run_skill("deep_research",
+                               {"question": topic, "max_sources": 4})
 
-        if kind == jarvis_mod.STATUS:
-            text = bridge.describe_status()
-            return text, self._spoken(text, 3), True
-        if kind == jarvis_mod.AGENTS:
-            text = bridge.describe_agents()
-            return text, self._spoken(text, 3), True
-        if kind == jarvis_mod.SKILLS:
-            text = bridge.describe_skills()
-            return text, self._spoken(text, 3), True
-        if kind == jarvis_mod.HELP:
-            text = "\n".join(jarvis_mod.HELP_LINES)
-            return text, ("El modo Jarvis usa agentes con herramientas, "
-                          "skills y conocimiento local. Di «ayuda de "
-                          "jarvis» para ver los comandos."), True
-        if kind == jarvis_mod.GRANTS:
-            return self._jarvis_permissions(bridge, command.payload)
-        if kind == jarvis_mod.SKILL_RUN:
-            self._jarvis_progress(f"skill {command.payload}")
-            run = bridge.run_skill(command.payload, command.arguments,
-                                   progress=self._jarvis_progress)
-            return self._jarvis_result(run)
-        if kind == jarvis_mod.KNOWLEDGE_INDEX:
-            self._jarvis_progress("indexando")
-            run = bridge.index_path(command.payload)
-            return self._jarvis_result(run)
-        if kind == jarvis_mod.KNOWLEDGE_SEARCH:
-            self._jarvis_progress("buscando en tu conocimiento")
-            run = bridge.search_knowledge(command.payload)
-            return self._jarvis_result(run)
-        if kind == jarvis_mod.RESEARCH:
-            self._chat_message(
-                "system", f"Investigación profunda: {command.payload}")
-            run = bridge.research(command.payload,
-                                  progress=self._jarvis_progress)
-            return self._jarvis_result(run)
-        if kind == jarvis_mod.AGENT:
-            self._chat_message("system", f"Modo Jarvis: {command.payload}")
-            run = bridge.run_agent(command.payload, "orchestrator",
-                                   progress=self._jarvis_progress)
-            return self._jarvis_result(run)
-        return ("No entendí ese comando de Jarvis.", "", False)
+    def _run_agent_command(self, command) -> tuple[str, str]:
+        task = (command.arg or "").strip()
+        if not task:
+            return ("Dime la tarea: «agente <tarea>». La tarea puede usar "
+                    "solo skills de lectura.", "Dime la tarea.")
+        return self._run_agent_task(task)
 
-    def _jarvis_result(self, run) -> tuple[str, str, bool]:
-        self.db.audit(
-            "jarvis_run",
-            f"agent={getattr(run, 'agent', '')} ok={run.ok} "
-            f"tools={','.join(getattr(run, 'tools_used', []) or [])[:200]}")
-        if not run.ok:
-            message = run.error or "El agente no pudo terminar."
-            return ("Jarvis no pudo terminar: " + message,
-                    "No pude terminar eso: " + self._spoken(message, 2), True)
-        text = (run.content or "Listo.").strip()
-        used = list(getattr(run, "tools_used", []) or [])
-        if used:
-            text += "\n(Escrito con Jarvis; herramientas: " \
-                    + ", ".join(used[:12]) + ")"
-        return text, self._spoken(run.content or "Listo.", 3), True
+    def _run_agent_task(self, task: str) -> tuple[str, str]:
+        """Bucle de agente acotado sobre skills de SOLO LECTURA registradas."""
+        executor = getattr(self, "skill_executor", None)
+        if executor is None:
+            return ("El registro de skills no está disponible.",
+                    "No tengo skills cargadas.")
+        allowed = [skill for skill in AGENT_SKILLS
+                   if skill in executor.registry.manifests]
+        if not allowed:
+            return ("No hay skills de lectura registradas para el agente.",
+                    "No tengo skills para eso.")
+        from aura.agent import AgentCaps, AgentLoop
 
-    def _jarvis_permissions(self, bridge, payload: str) -> tuple[str, str, bool]:
-        """Permisos propios de Jarvis, con la misma filosofía de Aura."""
-        from aura.jarvis.bridge import (
-            GRANT_JARVIS_FILES, GRANT_JARVIS_SHELL)
+        try:
+            caps = AgentCaps(
+                max_steps=int(self.settings.get("agent_max_steps", 6)),
+                max_llm_calls=int(self.settings.get("agent_max_calls", 8)),
+                max_seconds=float(self.settings.get("agent_max_seconds", 70.0)),
+                max_tokens=int(self.settings.get("agent_max_tokens", 14000)),
+            )
+        except (TypeError, ValueError):
+            caps = AgentCaps()
+        self._chat_message("system", f"Agente: {task}")
+        loop = AgentLoop(executor.registry, executor, self.brain.llm,
+                         event_bus=self.events, caps=caps, audit=self._audit)
+        run = loop.run(task, allowed)
+        if run.status == "needs_confirmation":
+            self._pending_skill_confirm = ("agente", time.monotonic() + 45.0)
+            return ((run.reply or "Necesito confirmación.")
+                    + "\nEscribe «sí» o «no» (por voz no se confirma).",
+                    "Necesito que lo confirmes por escrito.")
+        if run.status == "cancelled":
+            return ("Cancelé la tarea.", "Cancelé la tarea.")
+        if run.status == "exhausted":
+            text = "Me detuve: " + (run.error or "se agotó un límite") + "."
+            if run.reply and run.reply != run.error:
+                text += "\n" + run.reply
+            return text, "Me detuve por un límite."
+        if run.status != "completed":
+            return ("No pude completar la tarea: " + (run.error or "error"),
+                    "No pude completar la tarea.")
+        text = run.reply or "Terminé."
+        if run.steps:
+            text += "\nPasos: " + ", ".join(
+                f"{step.skill_id} ({step.status})" for step in run.steps)
+        if not run.all_verified:
+            text = ("No pude verificar todos los pasos; esto es lo que tengo:\n"
+                    + text)
+        return text, self._spoken(text, 3)
 
-        if payload == "status" or not payload:
-            text = bridge.describe_grants()
-            return text, self._spoken(text, 3), True
-        if payload == "revoke":
-            grants = self._grants()
-            for perm in (GRANT_JARVIS_SHELL, GRANT_JARVIS_FILES):
-                grants = access.revoke(grants, perm)
-            self.settings.set("grants", grants)
-            bridge.refresh_grants()
-            self.db.audit("revoke", "jarvis_shell,jarvis_files")
-            text = ("Listo: Jarvis vuelve a solo lectura, red y memoria. "
-                    "Ya no puede tocar tu terminal ni escribir archivos.")
-            return text, text, True
-        if payload == "shell":
-            self.settings.set(
-                "grants", access.grant(self._grants(), GRANT_JARVIS_SHELL))
-            bridge.refresh_grants()
-            self.db.audit("grant", GRANT_JARVIS_SHELL)
-            text = ("Listo: Jarvis puede usar la terminal y ejecutar código "
-                    "en tu PC. Cada uso queda auditado. «revoca los permisos "
-                    "de jarvis» lo apaga.")
-            return text, text, True
-        if payload == "files":
-            self.settings.set(
-                "grants", access.grant(self._grants(), GRANT_JARVIS_FILES))
-            bridge.refresh_grants()
-            self.db.audit("grant", GRANT_JARVIS_FILES)
-            text = ("Listo: Jarvis puede escribir y modificar archivos de tu "
-                    "PC. «revoca los permisos de jarvis» lo apaga.")
-            return text, text, True
-        return ("Permiso de Jarvis no reconocido.", "", False)
-
-    # -- hooks de las tools nativas de Aura para Jarvis ----------------------
-    def _jarvis_list_tasks(self):
-        return [
-            {"title": task.title, "due_display": task.due_display,
-             "due_utc": task.due_utc}
-            for task in self.tasks.list_pending()
+    def _aura_help_text(self) -> tuple[str, str]:
+        lines = [
+            "Comandos de Aura:",
+            "  - qué skills tienes",
+            "  - usa la skill <id> con {json}",
+            "  - investiga a fondo <tema>",
+            "  - agente <tarea>",
+            "  - indexa la carpeta <ruta> / re-indexa / qué carpetas tengo",
+            "  - busca en mi conocimiento sobre <tema>",
+            "  - quita la carpeta <ruta> / borra el índice",
+            "  - activa el modo Jarvis / desactívalo",
+            "Las carpetas, los permisos y el borrado del índice exigen una "
+            "frase escrita de confirmación; por voz no se conceden.",
         ]
-
-    def _jarvis_add_task(self, title: str, due_text: str) -> dict:
-        raw = f"{title} {due_text}".strip()
-        due, cleaned = dates_es.parse_due(raw, self.settings.get("timezone"))
-        final_title = (cleaned.strip(" ,;.") or title).strip()
-        iso, has_time, display = due.as_row()
-        task = self.tasks.create_raw(
-            final_title, due_utc=iso, has_time=bool(has_time),
-            due_display=display)
-        self.db.audit("jarvis_task", f"task_id={task.id} title={task.title}")
-        return {"title": task.title, "due_display": task.due_display,
-                "id": task.id}
-
-    def _jarvis_complete_task(self, query: str) -> dict:
-        try:
-            task = self.tasks.unique_match(query)
-        except tasks.AmbiguousMatch as exc:
-            options = ", ".join(t.title for t in exc.tasks) if exc.tasks else ""
-            return {"ok": False,
-                    "message": f"Hay varias tareas que coinciden: {options}."}
-        if task is None:
-            return {"ok": False,
-                    "message": f"No encontré una tarea pendiente con «{query}»."}
-        done = self.tasks.complete(task.id)
-        ok = done.status == "completed"
-        return {"ok": ok,
-                "message": (f"Marqué «{done.title}» como completada." if ok
-                            else f"No pude completar «{done.title}».")}
-
-    def _jarvis_remember(self, content: str) -> dict:
-        try:
-            item_id, created = self.memory.remember(content)
-        except ValueError as exc:
-            return {"message": str(exc)}
-        return {"message": (f"Guardado en tu memoria (#{item_id})."
-                            if created else "Ya lo tenía guardado.")}
-
-    def _jarvis_search_memory(self, query: str):
-        items = self.memory.search_items(query, limit=8)
-        return [f"[{item.kind}] {item.content}" for item in items]
-
-    def _jarvis_launch_app(self, name: str) -> str:
-        if self.apps.resolve(name) is None:
-            if access.is_granted(self._grants(), access.GRANT_OPEN_APPS_FULL):
-                shortcut = self.apps.find_installed_app(name)
-                if shortcut:
-                    self.apps.launch_path(shortcut)
-                    self.db.audit("jarvis_launch", f"app={name} full")
-                    return f"Abriendo {name}."
-            raise launcher.LauncherError(
-                f"«{name}» no está en mi lista de apps. Puedes decir "
-                "«permite abrir todo» para que abra cualquier app.")
-        result = self.apps.launch(name)
-        ok = bool(result.get("ok"))
-        self.db.audit("jarvis_launch", f"app={name} ok={ok}")
-        if not ok:
-            raise launcher.LauncherError(
-                f"Intenté abrir {name} pero no confirmé que arrancara.")
-        return f"Abriendo {name}."
-
-    def _jarvis_speak_tool(self, text: str) -> str:
-        if self.tts.muted:
-            return "La voz está silenciada; no dije nada."
-        self.tts.say(self._spoken(text, max_sentences=2))
-        return "Dicho."
+        text = "\n".join(lines)
+        return text, "Te leo los comandos en el chat."
 
     # -- misc -------------------------------------------------------------
     def _say_greeting(self) -> None:

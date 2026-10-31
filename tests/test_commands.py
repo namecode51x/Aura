@@ -70,6 +70,44 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(commands.parse("   "))
 
 
+class NativeSkillCommandParseTests(unittest.TestCase):
+    """El chat lleva skills, investigación y agente al executor de Aura."""
+
+    def test_skill_run_keeps_id_and_json(self):
+        command = commands.parse(
+            'usa la skill web_summarize con {"url": "https://ejemplo.com"}')
+        self.assertEqual(command.kind, commands.SKILL_RUN)
+        self.assertEqual(command.arg, "web_summarize")
+        self.assertEqual(command.payload, '{"url": "https://ejemplo.com"}')
+
+    def test_skill_run_without_arguments(self):
+        command = commands.parse("ejecuta la skill system_info")
+        self.assertEqual(command.kind, commands.SKILL_RUN)
+        self.assertEqual(command.arg, "system_info")
+        self.assertEqual(command.payload, "")
+
+    def test_research_command(self):
+        for text in ("investiga a fondo la ley de IA de la UE",
+                     "investigación profunda sobre el clima"):
+            command = commands.parse(text)
+            self.assertIsNotNone(command, text)
+            self.assertEqual(command.kind, commands.RESEARCH, text)
+            self.assertTrue(command.arg, text)
+
+    def test_research_does_not_hijack_plain_investiga(self):
+        self.assertIsNone(commands.parse("investiga sobre Python"))
+
+    def test_agent_command(self):
+        command = commands.parse("agente busca en mis notas el presupuesto")
+        self.assertEqual(command.kind, commands.AGENT)
+        self.assertEqual(command.arg, "busca en mis notas el presupuesto")
+
+    def test_help_command(self):
+        self.assertEqual(commands.parse("ayuda").kind, commands.HELP)
+        self.assertEqual(commands.parse("qué puedes hacer").kind,
+                         commands.HELP)
+
+
 class PersonaTests(unittest.TestCase):
     def test_off_by_default_leaves_prompt_untouched(self):
         self.assertEqual(commands.persona_for(None, False), None)

@@ -653,6 +653,12 @@ class FocusRefollowTests(unittest.TestCase):
         win = Win(on_submit=None)
         win.open_bar()
         self.app.processEvents()
+        # `open_bar` instala el hook GLOBAL de ratón: si el usuario hace clic
+        # en cualquier sitio durante los ~350 ms que dura el test, la barra se
+        # cierra y esta prueba de FOCO se vuelve intermitente. Las reglas del
+        # guard de clic tienen sus propios tests deterministas (ClickGuardTests)
+        # llamando a `_click_guard_hit` sin hook del sistema.
+        win._remove_click_guard()
         return win
 
     def _send_activation_change(self, win):

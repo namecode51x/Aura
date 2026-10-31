@@ -114,17 +114,15 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "open_apps_full": False,
         "screen_vision": False,
         "screen_watch": False,
-        # Modo Jarvis (OpenJarvis): terminal/escritura apagadas por defecto.
-        "jarvis_shell": False,
-        "jarvis_files": False,
     },
     "screen_watch_seconds": 8.0,        # cada cuanto mira el modo vigia
 
-    # ---- cerebros de agente (OpenJarvis dentro de Aura) --------------------
-    # Vacio: se elige solo segun el proveedor con clave (Groq u OpenRouter).
-    # Formatos: "openai/gpt-oss-120b" o "openrouter:openai/gpt-4o-mini".
-    "jarvis_model": "",
-    "jarvis_max_turns": 8,              # pasos maximos del agente (1..20)
+    # ---- agente acotado (aura/agent.py) -----------------------------------
+    # Topes duros por tarea: el agente se detiene y lo dice al alcanzarlos.
+    "agent_max_steps": 6,               # pasos maximos por tarea
+    "agent_max_calls": 8,               # llamadas maximas al modelo
+    "agent_max_seconds": 70,            # tiempo maximo por tarea
+    "agent_max_tokens": 14000,          # presupuesto de tokens por tarea
     # ---- cerebro ------------------------------------------------------------
     "llm_streaming": True,              # hablar la primera frase mientras el cerebro escribe
     # ---- animacion de audio (overlay sin ventana) ---------------------------

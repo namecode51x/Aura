@@ -19,17 +19,12 @@ from __future__ import annotations
 GRANT_OPEN_APPS_FULL = "open_apps_full"
 GRANT_SCREEN_VISION = "screen_vision"
 GRANT_SCREEN_WATCH = "screen_watch"
-# Permisos del modo Jarvis (OpenJarvis): apagados por defecto.
-GRANT_JARVIS_SHELL = "jarvis_shell"
-GRANT_JARVIS_FILES = "jarvis_files"
 
 # Orden humano para avisos / 'estado de permisos'.
 GRANT_LABELS = {
     GRANT_OPEN_APPS_FULL: "abrir cualquier app o ruta de tu PC",
     GRANT_SCREEN_VISION: "ver tu pantalla (captura + descripción con IA)",
     GRANT_SCREEN_WATCH: "mirar tu pantalla en vivo (cambia y te aviso)",
-    GRANT_JARVIS_SHELL: "Jarvis: usar la terminal y ejecutar código",
-    GRANT_JARVIS_FILES: "Jarvis: escribir y modificar archivos",
 }
 
 COPY_GRANTEE = {
@@ -43,13 +38,6 @@ COPY_GRANTEE = {
     GRANT_SCREEN_WATCH:
         "Listo: modo vigía activo. Se queda mirando y te avisa cuando la "
         "pantalla cambia de verdad. 'deja de mirar' lo apaga.",
-    GRANT_JARVIS_SHELL:
-        "Listo: el modo Jarvis puede usar la terminal y ejecutar código. "
-        "Cada uso queda en tu log local y 'revoca los permisos de jarvis' "
-        "lo apaga.",
-    GRANT_JARVIS_FILES:
-        "Listo: el modo Jarvis puede escribir y modificar archivos. "
-        "Puedes revocarlo cuando quieras.",
 }
 
 COPY_REVOKED = {
@@ -60,10 +48,6 @@ COPY_REVOKED = {
         "Ya no miro tu pantalla, ni a petición ni en vivo.",
     GRANT_SCREEN_WATCH:
         "Modo vigía apagado: me quedo con la vista en mi asunto.",
-    GRANT_JARVIS_SHELL:
-        "Jarvis ya no puede usar la terminal ni ejecutar código.",
-    GRANT_JARVIS_FILES:
-        "Jarvis ya no puede escribir ni modificar archivos.",
 }
 
 

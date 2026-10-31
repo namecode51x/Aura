@@ -1125,6 +1125,9 @@ busca en mi conocimiento sobre X   ·  resultados con ruta y fecha (evidencia)
 re-indexa                          ·  vuelve a indexar lo aprobado
 quita la carpeta <ruta>            ·  pide frase ESCRITA
 borra el índice                    ·  pide frase ESCRITA
+usa la skill <id> con {json}       ·  ejecuta una skill registrada (topes + auditoría)
+investiga a fondo <tema>           ·  deep_research con citas verificadas
+agente <tarea>                     ·  bucle acotado sobre skills de solo lectura
 activa / desactiva el modo Jarvis  ·  persona formal de mayordomo
 ```
 
@@ -1138,9 +1141,19 @@ nunca concede un permiso.
 añade al prompt de personalidad una instrucción de mayordomo («señor»,
 español correcto, sin repetir tu frase). No cambia permisos ni herramientas.
 
-El comando `usa la skill <id> con <datos>` y la ejecución de skills desde el
-chat siguen pasando por el puente Jarvis heredado hasta la Etapa 3, cuando se
-sustituya por el registro de Aura.
+`usa la skill <id> con {json}`, `investiga a fondo <tema>` y `agente <tarea>`
+usan el **mismo** registro de skills y el mismo `SkillExecutor` de Aura que el
+resto de la app: manifiestos con esquemas estrictos, niveles de riesgo,
+confirmación escrita para lo que escribe, auditoría y eventos de narración. No
+hay un segundo registro ni un adaptador que ejecute código ajeno.
+
+## Reconocimientos
+
+El diseño de estas capacidades (bucle de agente acotado, investigación con
+citas, índice local, skills de notas/correo) se inspiró en las ideas públicas de
+**OpenJarvis** (Apache-2.0). El código de este repositorio es una
+reimplementación propia: no se copió código de OpenJarvis y no queda ninguna
+parte suya en tiempo de ejecución.
 
 ## Roadmap de fases siguientes (mismo repo, op-build incremental)
 - ~~F2 Tareas SQLite~~ · ~~F3 Voz SAPI~~ · ~~F4 Cerebro IA (Groq/OpenRouter, TaskIntent, Credential Manager)~~ ✅

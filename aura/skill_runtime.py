@@ -64,12 +64,16 @@ class NoteReport:
 class Runtime:
     """Contenedor perezoso de los servicios reales de la app."""
 
-    def __init__(self) -> None:
-        self._db = None
-        self._settings = None
-        self._secrets = None
-        self._task_store = None
-        self._sync = None
+    def __init__(self, *, db=None, settings=None, secrets=None,
+                 task_store=None, sync=None) -> None:
+        # La app inyecta SUS servicios para no abrir conexiones ni settings
+        # duplicados. Sin inyección (scripts/tests) se crean perezosos con la
+        # misma configuración local de Aura.
+        self._db = db
+        self._settings = settings
+        self._secrets = secrets
+        self._task_store = task_store
+        self._sync = sync
 
     # -- perezosos ---------------------------------------------------------
     @property
