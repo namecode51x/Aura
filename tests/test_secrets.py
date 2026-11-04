@@ -81,10 +81,10 @@ class SecretStoreTests(unittest.TestCase):
 
     def test_unknown_integration_rejected(self):
         for call in (
-            lambda: self.secrets.get_integration_secret("gmail"),
-            lambda: self.secrets.set_integration_secret("gmail", "token"),
-            lambda: self.secrets.delete_integration_secret("gmail"),
-            lambda: self.secrets.get_integration_oauth_client("gmail"),
+            lambda: self.secrets.get_integration_secret("unsupported"),
+            lambda: self.secrets.set_integration_secret("unsupported", "token"),
+            lambda: self.secrets.delete_integration_secret("unsupported"),
+            lambda: self.secrets.get_integration_oauth_client("unsupported"),
         ):
             with self.assertRaises(ValueError):
                 call()

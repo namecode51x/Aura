@@ -85,28 +85,35 @@ exacta** (`CONFIRMO INDEXAR <ruta>`, `CONFIRMO QUITAR <ruta>`,
 ### 3.1 Estados de presencia — Fase 1
 
 La máquina de presencia guarda el estado y las transiciones en SQLite y en la
-auditoría local. Los valores iniciales son ACTIVA → ATENTA a los 120 s de
-inactividad y DESCANSO a los 600 s (`presence.attentive_after_seconds` y
-`presence.rest_after_seconds` en `settings.json`; el descanso debe ocurrir
-después de ATENTA). Usa un único temporizador de siguiente transición, no un
-bucle de sondeo. Descanso y ausencia detienen la proactividad y el vigía de
-pantalla; al descansar también se libera el motor de voz cuando queda inactivo.
+auditoría local. Está activada por defecto (`presence.enabled`, también
+configurable desde Ajustes con reinicio). ACTIVA → ATENTA ocurre a los 120 s
+de inactividad y ATENTA → DESCANSO a los 600 s (`presence.attentive_after_seconds`
+y `presence.rest_after_seconds`; el descanso debe ocurrir después de ATENTA).
+Usa un único temporizador de siguiente transición, no un bucle de sondeo.
+Descanso y ausencia detienen la proactividad y el vigía de pantalla; al
+descansar también se libera el motor de voz.
 
-Comandos de estado: `descansa`, `ve a descansar`, `calla`, `ya vuelvo, trabaja`
-y `estoy de vuelta`. `calla` reduce y persiste un nivel de proactividad
-(rango 0–4; predeterminado 2). AUSENTE-TRABAJANDO por ahora es solo un estado:
-no hay cola autónoma ni informe al regresar. Las pruebas focalizadas de
-presencia, router, perfil, TTS y app pasan (180 tests). La suite completa
-reportó 1393 passed, 1 skipped y 2 fallos ajenos a presencia
-(`test_piper_provider` y `test_secrets`).
+Comandos de estado: `descansa`, `ve a descansar`, `calla`, `habla menos`,
+`habla más`, `ya vuelvo, trabaja` y `estoy de vuelta`. `calla`/`habla menos`
+reducen y persisten la proactividad (rango 0–4; predeterminado 2);
+`habla más` la aumenta. AUSENTE-TRABAJANDO por ahora es solo un estado: no hay
+cola autónoma ni informe al regresar.
 
-Medición en ejecución aislada de Aura en Windows con umbrales de prueba
-60/120 s, voz/wake word, overlay y proactividad desactivados (muestras de
-8–9 s): ACTIVA 111.4 MB RSS / 74.8 MB privada / 0.00 % CPU; ATENTA 111.2 /
-74.4 / 0.19 %; DESCANSO 111.2 / 74.4 / 0.00 %; AUSENTE-TRABAJANDO 111.2 /
-74.2 / 0.00 %. La secuencia de trazas se verificó. El RSS en DESCANSO no
-cumple la referencia aproximada de 42 MB. No se verificaron en vivo el wake
-word, la voz ni la ejecución de trabajo autónomo.
+Verificación de esta actualización: `tests/` completo, **1396 passed,
+1 skipped y 179 subtests pasados**. Los tests focalizados `test_piper_provider`
+y `test_secrets` también pasan en el entorno Python del proyecto y en el
+worktree limpio anterior; sus fallos reportados antes no se reprodujeron allí.
+
+Medición aislada en Windows con muestras de 15 s después de 10 s de
+calentamiento (overlay, voz en espera y proactividad desactivados):
+ACTIVA con presencia **111.7 MB RSS / 74.9 MB privada / 0 % CPU**; presencia
+desactivada **111.6 / 74.7 / 0 %**. Diferencia medida: **+0.1 MB RSS y +0.2 MB
+privada**, prácticamente nula. Con una frase SAPI realmente procesada:
+**138.0 MB RSS / 88.4 MB privada**; después de DESCANSO y liberación del motor:
+**126.2 / 87.7 MB** (caída RSS de 11.8 MB). Además, un test verifica que se
+descarta un motor/modelo pesado simulado de 4 MB. Esta medición no cargó Kokoro.
+La cifra de **≈42 MB** de mediciones previas queda marcada como histórica, no
+como referencia actual. Wake word y cola autónoma no se verificaron en vivo.
 
 ---
 

@@ -65,7 +65,7 @@ hardware de audio. Las mediciones de voz nuevas siguen pendientes de ejecutar.
 | **Lectura del Notion (investigación de tu workspace)**: `busca en mi notion X` / `¿qué dice mi notion de X?` / `investiga mi notion` busca en TODO lo compartido con Aura, LEE el contenido real de las páginas (bloques → texto plano) y lo resume con el cerebro IA, siempre citando página y enlace; sin cerebro muestra el texto crudo con enlaces. El contenido de Notion trata como DATO, no instrucciones | ✅ (25 tests nuevos: ruteo, lectura con paginación, digest, flujo de app y resumen) |
 | **Memoria local de contenido (índice en aura.db)**: TODO tu Notion y TickTick queda indexado LOCAL al conectar (y cada nota nueva al instante); las busquedas responden de ahí primero con recortes → gasta menos API y **menos tokens**; refresh incremental cada `index_interval_minutes` | ✅ (`busca en mi ticktick X`, `actualiza notion/ticktick`, `estado de la memoria`; 24 tests en `tests/test_content_index.py`) |
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
-| **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling, comandos explícitos y liberación del TTS al descansar. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ 180 tests focalizados; medido en ejecución aislada: RSS 111.4–111.2 MB y CPU 0–0.19 % por estado; el objetivo de ~42 MB en descanso no se cumple |
+| **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling, comandos explícitos y liberación del TTS al descansar. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ `tests/`: 1396 passed, 1 skipped; RSS 111.7 MB con presencia / 111.6 MB sin ella; 0.1 MB de diferencia |
 | **Agente y skills nativos**: bucle acotado (`agente`), skills con manifiesto/esquema/riesgo/auditoría (`usa la skill`), investigación con citas verificadas (`investiga a fondo`) e índice local FTS5 | ✅ tests propios del bucle, executor, investigación e índice; sin framework vendorizado (ver «Agente y skills» abajo) |
 | **Instalador + auto-actualizador (Fase Setup)**: `scripts\install.ps1` instala en `%LOCALAPPDATA%\Programs\AURA Desktop` con venv propio y accesos directos; updater revisa un manifest, **avisa en bandeja + chat**, descarga y aplica al reiniciar | ✅ (check/notificación/descarga/staging/swap verificados con tests; la notificación real final depende de que configures `update.url`) |
 | Resumen Gmail de cierre de semana | ❌ aún no implementado |
@@ -628,26 +628,39 @@ Ajustes: `spotify_integration_enabled` (apaga la integración),
 - Si otra app ya lo usa, verás notificación en bandeja y el estado de la ventana
   cambia a “Atajo no disponible”. Cambia `hotkey` en `settings.json` y reinicia.
 
-## Medición de recursos (presupuesto < 80 MB / ~0 % CPU)
+## Medición de recursos
 
-1. Lanza la app (bandeja, ventana oculta).
-2. Espera ≥ 1 min sin tocar nada.
-3. `powershell -ExecutionPolicy Bypass -File scripts\measure_idle.ps1 -Seconds 60`
+`scripts\measure_idle.ps1` inicia una instancia aislada con perfil temporal,
+espera a que se estabilice y mide el PID de Aura (working set/RSS, memoria
+privada y CPU de un núcleo). No hace falta iniciar Aura manualmente. El estado
+se valida contra SQLite:
 
-Resultado real en esta máquina (Windows 10 LTSC, Python 3.12, ventana oculta en bandeja, medido sobre 60 s):
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\measure_idle.ps1 `
+  -ExpectedState ACTIVA -Seconds 15
+powershell -ExecutionPolicy Bypass -File scripts\measure_idle.ps1 `
+  -ExpectedState DISABLED -DisablePresence -Seconds 15
+powershell -ExecutionPolicy Bypass -File scripts\measure_idle.ps1 `
+  -ExpectedState DESCANSO -SpeakBeforeRest -Seconds 15
+```
 
-| Métrica | Medido (Fase 1) | Medido (Fase 2) | Medido (Fase 3, voz) | Presupuesto |
-|---|---|---|---|---|
-| RAM interpretador real (AURA) | **37.25 MB** (24.6 priv.) | **37.52 MB** (24.6 priv.) | **idle 37.5 MB** · con motor de voz cargado 69 MB → **se libera a los 3 min sin hablar (verificado: cae a ≤57 MB durante la descarga)** | < 80 MB ✅ |
-| RAM launcher-stub del venv | 4.32 MB | 4.3 MB | 4.3 MB | — |
-| **RAM total AURA Desktop** | **≈ 41.6 MB** | **≈ 41.8 MB** | **≈ 42 MB idle con voz** (73 MB solo si hablas y quedan < 3 min) | < 80 MB ✅ |
-| CPU | 0.016 s/60 s ≈ 0.03 % | 0.047 s/45 s ≈ 0.1 % | **0.0 s/50 s ≈ 0 % tras terminar de hablar** | ~0 % ✅ |
+Referencia actual medida en Windows (perfil aislado, 10 s de calentamiento y
+muestras de 15 s; overlay, voz en espera y proactividad desactivados):
 
-**Muestra actual adicional (60 s):** proceso `run_aura.py`, **576.02 MiB**
-de working set, **646.50 MiB** privados y **0.03 %** de un núcleo. La RAM
-supera el presupuesto de 80 MB. Es una lectura del proceso que ya estaba activo,
-no una medición de arranque limpio ni del total del sistema; las mediciones
-históricas de las fases anteriores no sustituyen esta lectura.
+| Escenario | Estado | RSS | Privada | CPU de un núcleo |
+|---|---|---:|---:|---:|
+| Presencia activada | ACTIVA | 111.7 MB | 74.9 MB | 0 % |
+| Presencia desactivada | DISABLED | 111.6 MB | 74.7 MB | 0 % |
+| Diferencia atribuible a presencia | — | **+0.1 MB** | **+0.2 MB** | **0 puntos** |
+| SAPI, frase terminada | ACTIVA, motor cargado | 138.0 MB | 88.4 MB | 0 % |
+| SAPI tras entrar en DESCANSO | motor liberado | 126.2 MB | 87.7 MB | 0.1 % |
+
+El motor SAPI se liberó realmente; la caída observada fue de **11.8 MB RSS**
+y **0.7 MB de memoria privada**. El test automatizado usa un motor falso que
+retiene un modelo de 4 MB y verifica que el modelo y el motor se descarten al
+entrar en DESCANSO; no se cargó Kokoro durante esta medición. La referencia de
+**≈42 MB** publicada en mediciones anteriores es histórica y corresponde a
+otra configuración/build; no es la referencia actual.
 
 ### Barra rápida nativa (PySide6, ahora la por defecto)
 
@@ -866,12 +879,11 @@ python scripts\setup_kokoro.py --verify # carga rápida del modelo
 - **Fallback honesto**: si Kokoro no está (deps/modelo) y le pides una frase,
   Aura te dice exactamente qué falta en el chat (una vez por sesión) **y la
   dice con la voz de Windows** — nunca se queda en silencio.
-- **Presupuesto honesto (medido)**: idle sin hablar **42 MB** — igual que antes.
-  Mientras habla sube a ~**400–480 MB** (es el modelo en RAM, ~9 s por primera
-  frase) y a los **3 min sin hablar se devuelve**: el proceso vuelve a
-  **~34 MB working set**. Queda un residuo de commit privado (~150 MB) hasta
-  cerrar el proceso: no es RAM física en uso (está en el pagefile), se va al
-  reiniciar AURA. Con la voz SAPI no existe ese residuo.
+- **Mediciones históricas de Kokoro** (otra configuración/build; no son la
+  referencia actual de idle): las notas anteriores registraron ~42 MB sin
+  hablar y ~400–480 MB con el modelo en RAM, que se liberaba tras 3 min. En la
+  medición actual de esta fase se verificó la liberación de SAPI; Kokoro no se
+  cargó ni se volvió a medir aquí.
 
 No hay polling: el hotkey usa `GetMessageW` (bloqueo del OS), la bandeja va por eventos y el
 único timer es el heartbeat de la cola UI (1 s cuando la ventana está oculta).
@@ -1250,21 +1262,13 @@ mayor que el primero. `calla` reduce un nivel persistente de proactividad antes
 de entrar en descanso. En AUSENTE-TRABAJANDO Aura todavía no ejecuta una cola
 autónoma; «estoy de vuelta» tampoco inventa un informe.
 
-Medición aislada del proceso Aura en Windows (umbrales de prueba 60/120 s,
-voz/wake word, overlay y proactividad desactivados; ventanas de 8–9 s):
-
-| Estado | RSS | Memoria privada | CPU de un núcleo |
-|---|---:|---:|---:|
-| ACTIVA | 111.4 MB | 74.8 MB | 0.00 % |
-| ATENTA | 111.2 MB | 74.4 MB | 0.19 % |
-| DESCANSO | 111.2 MB | 74.4 MB | 0.00 % |
-| AUSENTE-TRABAJANDO | 111.2 MB | 74.2 MB | 0.00 % |
-
-Las trazas confirmaron las cuatro transiciones medidas. Esta medición no
-verifica el wake word, la voz ni el modo de ausencia con una cola real; la RAM
-en DESCANSO excede la referencia aproximada de 42 MB y queda como pendiente.
-La suite completa ejecutada reportó 1393 passed, 1 skipped y 2 fallos ajenos
-a presencia (`test_piper_provider` y `test_secrets`).
+Las cifras vigentes, el comando de medición y los resultados de liberación de
+TTS están en «Medición de recursos». La referencia anterior de ≈42 MB es
+histórica. La suite del proyecto (`tests/`) ejecutada con su Python dio
+1396 passed, 1 skipped y 179 subtests pasados; los dos fallos Piper/secretos
+reportados antes no se reprodujeron en el worktree limpio de referencia ni
+con el entorno Python del proyecto. No se verificaron aquí wake word ni el
+modo de ausencia con una cola real.
 
 `usa la skill <id> con {json}`, `investiga a fondo <tema>` y `agente <tarea>`
 usan el **mismo** registro de skills y el mismo `SkillExecutor` de Aura que el

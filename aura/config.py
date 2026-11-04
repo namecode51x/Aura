@@ -189,6 +189,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     },
     # ---- presencia local; solo hay un temporizador de siguiente transición --
     "presence": {
+        "enabled": True,
         "attentive_after_seconds": 120.0,
         "rest_after_seconds": 600.0,
     },

@@ -383,13 +383,15 @@ class AuraApp:
             timer_factory=lambda delay, callback: self._late(
                 max(1, int(round(delay * 1000))), callback),
         )
-        self.presence_controller = presence_mod.PresenceController(
-            self.db, self.settings,
-            timer_factory=lambda delay, callback: self._late(
-                max(1, int(round(delay * 1000))), callback),
-            on_change=self._on_presence_change,
-            on_error=self.tray.notify,
-        )
+        self.presence_controller = None
+        if (self.settings.get("presence") or {}).get("enabled", True):
+            self.presence_controller = presence_mod.PresenceController(
+                self.db, self.settings,
+                timer_factory=lambda delay, callback: self._late(
+                    max(1, int(round(delay * 1000))), callback),
+                on_change=self._on_presence_change,
+                on_error=self.tray.notify,
+            )
         self._sync_failures = 0
         try:
             self.skill_executor = skill_registry.SkillExecutor(
@@ -448,8 +450,9 @@ class AuraApp:
             self.log.exception("web ui start failed")
             raise
         self._start_bar()              # barra nativa (antes del atajo)
-        self.presence_controller.start()
-        self._apply_presence_state(self.presence_controller.state)
+        if self.presence_controller is not None:
+            self.presence_controller.start()
+            self._apply_presence_state(self.presence_controller.state)
         self._start_hotkey()
         self._start_connection_wave_check()
         self._start_overlay()          # animacion de voz (proceso aparte)
@@ -464,10 +467,12 @@ class AuraApp:
         self._late(1500, self._log_hotkey_registration)
         self._late(1800, self._first_run_proactive_notice)
         self._late(25000, self._trim_resident_memory)
-        if self.settings.get("tts_warmup", False) and \
-                self.presence_controller.state.mode not in (
-                    presence_mod.PresenceMode.RESTING,
-                    presence_mod.PresenceMode.AWAY_WORKING):
+        presence_controller = self.presence_controller
+        if (self.settings.get("tts_warmup", False)
+                and (presence_controller is None
+                     or presence_controller.state.mode not in (
+                         presence_mod.PresenceMode.RESTING,
+                         presence_mod.PresenceMode.AWAY_WORKING))):
             self._late(2500, self._warm_voice)
         if self.args.show_window:
             self._late(400, self.show_native)
@@ -1108,7 +1113,9 @@ class AuraApp:
         try:
             self.narrator.close()
             self.proactive.stop(clear_queue=False)
-            self.presence_controller.close()
+            presence_controller = getattr(self, "presence_controller", None)
+            if presence_controller is not None:
+                presence_controller.close()
         except Exception:
             self.log.warning("narration/proactive shutdown ignored",
                              exc_info=True)
@@ -3119,14 +3126,18 @@ class AuraApp:
         intent = command.intent
         if intent == "presence_rest":
             controller = getattr(self, "presence_controller", None)
-            if controller is not None:
-                shush = command.arg == "shush"
-                if shush:
-                    level = max(
-                        0, int(self.profile.get()["proactivity"]) - 1)
-                    self.update_profile("proactivity", level)
-                    self.proactive.adjust_talkativeness("less")
-                controller.rest(shush=shush)
+            if controller is None:
+                self._chat_message(
+                    "aura", "Los estados de presencia están desactivados "
+                    "en Ajustes.", speak=False)
+                return True
+            shush = command.arg == "shush"
+            if shush:
+                level = max(
+                    0, int(self.profile.get()["proactivity"]) - 1)
+                self.update_profile("proactivity", level)
+                self.proactive.adjust_talkativeness("less")
+            controller.rest(shush=shush)
             message = (
                 "Entendido. Descanso y no hablaré hasta que me llames."
                 if command.arg == "shush" else
@@ -3135,8 +3146,12 @@ class AuraApp:
             return True
         if intent == "presence_away":
             controller = getattr(self, "presence_controller", None)
-            if controller is not None:
-                controller.work_while_away()
+            if controller is None:
+                self._chat_message(
+                    "aura", "Los estados de presencia están desactivados "
+                    "en Ajustes.", speak=False)
+                return True
+            controller.work_while_away()
             self._chat_message(
                 "aura",
                 "Quedo en AUSENTE-TRABAJANDO, pero la ejecución autónoma "
@@ -3145,8 +3160,12 @@ class AuraApp:
             return True
         if intent == "presence_return":
             controller = getattr(self, "presence_controller", None)
-            if controller is not None:
-                controller.return_to_user()
+            if controller is None:
+                self._chat_message(
+                    "aura", "Los estados de presencia están desactivados "
+                    "en Ajustes.", speak=False)
+                return True
+            controller.return_to_user()
             self._chat_message(
                 "aura",
                 "Ya estás de vuelta. El informe de ausencia llegará en la "
@@ -4060,7 +4079,7 @@ class AuraApp:
         "connection_wave_enabled", "connection_wave_sound",
         "connection_wave_play_on", "connection_wave_duration",
         "connection_wave_origin", "connection_wave_monitors", "tts_warmup",
-        "voice_input_mode",
+        "voice_input_mode", "presence",
     })
 
     def _apply_native_setting(self, full_key: str, value: Any) -> None:

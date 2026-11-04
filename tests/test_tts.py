@@ -3,9 +3,12 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from aura import config
+from aura.app import AuraApp
+from aura.presence import PresenceMode
 import aura.tts as tts
 from aura.tts import SpeechWorker, Voice, find_spanish
 
@@ -64,6 +67,16 @@ class FakeEngine:
 
     def release(self):
         self.releases += 1
+
+
+class LoadedModelEngine(FakeEngine):
+    def __init__(self):
+        super().__init__()
+        self.heavy_model = bytearray(4 * 1024 * 1024)
+
+    def release(self):
+        self.heavy_model = None
+        super().release()
 
 
 def _wait_until(predicate, timeout: float = 3.0) -> bool:
@@ -178,6 +191,28 @@ class SpeechWorkerTests(unittest.TestCase):
         worker.release_when_idle()
         self.assertTrue(_wait_until(lambda: engine.releases == 1))
         self.assertIsNone(worker._engine)
+
+    def test_entering_rest_releases_a_loaded_tts_engine_and_model(self):
+        engine = LoadedModelEngine()
+        worker = self._worker(engine, [])
+        worker.say("Prueba de carga de voz")
+        self.assertTrue(_wait_until(
+            lambda: engine.spoken == ["Prueba de carga de voz"]))
+        self.assertEqual(len(engine.heavy_model), 4 * 1024 * 1024)
+
+        app = AuraApp.__new__(AuraApp)
+        app.proactive = mock.Mock()
+        app._screen_stop = mock.Mock()
+        app.tts = worker
+        app.presence_controller = mock.Mock()
+        app.set_status = mock.Mock()
+        AuraApp._apply_presence_state(
+            app, SimpleNamespace(mode=PresenceMode.RESTING),
+            reason="command_shush")
+
+        self.assertTrue(_wait_until(lambda: engine.releases == 1))
+        self.assertIsNone(worker._engine)
+        self.assertIsNone(engine.heavy_model)
 
     def test_stop_cancels_current_and_drains_pending(self):
         engine = FakeEngine(gate=True)
