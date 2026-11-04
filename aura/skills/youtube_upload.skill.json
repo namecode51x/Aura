@@ -1,0 +1,71 @@
+{
+  "name": "Subir video a YouTube",
+  "description": "Sube un video local a YouTube mediante la API oficial v3 con OAuth en el navegador. Requiere una app OAuth de Google configurada en Credential Manager y confirma la acción para evitar subidas accidentales.",
+  "aliases": {
+    "es": ["sube video a youtube", "subir a youtube", "youtube upload", "publica video en youtube"],
+    "en": ["upload to YouTube", "YouTube upload", "publish video to YouTube"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "description": "Tipo de operación: status, auth_url, exchange_code o upload.",
+        "enum": ["status", "auth_url", "exchange_code", "upload"]
+      },
+      "file_path": {
+        "type": "string",
+        "description": "Ruta local del archivo de video. Solo se permiten rutas dentro de carpetas conocidas del usuario (Desktop, Documents, Downloads, Videos, OneDrive).",
+        "minLength": 1,
+        "maxLength": 400
+      },
+      "title": {
+        "type": "string",
+        "description": "Título del video que se subirá.",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "description": {
+        "type": "string",
+        "description": "Descripción opcional del video.",
+        "maxLength": 5000,
+        "default": ""
+      },
+      "tags": {
+        "type": "array",
+        "items": {"type": "string", "minLength": 1, "maxLength": 100},
+        "description": "Etiquetas opcionales",
+        "maxItems": 50,
+        "default": []
+      },
+      "visibility": {
+        "type": "string",
+        "description": "Visibilidad del video. Por defecto es privado y se fuerza a private si el proyecto no está verificado.",
+        "enum": ["public", "private", "unlisted"],
+        "default": "private"
+      },
+      "code": {
+        "type": "string",
+        "description": "Código OAuth devuelto por Google durante la autorización del navegador.",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "redirect_uri": {
+        "type": "string",
+        "description": "URI de retorno usada durante la autorización OAuth.",
+        "minLength": 1,
+        "maxLength": 200,
+        "default": "http://localhost:8000/oauth/youtube/callback"
+      }
+    },
+    "required": ["action"],
+    "additionalProperties": false
+  },
+  "risk_level": 3,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "confirmation_locked": true,
+  "confirmation_phrase_template": "CONFIRMO SUBIR {title}",
+  "timeout_seconds": 180,
+  "network_domains": ["googleapis.com", "accounts.google.com", "youtube.com"]
+}

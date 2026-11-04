@@ -1,0 +1,34 @@
+{
+  "name": "Instalar software con winget",
+  "description": "Busca un programa en winget, muestra nombre, editor, versión y origen, y solo instala un ID exacto devuelto en la misma tarea. Prohíbe instalar desde URLs o ejecutables descargados manualmente.",
+  "aliases": {
+    "es": ["instala software", "instalar app", "instala un programa"],
+    "en": ["install software", "install app", "winget install"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "Texto de búsqueda para winget, por ejemplo 'GitHub Desktop' o 'Visual Studio Code'.",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "package_id": {
+        "type": "string",
+        "description": "ID exacto devuelto por winget en esta misma tarea; si no se indica, se elige el primero exacto encontrado.",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "required": ["query", "package_id"],
+    "additionalProperties": false
+  },
+  "risk_level": 3,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "confirmation_locked": true,
+  "confirmation_phrase_template": "CONFIRMO INSTALAR {package_id}",
+  "timeout_seconds": 50,
+  "network_domains": []
+}

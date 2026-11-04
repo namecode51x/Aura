@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "types": ["node", "electron"],
+    "noEmit": true
+  },
+  "include": ["electron/**/*.ts", "electron/**/*.d.ts", "electron.vite.config.ts"]
+}

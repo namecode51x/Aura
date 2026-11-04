@@ -3,6 +3,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from unittest import mock
 
 from aura import config
 import aura.tts as tts
@@ -31,6 +32,7 @@ class FakeEngine:
         self.props = {"rate": 0, "volume": 0.0}
         self.spoken = []
         self.stops = 0
+        self.releases = 0
         self.chosen = None
         self.pre_say_delay = pre_say_delay
         self.gate = threading.Event() if gate else None
@@ -59,6 +61,9 @@ class FakeEngine:
 
     def stop(self):
         self.stops += 1
+
+    def release(self):
+        self.releases += 1
 
 
 def _wait_until(predicate, timeout: float = 3.0) -> bool:
@@ -107,6 +112,14 @@ class SpeechWorkerTests(unittest.TestCase):
     def make_engine(self) -> FakeEngine:
         return FakeEngine()
 
+    def test_configure_overlay_publishes_visual_settings(self):
+        worker = self._worker(self.make_engine(), [])
+        publisher = mock.Mock()
+        with mock.patch("aura.audio_analyzer.LevelPublisher",
+                        return_value=publisher):
+            worker.configure_overlay(overlay_color="#4D9DE0")
+        publisher.config.assert_called_once_with(overlay_color="#4D9DE0")
+
     def test_speaks_and_configures_spanish_voice(self):
         engine = self.make_engine()
         statuses: list = []
@@ -117,6 +130,24 @@ class SpeechWorkerTests(unittest.TestCase):
         self.assertEqual(engine.chosen.name, "Microsoft Helena Desktop")
         self.assertEqual(engine.props["rate"], tts.DEFAULT_RATE)
         self.assertIn(True, statuses)
+
+    def test_unexpected_engine_failure_is_reported_and_uses_windows_fallback(self):
+        engine = self.make_engine()
+        engine.say = mock.Mock(side_effect=RuntimeError("audio device unavailable"))
+        notices = []
+        worker = SpeechWorker(
+            self.settings,
+            engine_factory=lambda: engine,
+            on_fallback=notices.append,
+        )
+        with mock.patch.object(worker, "_overlay_speaking"), \
+                mock.patch.object(worker, "_speak_sapi_once") as sapi_fallback:
+            worker._engine = engine
+            worker._speak_one("Hola jefe")
+
+        sapi_fallback.assert_called_once_with("Hola jefe")
+        self.assertEqual(len(notices), 1)
+        self.assertIn("voz seleccionada falló", notices[0])
 
     def test_muted_says_nothing(self):
         engine = self.make_engine()
@@ -138,6 +169,15 @@ class SpeechWorkerTests(unittest.TestCase):
                         "drain never completed")
         self.assertEqual(engine.spoken, [])
         self.assertTrue(self.settings.get("voice_muted_user"))
+
+    def test_release_when_idle_disposes_the_engine_on_its_worker_thread(self):
+        engine = self.make_engine()
+        worker = self._worker(engine, [])
+        worker.say("una frase")
+        self.assertTrue(_wait_until(lambda: engine.spoken == ["una frase"]))
+        worker.release_when_idle()
+        self.assertTrue(_wait_until(lambda: engine.releases == 1))
+        self.assertIsNone(worker._engine)
 
     def test_stop_cancels_current_and_drains_pending(self):
         engine = FakeEngine(gate=True)

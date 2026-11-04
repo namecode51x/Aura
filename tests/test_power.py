@@ -109,6 +109,19 @@ class PowerSafetyTests(unittest.TestCase):
         run.assert_not_called()
         self.assertIsNone(app._pending_power)
 
+    def test_delayed_shutdown_keeps_requested_delay_and_is_cancelable(self):
+        app = make_app()
+        app._pending_power = (time.monotonic(), "shutdown", 1800)
+        with patch("aura.app.subprocess.run",
+                   return_value=SimpleNamespace(returncode=0, stderr="",
+                                                stdout="")) as run:
+            with patch.object(app, "_schedule_power_countdown") as countdown:
+                message = app._power_confirm(announce=False)
+        self.assertEqual(run.call_args.args[0][0:4],
+                         ["shutdown", "/s", "/t", "1800"])
+        countdown.assert_called_once_with("shutdown", 1800)
+        self.assertIn("1800 segundos", message)
+
 
 if __name__ == "__main__":
     unittest.main()

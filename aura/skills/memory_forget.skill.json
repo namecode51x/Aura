@@ -1,0 +1,28 @@
+{
+  "name": "Olvidar un recuerdo",
+  "description": "Elimina un recuerdo específico de SQLite. Requiere confirmación escrita exacta con el ID mostrado.",
+  "aliases": {
+    "es": ["olvida este recuerdo", "borra un recuerdo de memoria"],
+    "en": ["forget this memory", "delete a memory"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "item_id": {
+        "type": "integer",
+        "description": "ID exacto del recuerdo que se borrará.",
+        "minimum": 1,
+        "maximum": 2147483647
+      }
+    },
+    "required": ["item_id"],
+    "additionalProperties": false
+  },
+  "risk_level": 3,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "confirmation_locked": true,
+  "confirmation_phrase_template": "CONFIRMO OLVIDAR RECUERDO {item_id}",
+  "timeout_seconds": 5,
+  "network_domains": []
+}

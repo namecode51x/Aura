@@ -1,0 +1,22 @@
+{
+  "name": "Control del brillo",
+  "description": "Ajusta el brillo de los monitores compatibles con Windows WMI.",
+  "aliases": {
+    "es": ["ajustar brillo", "bajar brillo", "subir brillo"],
+    "en": ["set brightness", "lower brightness"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "percent": {"type": "integer", "minimum": 0, "maximum": 100},
+      "adjustment": {"type": "integer", "minimum": -100, "maximum": 100}
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 20,
+  "network_domains": []
+}

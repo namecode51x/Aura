@@ -6,9 +6,14 @@ No secrets are ever written to this database (spec §3).
 
 from __future__ import annotations
 
+import json
+import logging
+import re
 import sqlite3
 import threading
 import time
+import uuid
+from datetime import datetime
 from pathlib import Path
 
 SCHEMA = """
@@ -17,7 +22,23 @@ CREATE TABLE IF NOT EXISTS messages (
     ts       REAL NOT NULL,
     role     TEXT NOT NULL,          -- user | aura | system
     text     TEXT NOT NULL,
-    channel  TEXT NOT NULL DEFAULT 'text'
+    channel  TEXT NOT NULL DEFAULT 'text',
+    session_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS conversation_summaries (
+    session_id TEXT NOT NULL,
+    local_date TEXT NOT NULL,
+    summary    TEXT NOT NULL,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (session_id, local_date)
+);
+
+CREATE TABLE IF NOT EXISTS message_embeddings (
+    message_id INTEGER PRIMARY KEY,
+    vector     TEXT NOT NULL,
+    updated_at REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -37,12 +58,57 @@ CREATE TABLE IF NOT EXISTS preferences (
     updated_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS user_profile (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS presence_state (
+    singleton        INTEGER PRIMARY KEY CHECK (singleton = 1),
+    state            TEXT NOT NULL,
+    reason           TEXT NOT NULL,
+    changed_at       REAL NOT NULL,
+    last_activity_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS presence_transitions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_state TEXT NOT NULL,
+    to_state   TEXT NOT NULL,
+    reason     TEXT NOT NULL,
+    ts         REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_presence_transitions_ts
+    ON presence_transitions(ts DESC);
+
+CREATE TABLE IF NOT EXISTS user_aliases (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    alias_key  TEXT NOT NULL,
+    alias      TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    service    TEXT NOT NULL DEFAULT 'any',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE(service, alias_key)
+);
+
 CREATE TABLE IF NOT EXISTS memory_actions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     ts         REAL NOT NULL,
     action     TEXT NOT NULL,
     subject    TEXT NOT NULL,
     summary    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_history (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory_id       INTEGER NOT NULL,
+    previous_content TEXT NOT NULL,
+    replaced_by     INTEGER,
+    source          TEXT NOT NULL DEFAULT '',
+    changed_at      REAL NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_memory_actions_ts
@@ -143,17 +209,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS content_index_fts USING fts5(
     tokenize='unicode61 remove_diacritics 2'
 );
 """
-# Tope de recuerdos inferidos que se conservan (los mas viejos se borran).
-MAX_INFERRED_ITEMS = 300
-
 # Tope de texto plano por pagina/tarea en el indice de contenido. Una nota
 # de 8000 caracteres cubre paginas reales de sobra y pone techo a la DB.
 CONTENT_INDEX_MAX_CHARS = 8000
+log = logging.getLogger("aura.db")
 
 
 class Database:
     def __init__(self, path: Path):
         self._lock = threading.RLock()
+        self.session_id = uuid.uuid4().hex
         path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -195,6 +260,12 @@ class Database:
 
     def _migrate_columns(self) -> None:
         """Columnas nuevas en bases ya existentes (SQLite no las trae solas)."""
+        message_columns = {row[1] for row in self._conn.execute(
+            "PRAGMA table_info(messages)")}
+        if "session_id" not in message_columns:
+            self._conn.execute(
+                "ALTER TABLE messages ADD COLUMN session_id TEXT NOT NULL "
+                "DEFAULT ''")
         columns = {row[1] for row in self._conn.execute(
             "PRAGMA table_info(preferences)")}
         if "source" not in columns:
@@ -204,15 +275,97 @@ class Database:
 
     # -- chat history --------------------------------------------------------
     def add_message(self, role: str, text: str, channel: str = "text") -> None:
+        from aura.memory import redact_sensitive_content
+
+        text, redacted = redact_sensitive_content(text)
+        if redacted:
+            log.warning("credential-like chat content redacted before SQLite")
+        ts = time.time()
         with self._lock:
             cur = self._conn.execute(
-                "INSERT INTO messages (ts, role, text, channel) VALUES (?, ?, ?, ?)",
-                (time.time(), role, text, channel),
+                "INSERT INTO messages "
+                "(ts, role, text, channel, session_id) VALUES (?, ?, ?, ?, ?)",
+                (ts, role, text, channel, self.session_id),
             )
             if self._fts_enabled:
                 self._conn.execute(
                     "INSERT INTO messages_fts (rowid, text, role) "
                     "VALUES (?, ?, ?)", (cur.lastrowid, text, role))
+            self._append_conversation_summary(ts, role, text)
+            self._conn.commit()
+
+    def _append_conversation_summary(self, ts: float, role: str,
+                                     text: str) -> None:
+        if role not in ("user", "aura"):
+            return
+        local_date = datetime.fromtimestamp(ts).astimezone().date().isoformat()
+        safe_text = re.sub(
+            r"(?i)\b(?:gsk_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|"
+            r"gh[pousr]_[A-Za-z0-9_]{8,}|Bearer\s+\S+)\b", "***", text or "")
+        clean = " ".join(safe_text.split())
+        if not clean:
+            return
+        clip = clean[:180].rstrip()
+        if len(clean) > len(clip):
+            clip += "…"
+        label = "Tú" if role == "user" else "Aura"
+        row = self._conn.execute(
+            "SELECT summary, message_count FROM conversation_summaries "
+            "WHERE session_id=? AND local_date=?",
+            (self.session_id, local_date)).fetchone()
+        lines = (row["summary"].splitlines() if row else [])
+        lines.append(f"- {label}: {clip}")
+        while lines and len("\n".join(lines)) > 1400:
+            lines.pop(0)
+        self._conn.execute(
+            "INSERT INTO conversation_summaries "
+            "(session_id, local_date, summary, message_count, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id, local_date) "
+            "DO UPDATE SET summary=excluded.summary, "
+            "message_count=excluded.message_count, updated_at=excluded.updated_at",
+            (self.session_id, local_date, "\n".join(lines),
+             (row["message_count"] if row else 0) + 1, ts))
+
+    def recent_conversation_summaries(self, limit: int = 2) -> list[sqlite3.Row]:
+        limit = max(0, min(int(limit), 10))
+        if not limit:
+            return []
+        with self._lock:
+            return list(self._conn.execute(
+                "SELECT session_id, local_date, summary, message_count, "
+                "updated_at FROM conversation_summaries "
+                "ORDER BY updated_at DESC LIMIT ?", (limit,)))
+
+    def recent_messages_for_embedding(self, limit: int = 1000,
+                                      exclude_recent: int = 0) \
+            -> list[sqlite3.Row]:
+        limit = max(0, min(int(limit), 2000))
+        if not limit:
+            return []
+        with self._lock:
+            newest = self._conn.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
+            cutoff = max(0, int(newest) - max(0, int(exclude_recent)))
+            rows = self._conn.execute(
+                "SELECT id, ts, role, text FROM messages "
+                "WHERE role IN ('user', 'aura') AND id <= ? "
+                "ORDER BY id DESC LIMIT ?", (cutoff, limit)).fetchall()
+        return list(reversed(rows))
+
+    def message_embedding(self, message_id: int) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT vector FROM message_embeddings WHERE message_id=?",
+                (message_id,)).fetchone()
+        return row["vector"] if row else None
+
+    def save_message_embedding(self, message_id: int, vector: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO message_embeddings (message_id, vector, updated_at) "
+                "VALUES (?, ?, ?) ON CONFLICT(message_id) DO UPDATE SET "
+                "vector=excluded.vector, updated_at=excluded.updated_at",
+                (message_id, vector, time.time()))
             self._conn.commit()
 
     def recent_messages(self, limit: int = 30) -> list[sqlite3.Row]:
@@ -222,6 +375,88 @@ class Database:
                 "ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
         return list(reversed(rows))
+
+    def message_context(self, message_id: int, before: int = 1,
+                        after: int = 1, start_ts: float | None = None,
+                        end_ts: float | None = None) -> list[sqlite3.Row]:
+        """Adjacent user/Aura turns for one recalled message."""
+        before = max(0, min(int(before), 3))
+        after = max(0, min(int(after), 3))
+        time_filter = ""
+        time_params: tuple[float, ...] = ()
+        if start_ts is not None:
+            time_filter += " AND ts >= ?"
+            time_params += (start_ts,)
+        if end_ts is not None:
+            time_filter += " AND ts < ?"
+            time_params += (end_ts,)
+        with self._lock:
+            previous = self._conn.execute(
+                "SELECT id, ts, role, text FROM messages "
+                "WHERE id < ? AND role IN ('user', 'aura') "
+                + time_filter + " ORDER BY id DESC LIMIT ?",
+                (message_id,) + time_params + (before,)
+            ).fetchall()
+            current = self._conn.execute(
+                "SELECT id, ts, role, text FROM messages WHERE id = ? "
+                "AND role IN ('user', 'aura')" + time_filter,
+                (message_id,) + time_params
+            ).fetchall()
+            following = self._conn.execute(
+                "SELECT id, ts, role, text FROM messages "
+                "WHERE id > ? AND role IN ('user', 'aura') "
+                + time_filter + " ORDER BY id LIMIT ?",
+                (message_id,) + time_params + (after,)
+            ).fetchall()
+        previous = list(reversed(previous))
+        if not current:
+            return []
+        if current[0]["role"] == "user":
+            previous = []
+            following = (following[:1] if following
+                         and following[0]["role"] == "aura" else [])
+        else:
+            previous = (previous[-1:] if previous
+                        and previous[-1]["role"] == "user" else [])
+            following = []
+        return previous + list(current) + following
+
+    def messages_in_range(self, start_ts: float, end_ts: float,
+                          tokens: list[str] | None = None,
+                          limit: int = 30) -> list[sqlite3.Row]:
+        """Search local conversation turns within a user's local date range."""
+        safe = [token for token in (tokens or [])
+                if token.isalnum()][:12]
+        limit = max(0, min(int(limit), 200))
+        if limit == 0:
+            return []
+        with self._lock:
+            if safe and self._fts_enabled:
+                match = " OR ".join(f'"{token}"' for token in safe)
+                return list(self._conn.execute(
+                    "SELECT m.id, m.ts, m.role, m.text, "
+                    "bm25(messages_fts) AS score FROM messages_fts "
+                    "JOIN messages m ON m.id = messages_fts.rowid "
+                    "WHERE messages_fts MATCH ? "
+                    "AND m.role IN ('user', 'aura') "
+                    "AND m.ts >= ? AND m.ts < ? "
+                    "ORDER BY score, m.id LIMIT ?",
+                    (match, start_ts, end_ts, limit)))
+            if safe:
+                clauses = " OR ".join(
+                    "LOWER(text) LIKE ?" for _ in safe)
+                return list(self._conn.execute(
+                    "SELECT id, ts, role, text, 0.0 AS score FROM messages "
+                    "WHERE (" + clauses + ") "
+                    "AND role IN ('user', 'aura') "
+                    "AND ts >= ? AND ts < ? ORDER BY id DESC LIMIT ?",
+                    tuple("%" + token + "%" for token in safe)
+                    + (start_ts, end_ts, limit)))
+            return list(self._conn.execute(
+                "SELECT id, ts, role, text, 0.0 AS score FROM messages "
+                "WHERE role IN ('user', 'aura') AND ts >= ? AND ts < ? "
+                "ORDER BY id DESC LIMIT ?",
+                (start_ts, end_ts, limit)))
 
     # -- memoria episodica (busqueda en conversaciones) ----------------------
     def search_messages(self, tokens: list[str], limit: int = 6,
@@ -287,6 +522,8 @@ class Database:
                 "SELECT COUNT(*) FROM messages").fetchone()
             total = row[0] if row else 0
             self._conn.execute("DELETE FROM messages")
+            self._conn.execute("DELETE FROM conversation_summaries")
+            self._conn.execute("DELETE FROM message_embeddings")
             if self._fts_enabled:
                 self._conn.execute("DELETE FROM messages_fts")
             self._conn.commit()
@@ -425,6 +662,146 @@ class Database:
         return {"items": sum(counts.values()),
                 "services": counts,
                 "last_sync": last["last"] if last else None}
+
+    # -- structured user profile -------------------------------------------
+    def profile_values(self) -> dict:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, value FROM user_profile").fetchall()
+        return {str(row["key"]): json.loads(row["value"])
+                for row in rows}
+
+    def profile_update(self, values: dict) -> None:
+        now = time.time()
+        with self._lock:
+            try:
+                self._conn.executemany(
+                    "INSERT INTO user_profile (key, value, updated_at) "
+                    "VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                    "value=excluded.value, updated_at=excluded.updated_at",
+                    [(key, json.dumps(value, ensure_ascii=False), now)
+                     for key, value in values.items()])
+                self._conn.commit()
+            except sqlite3.Error:
+                self._conn.rollback()
+                raise
+
+    def profile_replace(self, values: dict) -> None:
+        now = time.time()
+        with self._lock:
+            try:
+                self._conn.execute("DELETE FROM user_profile")
+                self._conn.executemany(
+                    "INSERT INTO user_profile (key, value, updated_at) "
+                    "VALUES (?, ?, ?)",
+                    [(key, json.dumps(value, ensure_ascii=False), now)
+                     for key, value in values.items()])
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    # -- persistent presence state -------------------------------------------
+    def presence_state(self, *, now: float | None = None) -> dict:
+        timestamp = time.time() if now is None else float(now)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT state, reason, changed_at, last_activity_at "
+                "FROM presence_state WHERE singleton = 1").fetchone()
+            if row is None:
+                try:
+                    self._conn.execute(
+                        "INSERT INTO presence_state "
+                        "(singleton, state, reason, changed_at, "
+                        "last_activity_at) VALUES (1, ?, ?, ?, ?)",
+                        ("ATENTA", "startup", timestamp, timestamp))
+                    self._conn.commit()
+                except sqlite3.Error:
+                    self._conn.rollback()
+                    raise
+                return {
+                    "state": "ATENTA", "reason": "startup",
+                    "changed_at": timestamp,
+                    "last_activity_at": timestamp,
+                }
+            return dict(row)
+
+    def presence_transition(self, state: str, reason: str, now: float,
+                            *, activity: bool = False) -> dict:
+        allowed_states = {
+            "ACTIVA", "ATENTA", "DESCANSO", "AUSENTE-TRABAJANDO",
+        }
+        allowed_reasons = {
+            "startup", "chat_input", "hotkey", "wake_word", "tray",
+            "inactivity_attentive", "inactivity_rest", "command_rest",
+            "command_shush", "command_away", "command_return",
+            "declined_offer",
+        }
+        if state not in allowed_states or reason not in allowed_reasons:
+            raise ValueError("Estado o razón de presencia no reconocidos.")
+        timestamp = float(now)
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                row = self._conn.execute(
+                    "SELECT state, reason, changed_at, last_activity_at "
+                    "FROM presence_state WHERE singleton = 1").fetchone()
+                if row is None:
+                    previous = "ATENTA"
+                    changed_at = timestamp
+                    last_activity_at = timestamp
+                    old_reason = "startup"
+                    self._conn.execute(
+                        "INSERT INTO presence_state "
+                        "(singleton, state, reason, changed_at, "
+                        "last_activity_at) VALUES (1, ?, ?, ?, ?)",
+                        (previous, old_reason, timestamp, timestamp))
+                else:
+                    previous = str(row["state"])
+                    changed_at = float(row["changed_at"])
+                    last_activity_at = float(row["last_activity_at"])
+                    old_reason = str(row["reason"])
+                changed = previous != state
+                if changed:
+                    changed_at = timestamp
+                    old_reason = reason
+                    self._conn.execute(
+                        "INSERT INTO presence_transitions "
+                        "(from_state, to_state, reason, ts) "
+                        "VALUES (?, ?, ?, ?)",
+                        (previous, state, reason, timestamp))
+                    self._conn.execute(
+                        "INSERT INTO audit_log (ts, event, detail) "
+                        "VALUES (?, ?, ?)",
+                        (timestamp, "presence_transition", json.dumps({
+                            "from": previous, "to": state,
+                            "reason": reason,
+                        }, ensure_ascii=False, sort_keys=True)))
+                if activity:
+                    last_activity_at = timestamp
+                self._conn.execute(
+                    "UPDATE presence_state SET state = ?, reason = ?, "
+                    "changed_at = ?, last_activity_at = ? "
+                    "WHERE singleton = 1",
+                    (state, old_reason, changed_at, last_activity_at))
+                self._conn.commit()
+            except sqlite3.Error:
+                self._conn.rollback()
+                raise
+        return {
+            "state": state, "reason": old_reason,
+            "changed_at": changed_at,
+            "last_activity_at": last_activity_at,
+        }
+
+    def presence_history(self, limit: int = 100) -> list[dict]:
+        bounded = max(1, min(1000, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT from_state, to_state, reason, ts "
+                "FROM presence_transitions ORDER BY id DESC LIMIT ?",
+                (bounded,)).fetchall()
+        return [dict(row) for row in rows]
 
     # -- generic helpers (used by tasks / memory stores) ----------------------
     def query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:

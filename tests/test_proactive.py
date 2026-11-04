@@ -80,6 +80,16 @@ class Timers:
         return timer
 
 
+class Profile:
+    def get(self):
+        return {
+            "name": "Justin",
+            "quiet_hours_enabled": False,
+            "quiet_hours_start": "20:15",
+            "quiet_hours_end": "06:45",
+        }
+
+
 class FakeMemory:
     def __init__(self):
         self.items = []
@@ -151,6 +161,14 @@ def idle_presence(value=0.0, fullscreen=False):
 
 
 class GateTests(unittest.TestCase):
+    def test_manager_uses_profile_quiet_hours(self):
+        manager = ProactiveManager(
+            FakeSettings(),
+            speak=lambda text, priority: None,
+            profile_store=Profile())
+        self.assertEqual(manager.config()["quiet_hours"], {
+            "enabled": False, "start": "20:15", "end": "06:45"})
+
     def base(self, candidate=None, **changes):
         candidate = candidate or SimpleNamespace(priority="normal", speak=True)
         state = GateState(

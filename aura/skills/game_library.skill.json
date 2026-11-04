@@ -1,0 +1,37 @@
+{
+  "name": "Biblioteca de juegos instalados",
+  "description": "Lista juegos instalados de Steam y Epic, busca uno en concreto, devuelve horas jugadas y abre la versión instalada. Vuelve a mostrar solo resultados locales del equipo; nunca pide contraseñas ni usa APIs remotas.",
+  "aliases": {
+    "es": ["qué juegos tengo", "biblioteca de juegos", "tengo x", "abre x", "cuánto he jugado a x"],
+    "en": ["what games do I have", "game library", "do I have x", "open x", "how much have I played x"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "description": "Qué hacer con la biblioteca: list, search, open o playtime.",
+        "enum": ["list", "search", "open", "playtime"]
+      },
+      "query": {
+        "type": "string",
+        "description": "Nombre parcial del juego para buscar, abrir o consultar horas.",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "platform": {
+        "type": "string",
+        "description": "Plataforma opcional para limitar la búsqueda a Steam o Epic.",
+        "enum": ["steam", "epic", "all"],
+        "default": "all"
+      }
+    },
+    "required": ["action"],
+    "additionalProperties": false
+  },
+  "risk_level": 1,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 30,
+  "network_domains": []
+}

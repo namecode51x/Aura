@@ -9,7 +9,7 @@ import unicodedata
 import re
 
 _WAKE_PREFIX = re.compile(
-    r"^\s*(?:hey\s*|oye\s*|hola\s*)?aura\b[\s,;:!.]*",
+    r"^\s*(?:hey\s*|oye\s*|hola\s*)?aura\b[\s,;:!.?]*",
     re.IGNORECASE,
 )
 

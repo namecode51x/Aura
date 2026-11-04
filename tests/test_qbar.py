@@ -420,7 +420,7 @@ class SettingsSpecTests(unittest.TestCase):
                 self.assertNotIn(ident, seen)
                 self.assertIn(item["type"],
                               ("toggle", "choice", "number", "text",
-                               "action"))
+                               "action", "color_palette"))
                 if item["type"] == "choice":
                     self.assertTrue(item.get("options"))
                 if item["type"] == "action":
@@ -431,7 +431,16 @@ class SettingsSpecTests(unittest.TestCase):
         # tiene los grupos y ajustes clave que el usuario pide siempre
         self.assertIn("spotify_ui_automation", seen)
         self.assertIn("tts_engine", seen)
+        self.assertIn("edge_voice", seen)
+        self.assertIn("overlay_position", seen)
+        self.assertIn("overlay_screen", seen)
+        self.assertIn("overlay_color", seen)
+        self.assertEqual(len(qbar.OVERLAY_COLOR_PALETTE), 6)
+        self.assertIn("integrations.open", seen)
         self.assertIn("hotkey", seen)
+        self.assertIn("profile.name", seen)
+        self.assertIn("profile.formality", seen)
+        self.assertIn("profile.reset", seen)
         # cero webs: la fila que abria la web de integraciones YA NO existe
         self.assertNotIn("open_web_integrations", seen)
 
@@ -452,6 +461,11 @@ class SettingsSpecTests(unittest.TestCase):
         # sin acentos: 'configuracion' matchea si existiera la palabra
         voz = qbar.filter_settings(qbar.SETTINGS_ITEMS, "voz")
         self.assertIn("tts_engine", voz)
+        self.assertIn("edge_voice",
+                      qbar.filter_settings(qbar.SETTINGS_ITEMS, "voz y orbe"))
+        self.assertIn("integrations",
+                      qbar.filter_settings(qbar.SETTINGS_ITEMS,
+                                           "integraciones"))
         # filtro sin resultados -> vacio, no todas las filas
         self.assertEqual(
             qbar.filter_settings(qbar.SETTINGS_ITEMS, "zzz-nada-que-ver"),
@@ -487,9 +501,16 @@ class SettingsModeTests(unittest.TestCase):
         win._input.returnPressed.emit()
         self.app.processEvents()
         self.assertTrue(win._settings_mode)
-        visible = [row["key"] for row in win._ensure_panel()._rows
+        panel = win._ensure_panel()
+        self.assertTrue(panel._menu.isVisible())
+        self.assertLessEqual(panel._menu.width(), panel.width())
+        self.assertLessEqual(panel.widget().width(), panel.viewport().width())
+        self.assertTrue(all(
+            button.geometry().right() <= panel._menu.width()
+            for button in panel._category_buttons.values()))
+        visible = [row["key"] for row in panel._rows
                    if not row.get("group") and row["frame"].isVisible()]
-        self.assertIn("spotify_ui_automation", visible)
+        self.assertEqual(visible, [])
         self.assertTrue(win.isVisible())     # la barra queda viva
         win._input.escape.emit()
         self.app.processEvents()
@@ -508,11 +529,27 @@ class SettingsModeTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(win._settings_mode)
         panel = win._panel
+        panel.select_category("Integraciones")
         target = next(row for row in panel._rows
                       if row.get("key") == "spotify_ui_automation")
         target["frame"].setChecked(True)
         self.app.processEvents()
         self.assertIn(("spotify_ui_automation", True), changes)
+        win.close_without_send()
+        self.app.processEvents()
+
+    def test_panel_defers_category_controls_until_selected(self):
+        win = self._win()
+        win.open_settings()
+        self.app.processEvents()
+        panel = win._panel
+        self.assertEqual(panel._rows, [])
+        panel.select_category("General")
+        self.assertIn(
+            "bar_width", {row.get("key") for row in panel._rows})
+        self.assertNotIn(
+            "spotify_ui_automation",
+            {row.get("key") for row in panel._rows})
         win.close_without_send()
         self.app.processEvents()
 
@@ -522,6 +559,7 @@ class SettingsModeTests(unittest.TestCase):
         win.open_settings()
         self.app.processEvents()
         panel = win._panel
+        panel.select_category("General")
         target = next(row for row in panel._rows
                       if row.get("key") == "bar_width")
         target["control"].setValue(500)
@@ -540,12 +578,53 @@ class SettingsModeTests(unittest.TestCase):
         panel = win._panel
         target = next(row for row in panel._rows
                       if row.get("key") == "spotify_ui_automation")
-        other = next(row for row in panel._rows
-                     if row.get("key") == "power_commands_enabled")
         self.assertTrue(target["frame"].isVisible())
-        self.assertFalse(other["frame"].isVisible())
+        self.assertNotIn(
+            "power_commands_enabled",
+            {row.get("key") for row in panel._rows})
         win._input.escape.emit()
         self.app.processEvents()
+        win.close_without_send()
+        self.app.processEvents()
+
+    def test_voice_category_exposes_model_and_orb_location(self):
+        win = self._win()
+        win.open_settings()
+        self.app.processEvents()
+        panel = win._panel
+        panel._category_buttons["Voz y orbe"].click()
+        self.app.processEvents()
+        visible = {
+            row.get("key") for row in panel._rows
+            if not row.get("group") and row["frame"].isVisible()
+        }
+        self.assertIn("edge_voice", visible)
+        self.assertIn("overlay_position", visible)
+        self.assertIn("overlay_screen", visible)
+        self.assertNotIn("profile", visible)
+        win.close_without_send()
+        self.app.processEvents()
+
+    def test_color_palette_saves_selection_and_marks_current_color(self):
+        from PySide6.QtWidgets import QPushButton
+
+        changes = []
+        win = self._win(values={"overlay_color": "#FFB25B"},
+                        changes=changes)
+        win.open_settings()
+        self.app.processEvents()
+        panel = win._panel
+        panel.select_category("Voz y orbe")
+        row = next(item for item in panel._rows
+                   if item.get("key") == "overlay_color")
+        swatches = row["control"].findChildren(QPushButton)
+        self.assertEqual(len(swatches), 6)
+        self.assertEqual(sum(button.isChecked() for button in swatches), 1)
+        blue = next(button for button in swatches
+                    if button.accessibleName() == "Azul")
+        blue.click()
+        self.app.processEvents()
+        self.assertIn(("overlay_color", "#4D9DE0"), changes)
         win.close_without_send()
         self.app.processEvents()
 
@@ -740,7 +819,7 @@ class FocusRefollowTests(unittest.TestCase):
 
 
 class NativePanelActionTests(unittest.TestCase):
-    """Cero webs: el panel NO abre ningun navegador ni tiene el wire."""
+    """Conexiones OAuth se derivan al panel web local protegido."""
 
     @classmethod
     def setUpClass(cls):
@@ -748,17 +827,22 @@ class NativePanelActionTests(unittest.TestCase):
 
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_panel_no_tiene_integraciones_ni_web(self):
+    def test_integrations_category_offers_web_connection_action(self):
+        changes = []
         Win = qbar.build_bar_window(anim_ms=0, forced_effect="painted")
-        win = Win(on_submit=None)  # sin ningun wire web
+        win = Win(on_submit=None, on_setting=lambda *args: changes.append(args))
         self.addCleanup(win.close_without_send)
         win.open_settings()
         self.app.processEvents()
         panel = win._panel
-        # el constructor del panel ni siquiera acepta open_web: la instancia
-        # existente no trae ningun callback web y no hay fila de accion
-        self.assertNotIn("open_web_integrations",
-                         [row.get("key") for row in panel._rows])
+        panel.select_category("Integraciones")
+        self.assertIn("Conectar o administrar Notion y TickTick",
+                      [row.get("label") for row in panel._rows])
+        target = next(row for row in panel._rows
+                      if row.get("key") == "integrations")
+        target["frame"].click()
+        self.app.processEvents()
+        self.assertIn(("integrations:open", True), changes)
         self.assertTrue(all(row.get("frame") is not None
                             for row in panel._rows))
         win._input.escape.emit()

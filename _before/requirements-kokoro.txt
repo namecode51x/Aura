@@ -1,0 +1,5 @@
+# Optional deps for the Kokoro voice engine (AURA Desktop).
+# Install with:  python scripts/setup_kokoro.py --install-deps
+kokoro-onnx>=0.6
+misaki-fork
+sounddevice

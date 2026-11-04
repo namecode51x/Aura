@@ -1,0 +1,21 @@
+{
+  "name": "Abrir aplicación instalada",
+  "description": "Encuentra aplicaciones del Menú Inicio, Microsoft Store o Steam y las abre por nombre.",
+  "aliases": {
+    "es": ["abrir aplicación", "abre discord", "iniciar programa"],
+    "en": ["open application", "launch app"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {"type": "string", "minLength": 1, "maxLength": 120}
+    },
+    "required": ["name"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 30,
+  "network_domains": []
+}

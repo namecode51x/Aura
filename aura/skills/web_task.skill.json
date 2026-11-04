@@ -1,0 +1,38 @@
+{
+  "name": "Tarea de navegación y comparación",
+  "description": "Abre un sitio web, busca un producto o tema y devuelve los mejores resultados comparados con precio, vendedor, reseñas y envío. Nunca paga ni confirma compras; si aparece captcha o login no resuelto, se detiene y lo dice claramente.",
+  "aliases": {
+    "es": ["navega y compara", "busca y compara", "tarea web", "abre y compara"],
+    "en": ["web task", "browse and compare", "search compare"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "Qué buscar o comparar, por ejemplo 'teclados mecánicos' o 'smartwatch barato'.",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "site": {
+        "type": "string",
+        "description": "Sitio objetivo opcional, por ejemplo 'mercadolibre.com', 'amazon.com' o una URL completa.",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "max_results": {
+        "type": "integer",
+        "description": "Cantidad máxima de resultados a devolver (por defecto 3).",
+        "minimum": 1,
+        "maximum": 6
+      }
+    },
+    "required": ["query"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 60,
+  "network_domains": []
+}

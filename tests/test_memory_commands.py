@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,6 +36,17 @@ class MemoryCommandTests(unittest.TestCase):
                 self.assertEqual(parsed.action, action)
                 self.assertEqual(parsed.content, content)
 
+    def test_explicit_correction_and_forget_id_parse(self):
+        correction = memory.parse_memory_command(
+            "corrige el recuerdo #12 por: Mi tienda habitual es Amazon")
+        self.assertEqual(correction.action, "correct")
+        self.assertEqual(correction.item_id, 12)
+        self.assertEqual(correction.content, "Mi tienda habitual es Amazon")
+
+        deletion = memory.parse_memory_command("olvida recuerdo #12")
+        self.assertEqual(deletion.action, "forget_id")
+        self.assertEqual(deletion.item_id, 12)
+
     def test_memory_phrase_is_not_detected_without_explicit_memory_request(self):
         self.assertIsNone(memory.parse_memory_command("recuerda comprar leche"))
         self.assertIsNone(memory.parse_memory_command("me gusta el café"))
@@ -47,6 +59,16 @@ class MemoryCommandTests(unittest.TestCase):
                 "token para la cuenta"):
             with self.subTest(content=content):
                 self.assertTrue(memory.is_sensitive_content(content))
+
+    def test_generic_credential_values_are_redacted_before_processing(self):
+        for value in (
+                "Mi contraseña es hunter2, guárdala",
+                "API key: abcdef123456",
+                "Authorization: Bearer abcdef123456"):
+            safe, changed = memory.redact_sensitive_content(value)
+            self.assertTrue(changed)
+            self.assertNotIn("hunter2", safe)
+            self.assertNotIn("abcdef123456", safe)
         self.assertFalse(memory.is_sensitive_content(
             "prefiero que me llames bro"))
 
@@ -153,13 +175,14 @@ class MemoryCommandAppTests(unittest.TestCase):
     def make_app(self):
         app = AuraApp.__new__(AuraApp)
         app.SETTINGS_COMMANDS = set()
-        app.brain = SimpleNamespace(secret_command=lambda _text:
+        app.brain = SimpleNamespace(secret_command=lambda _text, **_kwargs:
                                     SimpleNamespace(handled=False),
                                     remember=Mock(), recall=None,
                                     conversation=SimpleNamespace(clear=Mock()))
         app.memory = self.store
         app._chat_message = Mock()
         app._audit = Mock()
+        app._start_memory_skill = Mock()
         app._spotify_command = lambda _text: False
         app._spotify_library_command = lambda _text: False
         app._pending_spotify = []
@@ -177,15 +200,15 @@ class MemoryCommandAppTests(unittest.TestCase):
         with patch("aura.app.router.route") as route:
             app.handle_user_text(
                 "Aura, guarda que prefiero que me llames bro en tu memoria bro")
-        self.assertEqual(len(self.store.items()), 1)
+        self.assertEqual(self.store.items(), [])
+        app._start_memory_skill.assert_called_once()
+        self.assertEqual(app._start_memory_skill.call_args.args[0],
+                         "memory_manage")
+        self.assertEqual(
+            app._start_memory_skill.call_args.args[1]["action"], "save")
         route.assert_not_called()
         app._brain_step.assert_not_called()
         app._execute.assert_not_called()
-        self.assertTrue(any(
-            "lo guardé" in call.args[1]
-            for call in app._chat_message.call_args_list
-            if len(call.args) > 1
-        ))
 
     def test_direct_memory_search_uses_saved_facts_and_actions(self):
         self.store.remember("Estoy preparando una rutina de gimnasio")
@@ -200,11 +223,11 @@ class MemoryCommandAppTests(unittest.TestCase):
         route.assert_not_called()
         app._brain_step.assert_not_called()
         app._execute.assert_not_called()
-        response = "\n".join(
-            call.args[1] for call in app._chat_message.call_args_list
-            if len(call.args) > 1 and call.args[0] == "aura")
-        self.assertIn("rutina de gimnasio", response)
-        self.assertIn("plan gimnasio", response)
+        app._start_memory_skill.assert_called_once()
+        self.assertEqual(app._start_memory_skill.call_args.args[0],
+                         "memory_lookup")
+        self.assertEqual(app._start_memory_skill.call_args.args[1]["scope"],
+                         "all")
 
     def test_compound_save_records_action_then_routes_action_text(self):
         app = self.make_app()
@@ -224,10 +247,11 @@ class MemoryCommandAppTests(unittest.TestCase):
               patch("aura.app.threading.Thread", ImmediateThread)):
             app.handle_user_text(
                 "crea una tarea para ir al gimnasio y guárdalo en tu memoria")
-        route.assert_called_once_with("crea una tarea para ir al gimnasio")
-        app._execute.assert_called_once_with(expected)
-        self.assertEqual(self.store.items()[0].content,
-                         "crea una tarea para ir al gimnasio")
+        route.assert_not_called()
+        app._execute.assert_not_called()
+        app._start_memory_skill.assert_called_once()
+        self.assertEqual(app._start_memory_skill.call_args.args[0],
+                         "memory_manage")
 
     def test_rejected_sensitive_memory_is_masked_in_chat_history(self):
         app = self.make_app()
@@ -239,6 +263,16 @@ class MemoryCommandAppTests(unittest.TestCase):
         persisted_user_text = app._chat_message.call_args_list[0].args[1]
         self.assertNotIn("hunter2", persisted_user_text)
         self.assertEqual(self.store.items(), [])
+
+    def test_generic_credential_message_is_not_stored_or_sent_to_brain(self):
+        app = self.make_app()
+        app._brain_step = Mock()
+        app.handle_user_text("Mi contraseña es hunter2, ¿me ayudas?")
+        app._brain_step.assert_not_called()
+        self.assertTrue(app._chat_message.called)
+        self.assertTrue(all(
+            "hunter2" not in str(call.args)
+            for call in app._chat_message.call_args_list))
 
     def test_successfully_created_task_is_saved_as_verified_action(self):
         from aura import dates_es, tasks
@@ -282,6 +316,7 @@ class MemoryWipeTests(unittest.TestCase):
             recall=None, conversation=SimpleNamespace(clear=Mock()))
         self.app._chat_message = Mock()
         self.app._audit = Mock()
+        self.app._start_memory_skill = Mock()
         self.app._fact_turns = 4
         self.app.log = Mock()
 
@@ -292,39 +327,32 @@ class MemoryWipeTests(unittest.TestCase):
 
     def test_wipe_asks_before_deleting(self):
         self.app._handle_memory_command(memory.MemoryCommand("wipe", "all"))
-        self.assertEqual(self.app._pending_memory_wipe, "all")
-        self.assertIn("no se puede deshacer",
-                      self.app._chat_message.call_args[0][1].lower())
+        self.app._start_memory_skill.assert_called_once_with(
+            "memory_clear", {"scope": "memoria completa"},
+            "borrar memoria completa")
         self.db.add_message("user", "hola")
         self.assertEqual(self.db.message_stats()["total"], 1)   # no borro nada
 
-    def test_wipe_can_be_declined(self):
-        self.app._pending_memory_wipe = "all"
-        self.assertTrue(self.app._handle_memory_wipe_answer("mejor no"))
-        self.assertIsNone(self.app._pending_memory_wipe)
-
-    def test_talking_about_something_else_cancels_the_confirmation(self):
-        self.app._pending_memory_wipe = "all"
-        self.assertFalse(self.app._handle_memory_wipe_answer("que hora es"))
-        self.assertIsNone(self.app._pending_memory_wipe)
-
-    def test_wipe_all_erases_messages_facts_and_short_term_memory(self):
+    def test_wipe_all_is_queued_for_skill_confirmation(self):
         self.db.add_message("user", "charla vieja")
         self.store.add_inferred_facts(["Prefiere respuestas cortas"])
         self.app._wipe_memory("all")
-        self.assertEqual(self.db.message_stats()["total"], 0)
-        self.assertEqual(self.store.items(kind="preference"), [])
-        self.app.brain.conversation.clear.assert_called_once()
-        self.assertIn("Empezamos de cero",
-                      self.app._chat_message.call_args[0][1])
+        self.assertEqual(self.db.message_stats()["total"], 1)
+        self.assertEqual(len(self.store.items(kind="preference")), 1)
+        self.app._start_memory_skill.assert_called_once_with(
+            "memory_clear", {"scope": "memoria completa"},
+            "borrar memoria completa")
 
-    def test_wipe_chat_keeps_saved_facts(self):
+    def test_wipe_chat_is_queued_and_does_not_touch_saved_facts(self):
         self.db.add_message("user", "charla vieja")
         item = self.store.add("preference", "prefiero respuestas cortas")
         self.app._wipe_memory("chat")
-        self.assertEqual(self.db.message_stats()["total"], 0)
+        self.assertEqual(self.db.message_stats()["total"], 1)
         self.assertEqual(len(self.store.items(kind="preference")), 1)
         self.assertEqual(self.store.items(kind="preference")[0].id, item)
+        self.app._start_memory_skill.assert_called_once_with(
+            "memory_clear", {"scope": "historial"},
+            "borrar historial")
 
     def test_conversation_search_reports_honestly_when_empty(self):
         self.app._reply_conversation_search("ornitorrinco")
@@ -335,11 +363,46 @@ class MemoryWipeTests(unittest.TestCase):
         from aura.recall import ConversationRecall
 
         self.db.add_message("user", "la reunion con Ana es el martes")
+        self.db.add_message("aura", "Confirmé que la reunión con Ana es el martes.")
         self.app.brain.recall = ConversationRecall(self.db)
         self.app._reply_conversation_search("cuando es la reunion con ana")
         message = self.app._chat_message.call_args[0][1]
         self.assertIn("Ana", message)
         self.assertIn("De nuestras conversaciones", message)
+        self.assertIn("Confirmé", message)
+
+
+class SkillConfirmInputTests(unittest.TestCase):
+    def test_voice_never_confirms_or_clears_a_pending_skill(self):
+        app = AuraApp.__new__(AuraApp)
+        app._pending_skill_confirm = (
+            "memory_forget", time.monotonic() + 45,
+            3, "CONFIRMO OLVIDAR RECUERDO 12", True)
+        app._chat_message = Mock()
+        with patch("aura.app.threading.Thread") as thread:
+            consumed = app._handle_pending_skill_input(
+                "CONFIRMO OLVIDAR RECUERDO 12", voice=True)
+        self.assertTrue(consumed)
+        self.assertIsNotNone(app._pending_skill_confirm)
+        thread.assert_not_called()
+        self.assertIn("por escrito",
+                      app._chat_message.call_args.args[1])
+
+    def test_written_risk_three_phrase_is_dispatched_to_executor(self):
+        app = AuraApp.__new__(AuraApp)
+        app._pending_skill_confirm = (
+            "memory_forget", time.monotonic() + 45,
+            3, "CONFIRMO OLVIDAR RECUERDO 12", True)
+        app._chat_message = Mock()
+        with patch("aura.app.threading.Thread") as thread:
+            consumed = app._handle_pending_skill_input(
+                "CONFIRMO OLVIDAR RECUERDO 12", voice=False)
+        self.assertTrue(consumed)
+        self.assertIsNone(app._pending_skill_confirm)
+        thread.assert_called_once()
+        self.assertEqual(
+            thread.call_args.kwargs["args"],
+            ("CONFIRMO OLVIDAR RECUERDO 12", "memory_forget"))
 
 
 class FactLearningTriggerTests(unittest.TestCase):

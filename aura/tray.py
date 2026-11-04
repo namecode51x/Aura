@@ -72,6 +72,7 @@ class Tray:
         self._icon = None
         self._started = threading.Event()
         self._dnd = False
+        self._voice_listening = False
 
     def start(self) -> None:
         import time as _time
@@ -149,12 +150,24 @@ class Tray:
     def set_dnd_indicator(self, active: bool) -> None:
         """Visible tray state for Do Not Disturb (tooltip + icon title)."""
         self._dnd = bool(active)
+        self._update_title()
+
+    def set_voice_listening(self, active: bool) -> None:
+        """Show when the local wake-word detector is actively listening."""
+        self._voice_listening = bool(active)
+        self._update_title()
+
+    def _update_title(self) -> None:
         icon = self._icon
         if icon is None:
             return
+        title = "AURA Desktop"
+        if self._voice_listening:
+            title += " — Escuchando «Aura» (local)"
+        if self._dnd:
+            title += " — No molestar"
         try:
-            icon.title = ("AURA Desktop — No molestar" if active
-                          else "AURA Desktop")
+            icon.title = title
         except Exception:
             log.debug("tray title update failed", exc_info=True)
 

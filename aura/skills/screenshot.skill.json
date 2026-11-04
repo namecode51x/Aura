@@ -1,0 +1,19 @@
+{
+  "name": "Captura de pantalla",
+  "description": "Guarda una captura local en Imágenes/Aura Captures; no la envía a internet.",
+  "aliases": {
+    "es": ["captura de pantalla", "toma una captura", "screenshot"],
+    "en": ["take a screenshot", "screen capture"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 20,
+  "network_domains": []
+}

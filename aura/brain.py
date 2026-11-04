@@ -11,13 +11,16 @@ message before persistence (handled in app.py; patterns live here).
 
 from __future__ import annotations
 
+import html
 import json
 import logging
+import math
 import re
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterator
 
-from aura import conversation, intents, llm, recall
+from aura import conversation, intents, llm, persona, recall
 from aura.llm import LLMError, LLMStreamError
 from aura.prompt import normalize
 from aura.router import Command
@@ -29,13 +32,23 @@ if TYPE_CHECKING:                     # pragma: no cover
 
 log = logging.getLogger("aura.brain")
 
+
+def _estimated_tokens(text: str) -> int:
+    return max(1, math.ceil(len(text) / 3)) if text else 0
+
 _SAVE_KEY_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:la\s+)?clav[e]?[ae]?\s+de\s+"
-    r"(groq|openrouter|elevenlabs|openai|github)"
+    r"(groq|openrouter|elevenlabs|openai|github|youtube)"
     r"\s*[:;\s]*\s*(\S+)\s*$", re.IGNORECASE)
 _REMOVE_KEY_RE = re.compile(
     r"^\s*(?:borra(?:r)?|quita(?:me)?|elimina)\s+(?:la\s+)?clav[e]?[ae]?\s+de"
-    r"\s+(groq|openrouter|elevenlabs|openai|github)\s*$", re.IGNORECASE)
+    r"\s+(groq|openrouter|elevenlabs|openai|github|youtube)\s*$", re.IGNORECASE)
+_SAVE_TWITCH_CLIENT_RE = re.compile(
+    r"^\s*guarda(?:me)?\s+(?:las?\s+)?credenciales\s+de\s+twitch\s+"
+    r"(\S+)\s+(\S+)\s*$", re.IGNORECASE)
+_REMOVE_TWITCH_CLIENT_RE = re.compile(
+    r"^\s*(?:borra(?:r)?|quita(?:me)?|elimina)\s+(?:las?\s+)?"
+    r"credenciales\s+de\s+twitch\s*$", re.IGNORECASE)
 _TEST_BRAIN_RE = re.compile(
     r"^\s*(?:prueba(?:me)?|test(?:ea)?|chequea)\s+(?:el\s+)?(?:cerebro|brain|"
     r"ia|llm)\s*\??$", re.IGNORECASE)
@@ -44,14 +57,14 @@ _BRAIN_STATUS_RE = re.compile(
     r"^\s*(?:cerebro|brain)\s*\?\s*$", re.IGNORECASE)
 _SAVE_KEY_MISSING_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:la\s+|mi\s+)?clave\s+de\s+"
-    r"(?:groq|openrouter|elevenlabs|openai|github)\s*[:;\s]*$",
+    r"(?:groq|openrouter|elevenlabs|openai|github|youtube)\s*[:;\s]*$",
     re.IGNORECASE)
 
 # Proveedores con clave: los LLM viven en llm.PROVIDERS (su env var este ahi
 # definida); github protege las descargas de updates de un repo privado.
 _SECRET_PROVIDERS = (("groq", "Groq"), ("openrouter", "OpenRouter"),
                      ("elevenlabs", "ElevenLabs"), ("openai", "OpenAI"),
-                     ("github", "GitHub"))
+                     ("github", "GitHub"), ("youtube", "YouTube"))
 
 
 def _env_fallback_for(provider: str) -> str:
@@ -444,9 +457,9 @@ class ResearchReply:
             return
         buffer = SentenceBuffer()
         chunks: list[str] = []
-        persona_prompt, user_name = brain._persona_settings()
+        persona_prompt, user_name, profile = brain._persona_settings()
         system_prompt = (
-            (persona_prompt or "Eres Aura, la asistente personal del usuario.")
+            intents.compose_persona_prompt(persona_prompt, profile)
             + ("\nNombre configurado del usuario: " + user_name
                if user_name else "")
             + "\n" + RESEARCH_PROMPT)
@@ -545,18 +558,44 @@ def _stream_mode(partial: str) -> str | None:
 class Brain:
     def __init__(self, llm_client: llm.LLMClient, memory_store=None,
                  secret_store: SecretStore | None = None,
-                 settings=None) -> None:
+                 settings=None, profile_store=None) -> None:
         self.llm = llm_client
         self.memory = memory_store
+        self.recall_error: str | None = None
         self.secrets = secret_store or SecretStore()
         self.settings = settings
+        self.profile_store = profile_store
         # Memoria corta de ESTA sesion: los ultimos turnos viajan al modelo
         # para que "y eso?", "ciérralo" u "otra vez" tengan contexto.
         self.conversation = conversation.ConversationMemory()
         # Memoria permanente: la tabla `messages` es la evidencia cruda y
         # `messages_fts` la busqueda. Aqui solo se recupera un punado.
         store_db = getattr(memory_store, "db", None)
-        self.recall = recall.ConversationRecall(store_db) if store_db else None
+        memory_settings = (settings.get("memory")
+                           if settings is not None else {})
+        if not isinstance(memory_settings, dict):
+            memory_settings = {}
+        timezone_name = (settings.get("timezone")
+                         if settings is not None else None)
+        if store_db is not None and memory_settings.get(
+                "enabled", True) is not False:
+            persisted = store_db.recent_messages(limit=12)
+            self.conversation.restore([
+                {"role": "assistant" if row["role"] == "aura" else row["role"],
+                 "content": row["text"]}
+                for row in persisted
+                if row["role"] in ("user", "aura")
+            ])
+        embeddings_enabled = (
+            isinstance(memory_settings, dict)
+            and memory_settings.get("embeddings_enabled", False) is True
+        )
+        self.recall = (recall.ConversationRecall(
+            store_db, timezone_name=timezone_name,
+            embeddings_enabled=embeddings_enabled) if store_db else None)
+        # La app marca True/False según la escucha «Aura» esté viva o no
+        # (ready/error del listener). None = sin señal todavia.
+        self.wake_listening = None
 
     def remember(self, user_text: str, assistant_text: str) -> None:
         """Guarda el turno ya respondido (chat o accion ejecutada)."""
@@ -566,28 +605,70 @@ class Brain:
     def _memory_rules(self, user_text: str = "") -> list[str]:
         if self.memory is None:
             return []
-        context = [
-            ("Recuerdo aprobado: " if item.approved
-             else "Recuerdo inferido de la charla (sin confirmar): ")
-            + item.content
-            for item in self.memory.relevant_items(
-                user_text, limit=2, include_inferred=True)
-        ]
-        context.extend(
-            "Cambio previo confirmado: " + action.summary
-            for action in self.memory.relevant_actions(user_text, limit=2)
-        )
-        return context[:4]
+        config = self._memory_settings()
+        try:
+            token_budget = max(
+                0, min(int(config.get("context_tokens", 384)), 2000))
+        except (TypeError, ValueError):
+            token_budget = 384
+        if not token_budget:
+            return []
+        context: list[str] = []
+        used_tokens = 0
+        budget_chars = token_budget * 3
+        for item in self.memory.context_items(
+                limit=8, budget_chars=max(0, budget_chars - 350)):
+            date = time.strftime("%Y-%m-%d", time.localtime(item.updated_at))
+            origin = f"; origen {item.source}" if item.source else ""
+            prefix = ("Recuerdo aprobado" if item.approved
+                      else "Recuerdo inferido, sin confirmar")
+            line = (f"{prefix} [{date}{origin}]: "
+                    f"{html.escape(item.content[:300], quote=False)}")
+            line_tokens = _estimated_tokens(line)
+            if used_tokens + line_tokens > token_budget:
+                continue
+            context.append(line)
+            used_tokens += line_tokens
 
-    def _persona_settings(self) -> tuple[str | None, str]:
-        if self.settings is None:
-            return None, ""
-        from aura.commands import persona_for
+        if config.get("enabled", True) is not False:
+            for summary in self.memory.recent_summaries(limit=2):
+                line = (f"Resumen de conversación [{summary['local_date']}]: "
+                        f"{html.escape(summary['summary'], quote=False)}")
+                remaining = token_budget - used_tokens
+                if remaining <= 0:
+                    break
+                remaining_chars = remaining * 3
+                if len(line) > remaining_chars:
+                    line = line[:remaining_chars]
+                if line:
+                    context.append(line)
+                    used_tokens += _estimated_tokens(line)
+        for action in self.memory.relevant_actions(user_text, limit=2):
+            line = ("Cambio previo confirmado: "
+                    + html.escape(action.summary, quote=False))
+            line_tokens = _estimated_tokens(line)
+            if used_tokens + line_tokens > token_budget:
+                break
+            context.append(line)
+            used_tokens += line_tokens
+        return context[:10]
 
-        persona_prompt = persona_for(self.settings.get("persona_prompt"),
-                                     bool(self.settings.get("jarvis_mode")))
-        return (persona_prompt,
-                str(self.settings.get("user_name") or "").strip())
+    def _persona_settings(self) -> tuple[str | None, str, dict | None]:
+        persona_prompt = (
+            self.settings.get("persona_prompt")
+            if self.settings is not None else None)
+        profile_store = getattr(self, "profile_store", None)
+        if profile_store is not None:
+            profile_values = profile_store.prompt_values()
+            return (
+                persona_prompt,
+                str(profile_values.get("name") or "").strip(),
+                profile_values,
+            )
+        user_name = (
+            str(self.settings.get("user_name") or "").strip()
+            if self.settings is not None else "")
+        return persona_prompt, user_name, None
 
     def _memory_settings(self) -> dict:
         if self.settings is None:
@@ -595,18 +676,28 @@ class Brain:
         value = self.settings.get("memory")
         return value if isinstance(value, dict) else {}
 
+    def _history_for_prompt(self) -> list[dict]:
+        history = self.conversation.messages()
+        if self._memory_settings().get("enabled", True) is False:
+            return [item for item in history
+                    if item.get("persisted") is not True]
+        return history
+
     def _recall_lines(self, user_text: str) -> list[str]:
         """Extractos de charlas viejas relevantes para este mensaje."""
+        self.recall_error = None
         if self.recall is None:
             return []
         config = self._memory_settings()
         if config.get("enabled", True) is False:
             return []
+        self.recall.embeddings_enabled = (
+            config.get("embeddings_enabled", False) is True)
         try:
-            limit = max(0, min(int(config.get("recall_items", 4)), 8))
-            budget = max(0, min(int(config.get("recall_chars", 1200)), 4000))
+            limit = max(0, min(int(config.get("recall_items", 6)), 8))
+            budget = max(0, min(int(config.get("recall_chars", 2400)), 4000))
         except (TypeError, ValueError):
-            limit, budget = 4, 1200
+            limit, budget = 6, 2400
         if not limit or not budget:
             return []
         live = tuple(item["content"] for item in self.conversation.messages())
@@ -617,25 +708,49 @@ class Brain:
             return self.recall.context_lines(
                 user_text, limit=limit, budget_chars=budget,
                 exclude_texts=live, exclude_recent=0)
-        except Exception:                 # la memoria nunca tumba una respuesta
-            log.warning("recall de conversaciones fallo", exc_info=True)
+        except Exception:
+            self.recall_error = (
+                "No pude consultar el historial persistente en este mensaje; "
+                "respondí sin esos recuerdos. Revisa el log de Aura.")
+            log.error("recall de conversaciones fallo", exc_info=True)
             return []
 
     def _build_stream_messages(self, user_text: str,
                                voice: bool = False) -> list[dict]:
-        persona_text, user_name = self._persona_settings()
-        persona_text = persona_text or intents.DEFAULT_PERSONA_PROMPT
-        if voice:
+        persona_text, user_name, profile = self._persona_settings()
+        persona_text = persona_text or persona.DEFAULT_PERSONA_PROMPT
+        if voice and getattr(self, "profile_store", None) is None:
             # Modo charla / registro / humor: sufijo FIJO (el usuario nunca
             # mete texto libre por estas perillas).
             persona_text += intents.conversation_style_suffix(self.settings)
         return intents.build_stream_messages(
             user_text, self._memory_rules(user_text), persona_text, user_name,
-            history=self.conversation.messages(),
-            recall=self._recall_lines(user_text), voice=voice)
+            history=self._history_for_prompt(),
+            recall=self._recall_lines(user_text), voice=voice,
+            listening_note=self._listening_note(),
+            persona_profile=profile)
+
+    def _listening_note(self) -> str:
+        """Nota del prompt: la activación por voz está activa y funcionando.
+
+        Solo se añade si el modo de entrada es `wake_word` Y la app marca la
+        escucha viva (`wake_listening`). Si nunca se marca (None, tests u
+        otros arranques) la nota sale con el modo activo; si la escucha
+        falló, la nota NO se añade y Aura no promete un oído muerto.
+        """
+        try:
+            mode = self.settings.get("voice_input_mode", "push_to_talk")
+        except Exception:
+            return ""
+        if mode != "wake_word":
+            return ""
+        if getattr(self, "wake_listening", None) is False:
+            return ""
+        return intents.WAKE_LISTENING_NOTE
 
     # -- secret management (never persisted to chat history) --------------------
-    def secret_command(self, text: str) -> SecretReply:
+    def secret_command(self, text: str, *,
+                       allow_write: bool = True) -> SecretReply:
         raw = text.strip()
         if _SAVE_KEY_MISSING_RE.match(raw):
             return SecretReply(
@@ -644,6 +759,10 @@ class Brain:
         save = _SAVE_KEY_RE.match(raw)
         if save:
             provider, key = save.group(1).lower(), save.group(2).strip()
+            if not allow_write:
+                return SecretReply(
+                    True, "Por seguridad, pega las claves en el chat escrito; "
+                    "no las guardo desde una transcripción de voz.")
             if len(key) < 8:
                 return SecretReply(True, "Esa clave es muy corta; revisa el "
                                          "pegado.")
@@ -658,6 +777,9 @@ class Brain:
                     f"{_env_fallback_for(provider)}.")
             response = f"Clave de {provider} guardada en Credential " \
                        "Manager. Escribe 'prueba el cerebro' para chequear."
+            if provider == "youtube":
+                response = ("Clave de YouTube guardada en Credential "
+                            "Manager para resolver canales y videos.")
             if provider == "github":
                 response = ("Clave de GitHub guardada (Credential "
                             "Manager). La usare para BAJAR tus "
@@ -676,9 +798,44 @@ class Brain:
                                          "Manager; mira el log.")
             verb = "borrada" if removed else "no estaba guardada"
             return SecretReply(True, f"Clave de {provider}: {verb}.")
+        twitch_save = _SAVE_TWITCH_CLIENT_RE.match(raw)
+        if twitch_save:
+            if not allow_write:
+                return SecretReply(
+                    True, "Por seguridad, pega las credenciales de Twitch en "
+                    "el chat escrito; no las guardo desde voz.")
+            client_id, client_secret = twitch_save.groups()
+            if len(client_id) < 3 or len(client_secret) < 8:
+                return SecretReply(
+                    True, "El Client ID o Client Secret parece incompleto.")
+            try:
+                self.secrets.set_twitch_app_client(client_id, client_secret)
+            except Exception:
+                log.warning("Twitch credentials could not be stored",
+                            exc_info=True)
+                return SecretReply(
+                    True, "No pude guardar las credenciales de Twitch en "
+                    "Credential Manager; revisa el registro local.")
+            return SecretReply(
+                True, "Credenciales de Twitch guardadas cifradas en "
+                "Credential Manager.")
+        if _REMOVE_TWITCH_CLIENT_RE.match(raw):
+            try:
+                removed = self.secrets.delete_twitch_app_client()
+            except Exception:
+                log.warning("Twitch credentials could not be removed",
+                            exc_info=True)
+                return SecretReply(
+                    True, "No pude borrar las credenciales de Twitch; "
+                    "revisa el registro local.")
+            return SecretReply(
+                True, "Credenciales de Twitch " +
+                ("borradas." if removed else "no estaban guardadas."))
         if _BRAIN_STATUS_RE.match(raw):
             try:
                 status = self.secrets.status()
+                twitch_ready = (
+                    self.secrets.get_twitch_app_client() is not None)
             except Exception as exc:
                 log.warning("secret status failed: %s", exc, exc_info=True)
                 return SecretReply(
@@ -689,6 +846,9 @@ class Brain:
             for pid, name in _SECRET_PROVIDERS:
                 lines.append(f"  - {name}: "
                              + ("con clave" if status.get(pid) else "sin clave"))
+            lines.append("  - Twitch: " +
+                         ("credenciales configuradas" if twitch_ready
+                          else "sin credenciales"))
             ready = self.llm.configured_providers()
             head = ("Cerebro activo (" + " -> ".join(ready) + ")"
                     if ready else "Cerebro sin clave todavía.")
@@ -729,9 +889,8 @@ class Brain:
         if not self.llm.has_brain():
             return FallbackResult(message="", source="no_key",
                                   audit="notion=unconfigured")
-        persona_prompt, user_name = self._persona_settings()
-        system_prompt = ((persona_prompt
-                          or "Eres Aura, la asistente personal del usuario.")
+        persona_prompt, user_name, profile = self._persona_settings()
+        system_prompt = (intents.compose_persona_prompt(persona_prompt, profile)
                          + ("\nNombre configurado del usuario: " + user_name
                             if user_name else "")
                          + "\n" + _NOTION_EVIDENCE_PROMPT)
@@ -844,11 +1003,13 @@ class Brain:
                                   source="no_key",
                                   audit="brain=unconfigured")
         rules = self._memory_rules(user_text)
-        persona, user_name = self._persona_settings()
+        persona_prompt, user_name, profile = self._persona_settings()
         messages = intents.build_messages(
-            user_text, rules, persona, user_name,
-            history=self.conversation.messages(),
-            recall=self._recall_lines(user_text), voice=voice)
+            user_text, rules, persona_prompt, user_name,
+            history=self._history_for_prompt(),
+            recall=self._recall_lines(user_text), voice=voice,
+            listening_note=self._listening_note(),
+            persona_profile=profile)
         result = None
         meta: dict = {}
         for _attempt in (1, 2):
@@ -916,6 +1077,8 @@ class Brain:
             return Command("open_url", arg=task.arg)
         if task.action == "open_url":
             return Command("open_url", arg=task.arg)
+        if task.action == "open_site":
+            return Command("open_site", arg=task.arg or task.title)
         if task.action == "close_app":
             return Command("close_app", arg=task.app_name or task.title
                            or task.arg)
@@ -929,11 +1092,68 @@ class Brain:
             return Command("notion_note", arg=task.arg or task.title)
         if task.action == "notion_lookup":
             return Command("notion_lookup", arg=task.arg or task.title)
+        # -- archivos y carpetas de TU PC (aura/files.py): la app checa el
+        # permiso files_full y coordina la confirmacion ESCRITA del borrado.
+        if task.action == "create_folder":
+            return Command("create_folder", arg=task.arg or task.title)
+        if task.action == "create_file":
+            # Sin nombre NO se adivina: la app vuelve a preguntar
+            # (el nombre que falte jamás toma el lugar del contenido).
+            return Command("create_file", arg=task.arg,
+                           slots={"content": task.title if task.arg else ""})
+        if task.action == "append_file":
+            return Command("append_file", arg=task.arg or task.title,
+                           slots={"text": task.title})
+        if task.action == "read_file":
+            return Command("read_file", arg=task.arg or task.title)
+        if task.action == "delete_file":
+            return Command("delete_file", arg=task.arg or task.title,
+                           slots={"kind": task.kind or "file"})
         if task.action == "work_mode":
             return Command("work_mode")
         if task.action == "wrap_up":
             return Command("wrap_up")
         return Command("list_tasks")
+
+    # -- webs por nombre (open_site: LLM nombra, la app confirma en vivo) -------
+    _SITE_DOMAIN_RE = re.compile(r"^[a-z0-9][\w.-]*\.[a-z]{2,}$", re.IGNORECASE)
+
+    def resolve_site_domain(self, name: str) -> str | None:
+        """Dominio OFICIAL de un sitio web pedido por NOMBRE, o None.
+
+        El modelo solo NOMBRA el dominio (sin https, sin rutas); JAMAS se
+        abre lo que diga sin antes confirmarlo Vivo contra la red en
+        `app._open_site`. Sin cerebro o si la respuesta no se parece a un
+        dominio publico, None: la app cae a la busqueda abierta de Google,
+        honesta en vez de inventada.
+        """
+        name = (name or "").strip()
+        if not name or not self.llm.has_brain():
+            return None
+        try:
+            text, _meta = self.llm.chat(
+                [{"role": "system", "content": (
+                    "Devuelve UNA sola linea: el dominio oficial del sitio "
+                    "que te pide el usuario (sin https://, sin www., sin "
+                    "caminos; por ejemplo: uasd.edu.do). Si no lo conoces "
+                    "con certeza, devuelve la linea vacia. Nada de texto "
+                    "extra ni explicaciones.")},
+                 {"role": "user", "content": name}],
+                temperature=0.0, max_tokens=30, timeout=12.0)
+        except llm.LLMError:
+            log.warning("resolve_site_domain fallo para %r", name,
+                        exc_info=True)
+            return None
+        line = next((part.strip() for part in (text or "").splitlines()
+                     if part.strip()), "")
+        line = line.strip("`\"' ")
+        line = re.sub(r"^https?://", "", line.lower())
+        line = line.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        if line.startswith("www."):
+            line = line[4:]
+        if not self._SITE_DOMAIN_RE.match(line):
+            return None
+        return line.lower()
 
     # -- memoria semantica (hechos duraderos) -----------------------------------
     def extract_facts(self, transcript: list[dict]) -> list[str]:

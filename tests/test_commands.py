@@ -8,12 +8,13 @@ from aura import commands
 
 
 class ParseTests(unittest.TestCase):
-    def test_skills_with_aura_and_jarvis_alias(self):
-        for text in ("Aura, qué skills tienes", "jarvis, que habilidades tienes",
+    def test_skills_with_aura_alias(self):
+        for text in ("Aura, qué skills tienes", "oye aura, que habilidades tienes",
                      "qué skills tienes", "lista tus skills"):
             command = commands.parse(text)
             self.assertIsNotNone(command, text)
             self.assertEqual(command.kind, commands.SKILLS, text)
+        self.assertIsNone(commands.parse("jarvis, que habilidades tienes"))
 
     def test_other_commands_are_not_hijacked(self):
         for text in ("abre vscode", "recuérdame comprar pan",
@@ -46,8 +47,7 @@ class ParseTests(unittest.TestCase):
                 ("busca en mi conocimiento sobre presupuesto",
                  commands.KNOWLEDGE_SEARCH),
                 ("qué carpetas tengo", commands.KNOWLEDGE_FOLDERS),
-                ("re-indexa", commands.KNOWLEDGE_REINDEX),
-                ("modo jarvis", commands.JARVIS_MODE_STATUS)):
+                ("re-indexa", commands.KNOWLEDGE_REINDEX)):
             command = commands.parse(text)
             self.assertIsNotNone(command, text)
             self.assertEqual(command.kind, kind, text)
@@ -57,13 +57,10 @@ class ParseTests(unittest.TestCase):
         command = commands.parse("busca en mi conocimiento sobre el acta")
         self.assertEqual(command.arg, "el acta")
 
-    def test_jarvis_mode_toggles(self):
-        self.assertEqual(commands.parse("activa el modo jarvis").kind,
-                         commands.JARVIS_MODE_ON)
-        self.assertEqual(commands.parse("desactiva el modo jarvis").kind,
-                         commands.JARVIS_MODE_OFF)
-        self.assertEqual(commands.parse("estado del modo jarvis").kind,
-                         commands.JARVIS_MODE_STATUS)
+    def test_jarvis_is_not_a_command_or_assistant_alias(self):
+        for text in ("activa el modo jarvis", "desactiva el modo jarvis",
+                     "estado del modo jarvis", "jarvis, que habilidades tienes"):
+            self.assertIsNone(commands.parse(text))
 
     def test_empty(self):
         self.assertIsNone(commands.parse(""))
@@ -109,46 +106,36 @@ class NativeSkillCommandParseTests(unittest.TestCase):
 
 
 class PersonaTests(unittest.TestCase):
-    def test_off_by_default_leaves_prompt_untouched(self):
-        self.assertEqual(commands.persona_for(None, False), None)
-        self.assertEqual(commands.persona_for("base", False), "base")
+    def test_default_persona_is_aura_feminine_and_bilingual(self):
+        from aura.persona import DEFAULT_PERSONA_PROMPT
 
-    def test_on_appends_butler_rules(self):
-        result = commands.persona_for("base", True)
-        self.assertTrue(result.startswith("base"))
-        self.assertIn("señor", result)
-        self.assertIn("mayordomo", result)
+        self.assertIn("Aura", DEFAULT_PERSONA_PROMPT)
+        self.assertIn("mujer", DEFAULT_PERSONA_PROMPT)
+        self.assertIn("español o inglés", DEFAULT_PERSONA_PROMPT)
+        self.assertIn("señor", DEFAULT_PERSONA_PROMPT)
+        self.assertIn("Jarvis", DEFAULT_PERSONA_PROMPT)
+        self.assertIn("no imites su voz ni sus frases", DEFAULT_PERSONA_PROMPT)
 
-    def test_default_setting_is_off(self):
-        from aura import config
-
-        self.assertFalse(config.DEFAULT_SETTINGS["jarvis_mode"])
-
-
-class BrainPersonaTests(unittest.TestCase):
-    def test_brain_uses_the_config_flag(self):
+    def test_brain_uses_persona_without_a_jarvis_switch(self):
         from aura import brain
 
         class Settings:
-            jarvis_mode = False
-
-            def __init__(self, jarvis):
-                self.jarvis_mode = jarvis
+            def __init__(self):
+                self.requested = []
 
             def get(self, key, default=None):
+                self.requested.append(key)
                 if key == "persona_prompt":
                     return "base"
-                if key == "jarvis_mode":
-                    return self.jarvis_mode
                 if key == "user_name":
-                    return ""
+                    return "Justin"
                 return default
 
         instance = object.__new__(brain.Brain)
-        instance.settings = Settings(False)
-        self.assertEqual(instance._persona_settings()[0], "base")
-        instance.settings = Settings(True)
-        self.assertIn("señor", instance._persona_settings()[0])
+        instance.settings = Settings()
+        self.assertEqual(instance._persona_settings(),
+                         ("base", "Justin", None))
+        self.assertNotIn("jarvis_mode", instance.settings.requested)
 
 
 if __name__ == "__main__":

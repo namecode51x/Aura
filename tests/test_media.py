@@ -122,7 +122,8 @@ class ExecutorNewIntentTests(unittest.TestCase):
         app.apps = SimpleNamespace(
             resolve=lambda a: None, find_installed_app=lambda a: None)
         app._grants = lambda: {}
-        app._close_app("chrome fake inventado")
+        with patch.object(AuraApp, "_running_processes_for", return_value=[]):
+            app._close_app("chrome fake inventado")
         spoken = self.spoken_notes(app)
         self.assertTrue(any("No conozco ninguna app" in c.args[1]
                             for c in spoken), says(app))

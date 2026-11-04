@@ -1,0 +1,31 @@
+{
+  "name": "Consultar directos de Twitch y Kick",
+  "description": "Comprueba el estado actual de un streamer en Twitch y Kick mediante sus APIs oficiales, informa qué plataformas pudo verificar y no abre el navegador. Puede vigilar canales de Twitch y avisar por Aura cuando empiecen directo; abrir canales, VODs o clips verificados solo si el usuario lo pide.",
+  "aliases": {
+    "es": ["revisa si un streamer está en live", "dime si está en directo", "comprueba si está en vivo", "busca si está streameando", "estado en Twitch o Kick", "buscar streamer en Twitch", "abre el Twitch de", "pon a alguien en Twitch", "clips de Twitch", "avisa cuando haga directo", "vigila un streamer"],
+    "en": ["check if a streamer is live", "is this streamer live", "check Twitch or Kick", "find Twitch streamer", "open Twitch channel", "Twitch clips"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {"type": "string", "minLength": 1, "maxLength": 120},
+      "platform": {
+        "type": "string",
+        "description": "auto consulta Twitch y Kick; twitch o kick consulta solo esa plataforma.",
+        "enum": ["auto", "twitch", "kick"]
+      },
+      "action": {
+        "type": "string",
+        "description": "status consulta si está en vivo sin abrir nada; watch inicia avisos persistentes cuando empiece directo; unwatch cancela avisos; channel, clips y vod solo se usan si el usuario pide abrir contenido.",
+        "enum": ["status", "watch", "unwatch", "channel", "clips", "vod"]
+      }
+    },
+    "required": ["name"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 30,
+  "network_domains": ["id.twitch.tv", "api.twitch.tv", "twitch.tv", "id.kick.com", "api.kick.com", "kick.com"]
+}

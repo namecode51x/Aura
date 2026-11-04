@@ -1,0 +1,22 @@
+{
+  "name": "Cerrar aplicación",
+  "description": "Cierra suavemente una aplicación en ejecución; Windows puede pedir resolver cambios sin guardar.",
+  "aliases": {
+    "es": ["cerrar aplicación", "cierra discord", "cerrar programa"],
+    "en": ["close application", "quit app"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {"type": "string", "minLength": 1, "maxLength": 120}
+    },
+    "required": ["name"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "confirmation_locked": true,
+  "timeout_seconds": 20,
+  "network_domains": []
+}

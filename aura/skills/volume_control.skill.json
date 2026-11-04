@@ -1,0 +1,21 @@
+{
+  "name": "Ajustar volumen maestro",
+  "description": "Ajusta el volumen maestro del dispositivo de salida de Windows a un porcentaje exacto.",
+  "aliases": {
+    "es": ["sube el volumen al 60", "ajusta el volumen", "volumen al 50 por ciento"],
+    "en": ["set volume", "master volume"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "percent": {"type": "integer", "minimum": 0, "maximum": 100}
+    },
+    "required": ["percent"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 10,
+  "network_domains": []
+}

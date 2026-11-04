@@ -194,7 +194,7 @@ class ConversationStyleTests(unittest.TestCase):
     def test_short_and_chatty_modes(self):
         short = conversation_style_suffix(_Dials(voice_reply_style="short"))
         chatty = conversation_style_suffix(_Dials(voice_reply_style="chatty"))
-        self.assertIn("1-3 frases", short)
+        self.assertIn("1-2 frases", short)
         self.assertIn("MODO CHARLA", chatty)
 
     def test_sociability_and_humor_dials(self):
@@ -210,8 +210,9 @@ class ConversationStyleTests(unittest.TestCase):
 
     def test_persona_default_mentions_sociable_rules(self):
         prompt = DEFAULT_PERSONA_PROMPT
-        self.assertIn("opiniones", prompt)
-        self.assertIn("Nunca", prompt)
+        self.assertIn("criterio propio", prompt)
+        self.assertIn("señor", prompt)
+        self.assertIn("humor seco", prompt)
 
 
 if __name__ == "__main__":

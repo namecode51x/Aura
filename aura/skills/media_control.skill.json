@@ -1,0 +1,24 @@
+{
+  "name": "Control multimedia y volumen",
+  "description": "Controla reproducción global y volumen con las teclas multimedia nativas de Windows.",
+  "aliases": {
+    "es": ["pausar música", "siguiente canción", "subir volumen", "silenciar"],
+    "en": ["pause media", "next track", "volume up", "mute"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["play", "pause", "next", "prev", "volume_up", "volume_down", "mute"]
+      }
+    },
+    "required": ["action"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 10,
+  "network_domains": []
+}

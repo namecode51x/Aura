@@ -1,0 +1,32 @@
+{
+  "name": "Investigar a fondo",
+  "description": "Investiga un tema en varios pasos: busca páginas, las lee de verdad y responde citando solo las fuentes que leyó en esta tarea. Tiene topes de pasos, tiempo, tokens, búsquedas y páginas. Si no encuentra fuentes, lo dice en vez de inventar.",
+  "aliases": {
+    "es": ["investiga a fondo", "hazme una investigación", "investiga con fuentes"],
+    "en": ["deep research", "research with sources"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "question": {
+        "type": "string",
+        "description": "El tema o la pregunta a investigar.",
+        "minLength": 3,
+        "maxLength": 400
+      },
+      "max_sources": {
+        "type": "integer",
+        "description": "Cuántas páginas leer como máximo (opcional, por defecto 4).",
+        "minimum": 1,
+        "maximum": 5
+      }
+    },
+    "required": ["question"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 150,
+  "network_domains": ["wikipedia.org", "duckduckgo.com"]
+}

@@ -1,8 +1,13 @@
 """Intercept de '/settings' y primos a nivel app (entra por la barra nativa)."""
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from aura.app import AuraApp
+from aura.db import Database
+from aura.profile import ProfileStore
 
 
 class FakeBroadcast:
@@ -41,6 +46,67 @@ class SettingsCommandTests(unittest.TestCase):
                     "intent=settings_panel decision=fast_path")
 
 
+class TrayUpdateTests(unittest.TestCase):
+    def test_check_updates_uses_native_ui_instead_of_opening_chat(self):
+        app = make_app()
+        app.show_chat = Mock()
+        with patch.object(AuraApp, "show_native") as show_native, \
+                patch("aura.app.threading.Thread") as thread:
+            AuraApp.tray_check_updates(app)
+
+        show_native.assert_called_once_with()
+        app.show_chat.assert_not_called()
+        thread.assert_called_once()
+        thread.return_value.start.assert_called_once_with()
+
+    def test_update_result_is_visible_without_opening_a_browser(self):
+        app = make_app()
+        app.tray = Mock()
+        app._chat_message = Mock()
+
+        AuraApp._finish_update_step(
+            app, SimpleNamespace(toast="", message="Estás al día."))
+
+        app.tray.notify.assert_called_once_with("Estás al día.")
+        app._chat_message.assert_called_once_with("system", "Estás al día.")
+
+    def test_update_result_uses_specific_toast_when_available(self):
+        app = make_app()
+        app.tray = Mock()
+        app._chat_message = Mock()
+
+        AuraApp._finish_update_step(
+            app, SimpleNamespace(toast="AURA: lista", message="Detalles."))
+
+        app.tray.notify.assert_called_once_with("AURA: lista")
+
+
+class ChatProfileCommandTests(unittest.TestCase):
+    def test_profile_command_is_local_and_does_not_store_name_in_chat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Database(Path(tmp) / "aura.db")
+            app = AuraApp.__new__(AuraApp)
+            app._typing_until = 0.0
+            app._audit = Mock()
+            app.log = Mock()
+            app.db = database
+            app.profile = ProfileStore(database)
+            app.window = Mock()
+            app._chat_message = Mock()
+            app.brain = Mock()
+            app.brain.secret_command.return_value = SimpleNamespace(
+                handled=False, thread_needed=False, message="")
+
+            app.handle_user_text("me llamo Justin")
+
+            self.assertEqual(app.profile.get()["name"], "Justin")
+            self.assertEqual(
+                app._chat_message.call_args_list[0].args,
+                ("user", "Solicitud de cambio del nombre del perfil."))
+            app.brain.stream_reply.assert_not_called()
+            database.close()
+
+
 class OpenSettingsPanelTests(unittest.TestCase):
     """El panel de ajustes es NATIVO: vive en la barra PySide6."""
 
@@ -67,6 +133,23 @@ class OpenSettingsPanelTests(unittest.TestCase):
         from aura import qbar
 
         self.assertEqual(qbar.SETTINGS_COMMANDS, AuraApp.SETTINGS_COMMANDS)
+
+    def test_native_integration_action_opens_the_connection_page(self):
+        app = make_app()
+        app._apply_native_setting("integrations:open", True)
+        app.window.post.assert_called_once_with(
+            app.window.open_integrations)
+
+    def test_native_overlay_color_updates_live_overlay(self):
+        app = make_app()
+        app.settings = Mock()
+        app.settings.get.return_value = "#FFB25B"
+        app.tts = Mock()
+        app._apply_native_setting("overlay_color", "#4D9DE0")
+        app.settings.set.assert_called_once_with(
+            "overlay_color", "#4D9DE0")
+        app.tts.configure_overlay.assert_called_once_with(
+            overlay_color="#4D9DE0")
 
 
 class NativeEntryPointTests(unittest.TestCase):
@@ -131,6 +214,15 @@ class NativeSettingPersistenceTests(unittest.TestCase):
         app.db.audit.assert_called_once_with(
             "settings_panel", "grants.open_apps_full=True")
 
+    def test_persists_structured_profile_setting(self):
+        app = self._app()
+        app.profile = Mock()
+        app._apply_native_setting("profile:formality", 5)
+        app.profile.update.assert_called_once_with("formality", 5)
+        self.assertIn(
+            ("profile", "updated=formality"),
+            [call.args for call in app.db.audit.call_args_list])
+
     def test_restart_keys_announce_honestly(self):
         app = self._app()
         app._apply_native_setting("voice_hotkey", "Ctrl+Alt+M")
@@ -144,6 +236,13 @@ class NativeSettingPersistenceTests(unittest.TestCase):
         app._apply_native_setting("tts_volume", 0.5)
         app.settings.set.assert_not_called()
         app.db.audit.assert_not_called()
+
+    def test_autostart_registers_with_windows_immediately(self):
+        app = self._app()
+        with patch("aura.app.startup_mod.set_windows_startup") as register:
+            app._apply_native_setting("autostart", True)
+        register.assert_called_once_with(True)
+        self.assertTrue(app.store["autostart"])
 
 
 if __name__ == "__main__":

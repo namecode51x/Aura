@@ -134,7 +134,9 @@ class _CappedExecutor:
         return self._executor._stop_event
 
     def request(self, skill_id: str, arguments: dict, *,
-                untrusted_content: bool = False) -> SkillExecution:
+                untrusted_content: bool = False,
+                context_data: dict | None = None,
+                request_text: str = "") -> SkillExecution:
         # Barrera dura: solo las dos skills de LECTURA existen para el modelo
         # en este modo. Cualquier otra skill registrada (escritura, apps,
         # archivos, permisos) se RECHAZA aquí, antes de tocar el ejecutor
@@ -168,7 +170,8 @@ class _CappedExecutor:
                         "investigación. Responde con lo que ya leíste.")
                 self.fetches += 1
         outcome = self._executor.request(
-            skill_id, arguments, untrusted_content=untrusted_content)
+            skill_id, arguments, untrusted_content=untrusted_content,
+            context_data=context_data, request_text=request_text)
         if (skill_id == "web_fetch" and outcome.status == "completed"
                 and outcome.result is not None and outcome.result.success):
             try:

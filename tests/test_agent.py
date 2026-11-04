@@ -224,6 +224,33 @@ class ChatWithToolsTests(unittest.TestCase):
 
 
 class AgentLoopTests(_TempSkillBase):
+    def test_skill_receives_app_context_and_audits_original_request(self):
+        events = []
+        self.write_skill("echo", module_code=(
+            "from aura.skill_registry import SkillResult\n"
+            "def execute(arguments, context):\n"
+            "    return SkillResult(True, [context.data['marker']], 'ok',"
+            " verified=True)\n"
+        ))
+        registry = SkillRegistry([self.folder])
+        executor = SkillExecutor(
+            registry, audit=lambda event, detail: events.append((event, detail)))
+        loop = AgentLoop(
+            registry, executor,
+            make_client(transport=ScriptTransport([
+                tool_call_payload("echo"),
+                final_payload("Listo."),
+            ])),
+        )
+        run = loop.run("haz la consulta", ["echo"],
+                       context_data={"marker": "context-ok"})
+        self.assertTrue(run.ok, run.error)
+        execution = [detail for event, detail in events
+                     if event == "skill_execution"]
+        self.assertEqual(len(execution), 1)
+        self.assertIn("context-ok", execution[0])
+        self.assertIn("haz la consulta", execution[0])
+
     def test_happy_path_runs_skill_and_verifies(self):
         transport = ScriptTransport([
             tool_call_payload("echo"),
@@ -393,7 +420,7 @@ class AgentLoopTests(_TempSkillBase):
             "    return SkillResult(True, ['e'], 'ejecutado', verified=True)\n"
         )
         transport = ScriptTransport([tool_call_payload("risky")])
-        self.write_skill("risky", risk_level=2, module_code=risky_code)
+        self.write_skill("risky", risk_level=1, module_code=risky_code)
         registry = SkillRegistry([self.folder])
         loop = AgentLoop(registry, SkillExecutor(registry),
                          make_client(transport=transport))

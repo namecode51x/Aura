@@ -112,6 +112,7 @@ class SpeechWorker:
         self._last_feed = 0.0          # ultima vez que say() recibio texto
         self._thread_ready = threading.Event()
         self._WARM = object()         # sentinel: build the engine, say nothing
+        self._RELEASE = object()      # release loaded models on DESCANSO
         self._pending_priority = "normal"
         self._current_priority: str | None = None
         self._drop_lock = threading.Lock()
@@ -221,6 +222,12 @@ class SpeechWorker:
         self.stop()
         self._queue.put(None)
 
+    def release_when_idle(self) -> None:
+        """Release the active TTS engine on its owner thread, without loading it."""
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            self._queue.put(self._RELEASE)
+
     # -- internals ---------------------------------------------------------------
     def _ensure_thread(self) -> None:
         if self._thread is None or not self._thread.is_alive():
@@ -239,6 +246,10 @@ class SpeechWorker:
                 continue
             if text is None:                   # shutdown sentinel
                 return
+            if text is self._RELEASE:
+                self._release_engine()
+                self._queue.task_done()
+                continue
             if text is self._WARM:             # calentar el motor sin hablar
                 try:
                     self._speak_one("", warm=True)
@@ -348,7 +359,10 @@ class SpeechWorker:
                 self._engine = None
                 return
             log.warning("tts say failed", exc_info=True)
-            self._engine = None                # rebuild on the next phrase
+            self._engine = None
+            self._note_fallback(
+                "La voz seleccionada falló; Aura intentará responder con la voz de Windows.")
+            self._speak_sapi_once(text)
         finally:
             if restore is not None:
                 kind, target, previous = restore
@@ -378,6 +392,19 @@ class SpeechWorker:
             feed.speaking(on)
         except Exception:                      # pragma: no cover
             pass
+
+    def configure_overlay(self, **config: Any) -> None:
+        """Actualiza opciones visuales del overlay en la sesión actual."""
+        try:
+            from aura.audio_analyzer import LevelPublisher
+
+            feed = getattr(self, "_overlay_publisher", None)
+            if feed is None:
+                feed = self._overlay_publisher = LevelPublisher()
+            feed.config(**config)
+        except OSError:
+            log.warning("no pude actualizar la configuración del overlay",
+                        exc_info=True)
 
     def _speak_sapi_once(self, text: str) -> None:
         """Throwaway SAPI speak used when Kokoro can't right now."""

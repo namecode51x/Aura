@@ -1,8 +1,8 @@
 """Flujo "conectar por cuenta" de Notion/TickTick (OAuth como Spotify).
 
 Cubre el comando de credenciales, la conexion (ventana del propio
-servicio), la desconexion, la eleccion del destino POR NOMBRE via chat
-y el gancho post-callback del webserver. Sin red: todo con dobles.
+servicio), la desconexion y la eleccion del destino POR NOMBRE via chat.
+Sin red: todo con dobles.
 """
 
 import unittest
@@ -11,7 +11,6 @@ from unittest.mock import Mock, patch
 
 from aura.app import AuraApp
 from aura.integrations import IntegrationError
-from aura import webserver
 
 
 class FakeSettings:
@@ -105,6 +104,26 @@ class ClientCommandTests(unittest.TestCase):
         self.assertFalse(app._integration_account_command("conecta spotify"))
         self.assertFalse(app._integration_account_command("hola"))
         self.assertFalse(app._integration_account_command("notion base"))
+
+    def test_listado_de_conectores_indica_estado_y_mcp(self):
+        app = make_app()
+        app.settings._data = {
+            "integrations": {"gmail": True, "ticktick": False},
+            "mcp_servers": [{"id": "drive-helper", "enabled": True, "transport": "stdio"}],
+        }
+        self.assertTrue(app._integration_account_command("qué conectores tengo"))
+        output = "\n".join(messages(app))
+        self.assertIn("Gmail", output)
+        self.assertIn("conectado", output)
+        self.assertIn("MCP drive-helper", output)
+
+    def test_conecta_gmail_explica_la_estrategia_oficial_y_lectura(self):
+        app = make_app()
+        self.assertTrue(app._integration_account_command("conecta gmail"))
+        output = "\n".join(messages(app))
+        self.assertIn("API oficial de Gmail", output)
+        self.assertIn("solo lectura", output)
+        self.assertIn("riesgo 3", output)
 
 
 class AfterOauthTests(unittest.TestCase):
@@ -213,42 +232,5 @@ class PickReplyTests(unittest.TestCase):
         self.assertIsNotNone(app._pending_integration_pick)
 
 
-class WebserverCallbackHookTests(unittest.TestCase):
-    """El callback OAuth guarda el token y dispara la pregunta del chat."""
-
-    def _callback(self, service):
-        flow = {"state": "st", "service": service,
-                "redirect_uri": f"http://127.0.0.1:8737/oauth/callback/{
-                    service}",
-                "expires_at": 10 ** 12}
-        app = make_app()
-        app.after_integration_oauth = Mock()
-        server = SimpleNamespace(
-            consume_oauth_state=lambda state, svc: flow if (
-                state == "st" and svc == service) else None,
-            bridge=SimpleNamespace(app=app))
-        handler = object.__new__(webserver.Handler)
-        handler.server = server
-        handler._send_oauth_result = Mock()
-        with patch("aura.integration_oauth.exchange_code",
-                   return_value={"access_token": "tok",
-                                 "refresh_token": "r",
-                                 "expires_in": 3600}):
-            handler._oauth_callback(
-                service, {"code": ["abc"], "state": ["st"]})
-        return handler, app
-
-    def test_callback_notion_guarda_token_y_pregunta_destino(self):
-        _handler, app = self._callback("notion")
-        app.secrets.set_integration_oauth_tokens.assert_called_once()
-        app.after_integration_oauth.assert_called_once_with("notion")
-
-    def test_callback_ticktick_guarda_token_y_pregunta_destino(self):
-        _handler, app = self._callback("ticktick")
-        app.after_integration_oauth.assert_called_once_with("ticktick")
-
-
 if __name__ == "__main__":
     unittest.main()
-
-

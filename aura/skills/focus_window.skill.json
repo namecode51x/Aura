@@ -1,0 +1,21 @@
+{
+  "name": "Cambiar a una ventana abierta",
+  "description": "Trae al frente una ventana visible que ya está abierta.",
+  "aliases": {
+    "es": ["cambiar a una ventana", "ve a chrome", "trae discord al frente"],
+    "en": ["switch to window", "focus application"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {"type": "string", "minLength": 1, "maxLength": 120}
+    },
+    "required": ["name"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 10,
+  "network_domains": []
+}

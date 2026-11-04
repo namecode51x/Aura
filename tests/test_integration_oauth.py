@@ -8,6 +8,46 @@ from aura.integration_oauth import OAuthError
 
 
 class OAuthTests(unittest.TestCase):
+    def test_broker_start_sends_private_api_key_and_validates_authorize_host(self):
+        response = mock.Mock(ok=True, status_code=200)
+        response.json.return_value = {
+            "authorize_url":
+                "https://ticktick.com/oauth/authorize?state=secure"}
+        api_key = "private-broker-key-0123456789-abcdefgh"
+        with mock.patch.object(
+                integration_oauth.requests, "post",
+                return_value=response) as post:
+            url = integration_oauth.start_broker_flow(
+                "https://aura.example.workers.dev", api_key,
+                "a" * 64, "local-state-abcdefghijklmnopqrstuvwxyz012345",
+                "http://localhost:8737/oauth/callback/ticktick")
+        self.assertEqual(url, response.json.return_value["authorize_url"])
+        self.assertEqual(post.call_args.args[0],
+                         "https://aura.example.workers.dev/v1/start")
+        authorization = post.call_args.kwargs["headers"]["Authorization"]
+        self.assertTrue(authorization.startswith("Bearer "))
+        self.assertEqual(authorization[7:], api_key)
+        self.assertEqual(post.call_args.kwargs["json"]["flow_id"], "a" * 64)
+
+    def test_broker_rejects_non_https_endpoint_and_non_ticktick_url(self):
+        with self.assertRaises(OAuthError):
+            integration_oauth.start_broker_flow(
+                "http://aura.example.workers.dev", "private-key",
+                "a" * 64, "local-state-abcdefghijklmnopqrstuvwxyz012345",
+                "http://localhost:8737/oauth/callback/ticktick")
+
+        response = mock.Mock(ok=True, status_code=200)
+        response.json.return_value = {
+            "authorize_url": "https://attacker.example/oauth"}
+        with mock.patch.object(
+                integration_oauth.requests, "post", return_value=response):
+            with self.assertRaises(OAuthError):
+                integration_oauth.start_broker_flow(
+                    "https://aura.example.workers.dev", "private-key",
+                    "a" * 64,
+                    "local-state-abcdefghijklmnopqrstuvwxyz012345",
+                    "http://localhost:8737/oauth/callback/ticktick")
+
     def test_provider_authorization_urls_include_state_and_callback(self):
         redirect_uri = "http://localhost:8737/oauth/callback/notion"
         for service in ("notion", "ticktick"):
@@ -32,7 +72,8 @@ class OAuthTests(unittest.TestCase):
             "expires_in": 3600,
         }
         with mock.patch.object(
-                integration_oauth.requests, "post", return_value=response) as post:
+                integration_oauth.requests, "post",
+                return_value=response) as post:
             tokens = integration_oauth.exchange_code(
                 "notion", "client", "client-secret", "auth-code",
                 "http://localhost:8737/oauth/callback/notion")

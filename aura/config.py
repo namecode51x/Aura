@@ -9,9 +9,13 @@ from pathlib import Path
 from typing import Any, Dict
 
 from aura import launcher_defaults, stt as stt_mod, workmode
-from aura.persona import DEFAULT_PERSONA_PROMPT
+from aura.persona import (DEFAULT_ACKNOWLEDGEMENTS, DEFAULT_PERSONA_PROMPT,
+                          LEGACY_DEFAULT_PERSONA_PROMPT)
 
 APP_DIR_NAME = "AURA Desktop"
+DEFAULT_UPDATE_MANIFEST_URL = (
+    "https://github.com/namecode51x/Aura/releases/latest/download/"
+    "manifest.json")
 
 # Data directory: %LOCALAPPDATA%\AURA Desktop (fallback: ./aura_data for dev/tests)
 _test_data_dir: Path | None = None
@@ -47,7 +51,7 @@ def log_path() -> Path:
 DEFAULT_SETTINGS: Dict[str, Any] = {
     # ---- general -----------------------------------------------------------
     "ui_language": "es",                # es | en   (later phases)
-    "timezone": "America/Santo_Domingo",
+    "timezone": "America/Santiago",
     "ui_mode": "window",                # window | fullscreen | taskbar
     "theme": "night",                   # night | amber | ocean | forest | rose
     "voice_color": "#f2b36b",           # color del halo / animación de voz
@@ -56,8 +60,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "hotkey": "Ctrl+Alt+J",
     # Freno de emergencia global: corta voz, narración y cola proactiva.
     "stop_hotkey": "Ctrl+Alt+Shift+J",
-    # ---- web UI (pagina en el navegador del usuario: SIN WebView2) --------
-    "web_port": 8737,                   # 127.0.0.1 only, token-guarded POSTs
     # ---- barra nativa tipo "spotlight" (PySide6, la que abre el atajo) ----
     # La barra es NATIVA (aura.qbar, pintada con QPainter): compacta por
     # defecto y el usuario la ajusta desde el panel de ajustes (/settings)
@@ -72,7 +74,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "spotify_uri_variant": "simple",     # simple | play | user
     "spotify_user": "",                  # usuario de Spotify (sesgo)
     # ---- startup ----------------------------------------------------------
-    "autostart": False,                 # implemented in a later phase
+    "autostart": False,
     "start_hidden": False,
     # ---- startup connection wave ------------------------------------------
     "connection_wave_enabled": True,
@@ -84,7 +86,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "connection_wave_status_text": False,
     "connection_wave_last_played_at": 0.0,
     "connection_wave_last_connection_ok": None,
-    # ---- voice (later phases; stored now so settings survive upgrades) -----
+    # ---- voice ---------------------------------------------------------------
     "voice_enabled": False,
     "voice_rate": 1.0,
     "voice_volume": 1.0,
@@ -101,7 +103,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
 # Solo el camino del oido usa esto: la charla escrita queda intacta.
     "voice_reply_style": "short",       # short | chatty (modo charla)
     "persona_sociability": "normal",    # reserved | normal | expressive
-    "persona_humor": "light",           # off | light | normal
+    "persona_humor": "off",             # off | light | normal
     # Preset "habla clara": un pelin mas lento y separado a proposito.
     "tts_slow_for_clarity": False,
     # ---- provedores de voz extra (activos con su clave/modelo) --------------
@@ -123,6 +125,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "agent_max_calls": 8,               # llamadas maximas al modelo
     "agent_max_seconds": 70,            # tiempo maximo por tarea
     "agent_max_tokens": 14000,          # presupuesto de tokens por tarea
+    "skill_enabled": {},                # skills habilitadas; faltantes = activas
+    "skill_confirmations": {},          # confirmacion por skill; faltantes = activa
+    "skill_permissions": [],            # permisos concedidos explicitamente
+    "advanced_mode_enabled": True,      # PowerShell solo tras mostrar y confirmar
     # ---- cerebro ------------------------------------------------------------
     "llm_streaming": True,              # hablar la primera frase mientras el cerebro escribe
     # ---- animacion de audio (overlay sin ventana) ---------------------------
@@ -134,10 +140,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "kokoro_voice": "ef_dora",          # es voices: ef_dora (f), em_alex (m), em_santa (m)
     "kokoro_speed": 1.0,                # 0.5 .. 2.0
     "push_to_talk_enabled": True,
-    "wake_word_enabled": False,         # opt-in, OFF by default
+    "wake_word_enabled": True,          # compatibility mirror of input mode
     "wake_word_sensitivity": 0.5,
     "followup_window_seconds": 8,
-    "voice_input_mode": "push_to_talk", # off | push_to_talk | wake_word
+    "voice_input_mode": "wake_word",    # hands-free; say "Aura" to speak
     "voice_hotkey": "Ctrl+Alt+K",
     # ---- oído (STT) -------------------------------------------------------
     # Prompt corto de vocabulario: Whisper lo usa como texto previo y acierta
@@ -154,20 +160,19 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # El cierre es SUAVE (WM_CLOSE): una app con cambios sin guardar puede
     # preguntar antes de cerrarse.
     "work_session": dict(workmode.DEFAULT_WORK_SESSION),
-    "user_name": "",
-    # Modo Jarvis: persona formal de mayordomo («señor»). APAGADO por defecto.
-    "jarvis_mode": False,
     "persona_prompt": DEFAULT_PERSONA_PROMPT,
-    "acknowledgements": ["Dale", "Listo", "Va, ya lo hago", "Un segundo"],
+    "acknowledgements": list(DEFAULT_ACKNOWLEDGEMENTS),
     # ---- memoria de conversaciones (permanente y LOCAL) ---------------------
     # La tabla `messages` guarda toda la charla; `messages_fts` la indexa para
     # recuperar fragmentos cuando vengan al caso (presupuesto acotado).
     "memory": {
         "enabled": True,        # recuperar charlas pasadas en cada mensaje
-        "recall_items": 4,      # fragmentos maximos por mensaje
-        "recall_chars": 1200,   # presupuesto de caracteres para esos fragmentos
+        "recall_items": 6,      # conversaciones maximas por mensaje
+        "recall_chars": 2400,   # presupuesto para turnos relacionados
         "auto_facts": True,     # aprender hechos duraderos (usa el cerebro)
         "fact_batch": 6,        # cada cuantos turnos revisa la charla
+        "context_tokens": 384, # estimación conservadora para hechos/resúmenes
+        "embeddings_enabled": False,  # retrieval local por vectores, opt-in
     },
     # ---- narracion del trabajo en curso (Parte A) ---------------------------
     # silent = nada | minimal = inicio de trabajos largos + resultado final |
@@ -181,6 +186,11 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "stale_after_seconds": 55.0,     # "sigo en eso" si el trabajo calla
         "stale_max": 1,
         "speak_trivial_finals": False,
+    },
+    # ---- presencia local; solo hay un temporizador de siguiente transición --
+    "presence": {
+        "attentive_after_seconds": 120.0,
+        "rest_after_seconds": 600.0,
     },
     # ---- voz proactiva (Parte B): APAGADA hasta que el usuario la active ----
     # Ningun disparador corre con esto en false. Ver aura/proactive.py.
@@ -219,12 +229,29 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "integrations": {
         "notion": False,
         "ticktick": False,
+        "spotify": False,
         "gmail": False,
+        "google_calendar": False,
+        "google_drive": False,
         "notion_data_source_id": "",
         # pagina (no base de datos) donde caen las notas de "apunta en notion"
         "notion_notes_page_id": "",
         "ticktick_project_id": "",
     },
+    # ---- MCP servers ------------------------------------------------------
+    # Configuración por el usuario: cada servidor se identifica por `id`,
+    # usa un transporte stdio o HTTP, y solo se habilita si `enabled` es true.
+    # Aura no instala ni crea servidores por sí sola.
+    "mcp_servers": [],
+    # Alertas de directos: lista de streamers y deduplicación live/offline.
+    "streamer_alerts": {
+        "enabled": False,
+        "watchers": [],
+        "last_alerted": {},
+    },
+    # URL HTTPS del puente OAuth oficial de Aura; se asigna al publicar
+    # el Worker y nunca contiene credenciales.
+    "ticktick_oauth_broker_url": "",
     # ---- sync --------------------------------------------------------------
     "sync_interval_seconds": 300,       # low frequency polling default 5 min
     "sync_paused": False,
@@ -238,9 +265,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # ---- apps allowlist (built by launcher_defaults.on_first_run) ----------
     "apps": [],
     "brave_allowlist_migrated": False,
-    # ---- updates (the installer fills the URL; empty = feature off) --------
+    # ---- updates ----------------------------------------------------------
     "update": {
-        "url": "",                      # manifest JSON URL; empty = disabled
+        "enabled": True,
+        "url": DEFAULT_UPDATE_MANIFEST_URL,
         "auto_download": True,          # stage on check; swap on next boot
         "check_seconds": 21600,         # 6 h between automatic checks
         "last_check": 0.0,
@@ -260,6 +288,8 @@ class Settings:
 
     # -- persistence ---------------------------------------------------------
     def load(self) -> None:
+        migrated_recall_defaults = False
+        migrated_timezone = False
         with self._lock:
             if self._path.exists():
                 try:
@@ -268,10 +298,32 @@ class Settings:
                     # Corrupted settings: keep defaults, leave the file for inspection.
                     data = {}
                 for key, value in data.items():
+                    if key == "jarvis_mode":
+                        continue
+                    if key == "persona_prompt" \
+                            and value == LEGACY_DEFAULT_PERSONA_PROMPT:
+                        value = DEFAULT_PERSONA_PROMPT
                     if key in DEFAULT_SETTINGS and isinstance(value, dict):
                         self._values[key].update(value)
                     else:
                         self._values[key] = value
+                update = self._values.get("update")
+                if (isinstance(update, dict)
+                        and update.get("enabled", True)
+                        and not str(update.get("url", "") or "").strip()):
+                    update["url"] = DEFAULT_UPDATE_MANIFEST_URL
+                memory = self._values.get("memory")
+                if (isinstance(memory, dict)
+                        and memory.get("recall_items") == 4
+                        and memory.get("recall_chars") == 1200):
+                    memory["recall_items"] = 6
+                    memory["recall_chars"] = 2400
+                    migrated_recall_defaults = True
+                if self._values.get("timezone") == "America/Santo_Domingo":
+                    self._values["timezone"] = "America/Santiago"
+                    migrated_timezone = True
+        if migrated_recall_defaults or migrated_timezone:
+            self.save()
 
     def save(self) -> None:
         with self._lock:
@@ -291,6 +343,11 @@ class Settings:
     def set(self, key: str, value: Any) -> None:
         with self._lock:
             self._values[key] = value
+        self.save()
+
+    def delete(self, key: str) -> None:
+        with self._lock:
+            self._values.pop(key, None)
         self.save()
 
     def all_values(self) -> Dict[str, Any]:

@@ -1,0 +1,21 @@
+{
+  "name": "Resolver TikTok",
+  "description": "Busca perfiles de TikTok en un feed de búsqueda web real y solo abre perfiles devueltos; si no hay certeza, abre la búsqueda oficial de usuarios.",
+  "aliases": {
+    "es": ["abre TikTok de", "busca creador en TikTok", "perfil de TikTok"],
+    "en": ["find TikTok profile", "open TikTok creator"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "name": {"type": "string", "minLength": 1, "maxLength": 120}
+    },
+    "required": ["name"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 20,
+  "network_domains": ["bing.com", "tiktok.com"]
+}

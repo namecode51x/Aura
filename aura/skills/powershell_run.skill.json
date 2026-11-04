@@ -1,0 +1,27 @@
+{
+  "name": "Ejecutar PowerShell con revisión",
+  "description": "Propone un script sencillo de PowerShell, lo muestra completo, lo comprueba contra la política bloqueada y solo lo ejecuta tras confirmación explícita. No permite red, Registro, seguridad de Windows, discos, instalaciones, borrados ni procesos externos.",
+  "aliases": {
+    "es": ["modo avanzado de PowerShell", "script local de PowerShell"],
+    "en": ["reviewed PowerShell script", "advanced local PowerShell"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "script": {
+        "type": "string",
+        "description": "Script propuesto, breve, que debe mostrarse y confirmarse antes de ejecutarse.",
+        "minLength": 1,
+        "maxLength": 6000
+      }
+    },
+    "required": ["script"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "confirmation_locked": true,
+  "timeout_seconds": 25,
+  "network_domains": []
+}

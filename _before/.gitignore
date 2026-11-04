@@ -1,0 +1,33 @@
+# secrets / local credentials (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*token*.json
+credentials*.json
+
+# virtualenv / build
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.spec
+
+# Modo Jarvis: framework vendorizado (vendor/openjarvis). Se versiona su
+# código, pero nunca los artefactos de compilación/caché.
+vendor/openjarvis/rust/target/
+vendor/openjarvis/**/__pycache__/
+vendor/openjarvis/**/*.pyc
+
+# local runtime data (DB, logs) - normally under %LOCALAPPDATA%\AURA Desktop
+aura_data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+logs/
+# capturas de verificacion E2E
+shots/

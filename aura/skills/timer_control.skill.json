@@ -1,0 +1,24 @@
+{
+  "name": "Temporizadores y recordatorios",
+  "description": "Programa un aviso local por tiempo transcurrido y permite cancelarlo.",
+  "aliases": {
+    "es": ["temporizador", "recuérdame", "pon una alarma", "avísame en"],
+    "en": ["timer", "remind me", "set an alarm"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {"type": "string", "enum": ["start", "cancel"]},
+      "delay_seconds": {"type": "integer", "minimum": 1, "maximum": 2592000},
+      "title": {"type": "string", "maxLength": 180},
+      "timer_id": {"type": "string", "maxLength": 8}
+    },
+    "required": ["action"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 5,
+  "network_domains": []
+}

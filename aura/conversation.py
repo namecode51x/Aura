@@ -45,14 +45,27 @@ class ConversationMemory:
         self.add_user(user_text)
         self.add_assistant(assistant_text)
 
-    def _add(self, role: str, text: str) -> None:
+    def restore(self, messages: list[dict]) -> None:
+        """Restore persisted turns through the same bounds as live messages."""
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            role = item.get("role")
+            if role in ("user", "assistant"):
+                self._add(role, str(item.get("content") or ""),
+                          persisted=True)
+
+    def _add(self, role: str, text: str, *, persisted: bool = False) -> None:
         clean = " ".join((text or "").split())
         if not clean:
             return
         if len(clean) > self._max_message_chars:
             clean = clean[:self._max_message_chars - 1].rstrip() + "…"
         with self._lock:
-            self._messages.append({"role": role, "content": clean})
+            item = {"role": role, "content": clean}
+            if persisted:
+                item["persisted"] = True
+            self._messages.append(item)
 
     def clear(self) -> None:
         with self._lock:

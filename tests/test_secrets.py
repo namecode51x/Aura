@@ -112,6 +112,38 @@ class SecretStoreTests(unittest.TestCase):
             self.secrets.get_integration_oauth_client("notion"),
             ("client-id", "client-secret-long"))
 
+    def test_oauth_broker_key_stays_in_keyring_and_validates_length(self):
+        key = "a" * 43
+        self.secrets.set_oauth_broker_key("ticktick", key)
+        self.assertEqual(self.secrets.get_oauth_broker_key("ticktick"), key)
+        self.assertEqual(
+            self.backend.store["AURA:oauth-broker:ticktick:api-key"], key)
+        with self.assertRaises(ValueError):
+            self.secrets.set_oauth_broker_key("ticktick", "short")
+        with self.assertRaises(ValueError):
+            self.secrets.get_oauth_broker_key("notion")
+        self.assertTrue(self.secrets.delete_oauth_broker_key("ticktick"))
+        self.assertIsNone(self.secrets.get_oauth_broker_key("ticktick"))
+        self.assertFalse(self.secrets.delete_oauth_broker_key("ticktick"))
+
+    def test_youtube_twitch_and_kick_credentials_stay_in_keyring(self):
+        self.secrets.set_key("youtube", "youtube-api-key")
+        self.assertEqual(self.secrets.get_key("youtube"), "youtube-api-key")
+        self.secrets.set_twitch_app_client("twitch-id", "twitch-secret-value")
+        self.assertEqual(
+            self.secrets.get_twitch_app_client(),
+            ("twitch-id", "twitch-secret-value"))
+        self.assertTrue(self.secrets.delete_twitch_app_client())
+        self.assertIsNone(self.secrets.get_twitch_app_client())
+        self.secrets.set_kick_app_client("kick-id", "kick-secret-value")
+        self.assertEqual(
+            self.secrets.get_kick_app_client(),
+            ("kick-id", "kick-secret-value"))
+        with self.assertRaises(ValueError):
+            self.secrets.set_kick_app_client("kick-id", "short")
+        self.assertTrue(self.secrets.delete_kick_app_client())
+        self.assertIsNone(self.secrets.get_kick_app_client())
+
     def test_failing_keyring_raises_honest_errors(self):
         secrets = SecretStore(service="AURA", backend=FailingKeyring())
         with self.assertRaises(RuntimeError):

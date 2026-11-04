@@ -23,9 +23,32 @@ class SkillRegistryTests(unittest.TestCase):
         registry = SkillRegistry()
         skills = registry.discover()
         self.assertIn("system_info", skills)
+        self.assertIn("powershell_run", skills)
+        self.assertIn("memory_lookup", skills)
+        self.assertIn("memory_manage", skills)
+        self.assertIn("memory_forget", skills)
+        self.assertEqual(skills["powershell_run"].risk_level, 2)
+        self.assertTrue(skills["powershell_run"].confirmation_locked)
         self.assertNotIn("template", skills)
         self.assertEqual(skills["system_info"].risk_level, 0)
         self.assertNotIn("_aura_skill_system_info", __import__("sys").modules)
+
+    def test_power_and_close_skills_require_confirmation_and_shutdown_is_not_blocked(self):
+        registry = SkillRegistry()
+        skills = registry.discover()
+        for skill_id, args in (
+                ("power_control", {"action": "shutdown"}),
+                ("close_app", {"name": "Discord"}),
+                ("work_session_control", {"mode": "work"})):
+            with self.subTest(skill=skill_id):
+                manifest = skills[skill_id]
+                self.assertEqual(manifest.risk_level, 2)
+                self.assertTrue(manifest.confirmation_locked)
+                executor = SkillExecutor(
+                    registry, confirmation_enabled=lambda _skill: False)
+                outcome = executor.request(skill_id, args)
+                self.assertEqual(outcome.status, "confirmation_required")
+                self.assertNotEqual(outcome.status, "blocked")
 
     def test_planner_gets_only_explicitly_relevant_manifests(self):
         registry = SkillRegistry()
@@ -69,7 +92,7 @@ class SkillRegistryTests(unittest.TestCase):
 
     def test_confirmation_is_scoped_to_latest_action_and_expires(self):
         with tempfile.TemporaryDirectory() as tmp:
-            registry = _registry_with_skill(Path(tmp), tier=2)
+            registry = _registry_with_skill(Path(tmp), tier=1)
             calls = []
             registry._modules["sample"] = _fake_module(
                 execute=lambda args, context: calls.append(args) or _success()
@@ -90,28 +113,69 @@ class SkillRegistryTests(unittest.TestCase):
             self.assertEqual(result.status, "expired")
             self.assertEqual(len(calls), 1)
 
-    def test_tier_three_requires_yes_then_exact_phrase(self):
+    def test_risk_two_requires_confirmation_and_risk_three_is_blocked(self):
+        for tier, expected in ((2, "confirmation_required"), (3, "blocked")):
+            with self.subTest(tier=tier), tempfile.TemporaryDirectory() as tmp:
+                registry = _registry_with_skill(Path(tmp), tier=tier)
+                calls = []
+                registry._modules["sample"] = _fake_module(
+                    execute=lambda args, context:
+                    calls.append(args) or _success()
+                )
+                outcome = SkillExecutor(registry).request(
+                    "sample", {"value": "dangerous"})
+                self.assertEqual(outcome.status, expected)
+                self.assertEqual(calls, [])
+
+    def test_risk_three_with_locked_phrase_requires_both_confirmation_steps(self):
         with tempfile.TemporaryDirectory() as tmp:
-            registry = _registry_with_skill(Path(tmp), tier=3)
+            registry = _registry_with_skill(
+                Path(tmp), tier=3, confirmation_locked=True,
+                confirmation_phrase_template="CONFIRMO BORRAR {value}")
+            calls = []
+            registry._modules["sample"] = _fake_module(
+                execute=lambda args, context:
+                calls.append(args) or _success())
+            executor = SkillExecutor(
+                registry, confirmation_enabled=lambda _skill: False)
+            pending = executor.request("sample", {"value": "dato"})
+            self.assertEqual(pending.status, "confirmation_required")
+            self.assertEqual(pending.risk_level, 3)
+            self.assertEqual(
+                pending.confirmation_phrase, "CONFIRMO BORRAR dato")
+            second_step = executor.confirm_latest("sí")
+            self.assertEqual(second_step.status, "confirmation_required")
+            self.assertEqual(calls, [])
+            completed = executor.confirm_latest("CONFIRMO BORRAR dato")
+            self.assertEqual(completed.status, "completed")
+            self.assertEqual(calls, [{"value": "dato"}])
+
+    def test_risk_one_always_confirms_unless_user_disables_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = _registry_with_skill(Path(tmp), tier=1)
             calls = []
             registry._modules["sample"] = _fake_module(
                 execute=lambda args, context: calls.append(args) or _success()
             )
-            executor = SkillExecutor(registry, allow_tier3=True)
-            pending = executor.request("sample", {"value": "delete"})
-            self.assertEqual(pending.confirmation_phrase, "CONFIRMO sample")
-            first = executor.confirm_latest("sí")
-            self.assertEqual(first.status, "confirmation_required")
-            self.assertEqual(calls, [])
-            rejected = executor.confirm_latest("CONFIRMO otra")
-            self.assertEqual(rejected.status, "rejected")
-            self.assertEqual(calls, [])
+            executor = SkillExecutor(
+                registry, confirmation_enabled=lambda _skill: False)
+            outcome = executor.request("sample", {"value": "safe"})
+            self.assertEqual(outcome.status, "completed")
+            self.assertEqual(calls, [{"value": "safe"}])
 
-            executor.request("sample", {"value": "delete"})
-            executor.confirm_latest("sí")
-            final = executor.confirm_latest("CONFIRMO sample")
-            self.assertEqual(final.status, "completed")
-            self.assertEqual(len(calls), 1)
+    def test_locked_confirmation_cannot_be_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = _registry_with_skill(Path(tmp), tier=0,
+                                            confirmation_locked=True)
+            calls = []
+            registry._modules["sample"] = _fake_module(
+                execute=lambda args, context: calls.append(args) or _success()
+            )
+            executor = SkillExecutor(
+                registry, confirmation_enabled=lambda _skill: False)
+            outcome = executor.request("sample", {"value": "dangerous"})
+            self.assertEqual(outcome.status, "confirmation_required")
+            self.assertEqual(calls, [])
 
     def test_untrusted_content_always_requires_confirmation(self):
         executor = SkillExecutor(SkillRegistry([BUILTIN_SKILLS]))
@@ -160,8 +224,10 @@ class SkillRegistryTests(unittest.TestCase):
                 undo=lambda token, context: calls.append(token) or _success(),
             )
             executor = SkillExecutor(registry)
-            self.assertEqual(executor.request("sample", {"value": "x"}).status,
-                             "completed")
+            self.assertEqual(
+                executor.request("sample", {"value": "x"}).status,
+                "confirmation_required")
+            self.assertEqual(executor.confirm_latest("sí").status, "completed")
             self.assertEqual(executor.undo_last().status, "completed")
             self.assertEqual(calls, ["undo-me"])
 
@@ -198,7 +264,9 @@ class SkillRegistryTests(unittest.TestCase):
         self.assertEqual(calls, [{"value": "first"}])
 
 
-def _registry_with_skill(folder: Path, tier: int, timeout: float = 2.0):
+def _registry_with_skill(folder: Path, tier: int, timeout: float = 2.0,
+                         confirmation_locked: bool = False,
+                         confirmation_phrase_template: str | None = None):
     manifest = {
         "name": "Sample",
         "description": "Test-only skill",
@@ -214,9 +282,13 @@ def _registry_with_skill(folder: Path, tier: int, timeout: float = 2.0):
         "risk_level": tier,
         "required_permissions": [],
         "confirmation_required": False,
+        "confirmation_locked": confirmation_locked,
         "timeout_seconds": timeout,
         "network_domains": [],
     }
+    if confirmation_phrase_template is not None:
+        manifest["confirmation_phrase_template"] = (
+            confirmation_phrase_template)
     (folder / "sample.skill.json").write_text(json.dumps(manifest), encoding="utf-8")
     (folder / "sample.py").write_text(
         "def execute(arguments, context): pass\n", encoding="utf-8"

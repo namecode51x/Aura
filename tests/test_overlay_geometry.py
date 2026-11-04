@@ -8,10 +8,13 @@ petar) la barra de tareas real del desarrollador.
 import pytest
 
 pytest.importorskip('PySide6')
+import json                                        # noqa: E402
+import socket                                      # noqa: E402
 import unittest                                    # noqa: E402
 from unittest import mock                          # noqa: E402
 
 from PySide6.QtCore import QRect                   # noqa: E402
+from PySide6.QtWidgets import QApplication         # noqa: E402
 
 from aura import overlay_visualizer as ov           # noqa: E402
 
@@ -113,6 +116,29 @@ class TaskbarInsetTests(unittest.TestCase):
         self.assertEqual(band.height(), 900)
 
 
+class OverlayColorUpdateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_config_packet_applies_color_without_restarting_overlay(self):
+        overlay = ov.Overlay(port=0)
+        sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sender.sendto(
+                json.dumps({"t": "config",
+                            "overlay_color": "#4D9DE0"}).encode("utf-8"),
+                ("127.0.0.1", overlay.sock.localPort()))
+            overlay._read()
+            for _ in range(5):
+                self.app.processEvents()
+            self.assertEqual(overlay._color.name().upper(), "#4D9DE0")
+        finally:
+            sender.close()
+            overlay.sock.close()
+            overlay.deleteLater()
+
+
 class OverlayRectTests(unittest.TestCase):
     def _cfg(self, position):
         return {'overlay_position': position, 'overlay_screen': 'primary',
@@ -149,6 +175,50 @@ class OverlayRectTests(unittest.TestCase):
         self.assertEqual(rect.height(), ov.CENTER_SIZE[1])
         self.assertLessEqual(abs(rect.center().x() - 960), 2)
         self.assertLessEqual(abs(rect.center().y() - 540), 2)
+
+    # -- orillas y esquinas (pon tu voz a la izquierda / en una esquina) --
+    def test_edge_positions_respect_the_taskbar(self):
+        from unittest import mock
+
+        # barra de tareas abajo (1080-1032): las orillas usan el area
+        # DISPONIBLE, nunca se meten donde vive la barra
+        screen = FakeScreen(QRect(0, 0, 1920, 1080),
+                            QRect(0, 0, 1920, 1032))
+        with mock.patch.object(ov, 'pick_screen', lambda mode: screen):
+            left = ov.overlay_rect(self._cfg('left'))
+            right = ov.overlay_rect(self._cfg('right'))
+            tl = ov.overlay_rect(self._cfg('top-left'))
+            br = ov.overlay_rect(self._cfg('bottom-right'))
+        for rect in (left, right, tl, br):
+            self.assertEqual(rect.width(), ov.EDGE_SIZE[0])
+            self.assertEqual(rect.height(), ov.EDGE_SIZE[1])
+        self.assertEqual(left.left(), ov.EDGE_MARGIN)
+        # area.right() = 1919 (QRect inclusivo): x = right - margen - ancho
+        self.assertEqual(right.left(), 1919 - ov.EDGE_MARGIN
+                         - ov.EDGE_SIZE[0])
+        self.assertEqual(tl.top(), ov.EDGE_MARGIN)
+        self.assertEqual(br.bottom(), 1031 - ov.EDGE_MARGIN - 1)
+        # orillas: centradas verticalmente en el AREA disponible
+        self.assertLessEqual(abs(left.center().y() - 516), 2)
+
+    def test_edge_positions_survive_a_side_docked_taskbar(self):
+        from unittest import mock
+
+        # barra acoplada a la IZQUIERDA (caso raro pero real): area
+        # disponible desplazada y "left" no tapa la barra
+        screen = FakeScreen(QRect(0, 0, 1920, 1080),
+                            QRect(100, 0, 1820, 1080))
+        with mock.patch.object(ov, 'pick_screen', lambda mode: screen):
+            left = ov.overlay_rect(self._cfg('left'))
+            tl = ov.overlay_rect(self._cfg('top-left'))
+        self.assertEqual(left.left(), 100 + ov.EDGE_MARGIN)
+        self.assertEqual(tl.left(), 100 + ov.EDGE_MARGIN)
+        self.assertEqual(tl.top(), ov.EDGE_MARGIN)
+
+    def test_positions_whitelist(self):
+        for pos in ('center', 'taskbar', 'left', 'right', 'top-left',
+                    'top-right', 'bottom-left', 'bottom-right'):
+            self.assertIn(pos, ov.POSITIONS)
 
 
 if __name__ == "__main__":

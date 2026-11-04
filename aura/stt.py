@@ -116,7 +116,20 @@ class STTListener:
         except (AttributeError, TypeError, ValueError):
             log.debug("parametros de escucha no ajustables", exc_info=True)
         try:
-            self._microphone = sr.Microphone()
+            # Dispositivo REAL: el default de Windows puede ser un
+            # endpoint que no graba (altavoces como entrada) y quedaria
+            # sorda. Mismos criterios que la escucha local (wake word).
+            from aura import audio_input
+
+            device_index, name, why = audio_input.resolve()
+            if device_index is None:
+                self._init_error = f"No hay microfono real: {why}."
+                self._microphone = None
+                log.warning("stt sin microfono real: %s", why)
+            else:
+                self._microphone = sr.Microphone(device_index=device_index)
+                log.info("stt input device: idx=%s name=%r (%s)",
+                         device_index, name, why)
         except Exception as exc:  # no microphone / PortAudio error
             self._microphone = None
             self._init_error = (

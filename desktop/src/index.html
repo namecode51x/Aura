@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#07111b" />
+    <title>Aura</title>
+  </head>
+  <body>
+    <div id="root">
+      <main style="box-sizing:border-box;display:grid;align-content:center;gap:12px;width:100%;height:100vh;padding:48px;background:#07111b;color:#e7f6ff;font:14px 'Segoe UI',sans-serif">
+        <strong style="color:#54d9ff;letter-spacing:.18em">AURA</strong>
+        <span>Iniciando el panel de control…</span>
+      </main>
+    </div>
+    <script>
+      function showStartupFailure(message) {
+        const root = document.getElementById('root');
+        if (!root) return;
+        const panel = document.createElement('main');
+        panel.style.cssText = "box-sizing:border-box;display:grid;align-content:center;justify-items:start;gap:12px;width:100%;height:100vh;padding:48px;background:#07111b;color:#e7f6ff;font:14px 'Segoe UI',sans-serif";
+        const title = document.createElement('strong');
+        title.textContent = 'AURA · ERROR DE INICIO';
+        title.style.color = '#54d9ff';
+        const detail = document.createElement('span');
+        detail.textContent = message;
+        const retry = document.createElement('button');
+        retry.textContent = 'RECARGAR PANEL';
+        retry.onclick = () => window.location.reload();
+        panel.append(title, detail, retry);
+        root.replaceChildren(panel);
+      }
+      window.addEventListener('error', (event) => {
+        showStartupFailure(event.message || 'No se pudo cargar la interfaz.');
+      });
+      window.addEventListener('unhandledrejection', (event) => {
+        showStartupFailure(event.reason instanceof Error ? event.reason.message : String(event.reason));
+      });
+    </script>
+    <script type="module" src="/main.tsx"></script>
+  </body>
+</html>

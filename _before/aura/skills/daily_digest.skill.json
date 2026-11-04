@@ -1,0 +1,19 @@
+{
+  "name": "Resumen diario",
+  "description": "Genera un resumen diario usando el briefing existente y los recordatorios proactivos. No duplica lógica; reutiliza módulos ya presentes en Aura.",
+  "aliases": {
+    "es": ["resumen diario", "que tengo hoy", "briefing diario"],
+    "en": ["daily digest", "what do I have today", "daily briefing"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 30,
+  "network_domains": []
+}

@@ -1,0 +1,19 @@
+{
+  "name": "Carpetas indexadas",
+  "description": "Lista las carpetas que aprobaste para el índice local, con cuántos archivos de cada una están indexados y cuándo se indexaron por última vez.",
+  "aliases": {
+    "es": ["carpetas indexadas", "qué carpetas hay en el índice"],
+    "en": ["indexed folders", "list approved folders"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 5,
+  "network_domains": []
+}

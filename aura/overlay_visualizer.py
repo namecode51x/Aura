@@ -10,9 +10,13 @@ Ventana: sin marco, fondo 100% transparente, sin icono en la barra de tareas,
 siempre encima y click-through (el raton la atraviesa).
 
 Estilos (clave `overlay_style`): 'waveform' (7 barras) | 'orb' (esfera).
-Posicion (clave `overlay_position`): 'center' | 'taskbar' (compacto, se
-clava en el hueco ENTRE los botones de apps y la bandeja del reloj: al
-lado de las apps, nunca encima de ellas).
+Posicion (clave `overlay_position`): 'center' (centro de la pantalla, por
+defecto) | 'taskbar' (compacto, clavado en el hueco ENTRE los botones de
+apps y la bandeja del reloj) | 'left' / 'right' (centrados en la orilla
+que pides) | 'top-left' / 'top-right' / 'bottom-left' / 'bottom-right'
+(esquinas CONCRETAS: "pon tu voz en la esquina izquierda abajo"). Se
+cambia POR VOZ ("Aura, coloca tu voz a la izquierda") o desde Ajustes; el
+overlay relee settings.json al empezar cada frase, sin reiniciar nada.
 Color (clave `overlay_color`, por defecto #FFB25B).
 La configuracion se relee de settings.json cada vez que Aura empieza a hablar,
 asi los cambios se aplican sin reiniciar nada.
@@ -43,6 +47,10 @@ BAR_WEIGHTS = (0.55, 0.75, 0.9, 1.0, 0.9, 0.75, 0.55)   # centro mas alto
 CENTER_SIZE = (360, 220)       # px logicos
 TASKBAR_SIZE = (120, 32)
 TASKBAR_MARGIN = 16
+EDGE_SIZE = (220, 110)         # orillas y esquinas: compacto sin apagarse
+EDGE_MARGIN = 24               # no pegado al filo del monitor
+POSITIONS = ('center', 'taskbar', 'left', 'right', 'top-left', 'top-right',
+             'bottom-left', 'bottom-right')
 FADE_IN_S = 0.20
 FADE_OUT_S = 0.30
 PACKET_TIMEOUT_S = 0.15        # sin datos: los niveles caen a idle
@@ -69,7 +77,7 @@ def load_cfg() -> dict:
         pass
     if cfg['overlay_style'] not in ('waveform', 'orb'):
         cfg['overlay_style'] = 'waveform'
-    if cfg['overlay_position'] not in ('center', 'taskbar'):
+    if cfg['overlay_position'] not in POSITIONS:
         cfg['overlay_position'] = 'center'
     if not QColor(str(cfg['overlay_color'])).isValid():
         cfg['overlay_color'] = DEFAULT_CFG['overlay_color']
@@ -288,9 +296,31 @@ def overlay_rect(cfg: dict) -> QRect:
             return QRect(x, y, w, h)
         x, y = band.center().x() - w // 2 + 1, band.top() + TASKBAR_MARGIN
         return QRect(x, y, w, h)
-    w, h = CENTER_SIZE
-    c = screen.geometry().center()
-    return QRect(c.x() - w // 2, c.y() - h // 2, w, h)
+    if cfg['overlay_position'] == 'center':
+        w, h = CENTER_SIZE
+        c = screen.geometry().center()
+        return QRect(c.x() - w // 2, c.y() - h // 2, w, h)
+    # orillas y esquinas (pon tu voz a la izquierda / en una esquina):
+    # area DISPONIBLE (respete la barra de tareas exista donde exista).
+    w, h = EDGE_SIZE
+    area = screen.availableGeometry()
+    pos = cfg['overlay_position']
+    vertical = 'center'
+    if pos.startswith('top'):
+        vertical = 'top'
+    elif pos.startswith('bottom'):
+        vertical = 'bottom'
+    if vertical == 'top':
+        y = area.top() + EDGE_MARGIN
+    elif vertical == 'bottom':
+        y = area.bottom() - h - EDGE_MARGIN
+    else:
+        y = area.top() + (area.height() - h) // 2
+    if pos.endswith('left'):
+        x = area.left() + EDGE_MARGIN
+    else:
+        x = area.right() - w - EDGE_MARGIN
+    return QRect(x, y, w, h)
 
 
 # -- Windows: click-through, sin icono, encima -------------------------------
@@ -435,7 +465,14 @@ class Overlay(QWidget):
             elif kind == 'speaking':
                 self.set_speaking(bool(msg.get('on')))
             elif kind == 'config':
-                self.cfg.update({k: v for k, v in msg.items() if k in DEFAULT_CFG})
+                changes = {k: v for k, v in msg.items()
+                           if k in DEFAULT_CFG}
+                if 'overlay_color' in changes:
+                    color = QColor(str(changes['overlay_color']))
+                    if color.isValid():
+                        self._color = color
+                self.cfg.update(changes)
+                self.update()
             elif kind == 'quit':
                 QApplication.quit()
 

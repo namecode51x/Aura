@@ -1,0 +1,22 @@
+{
+  "name": "Sesión de trabajo",
+  "description": "Abre el entorno de trabajo y cierra aplicaciones configuradas con cierre suave.",
+  "aliases": {
+    "es": ["modo trabajo", "finalizar jornada", "cierra las distracciones"],
+    "en": ["work mode", "wrap up the day"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "mode": {"type": "string", "enum": ["work", "wrap_up"]}
+    },
+    "required": ["mode"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "confirmation_locked": true,
+  "timeout_seconds": 10,
+  "network_domains": []
+}

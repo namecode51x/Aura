@@ -1,6 +1,7 @@
 import unittest
 
-from aura.persona import AcknowledgementPicker, spoken_version
+from aura.persona import (AcknowledgementPicker, DEFAULT_ACKNOWLEDGEMENTS,
+                          address_user, spoken_version)
 
 
 class PersonaTests(unittest.TestCase):
@@ -24,6 +25,41 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(picker.next(), "Dale")
         self.assertEqual(picker.next(), "Listo")
         self.assertEqual(picker.next(), "Dale")
+
+    def test_default_acknowledgements_are_formal_and_natural(self):
+        self.assertTrue(all("señor" in item.lower()
+                            for item in DEFAULT_ACKNOWLEDGEMENTS))
+
+    def test_default_personality_is_feminine_bilingual_and_security_neutral(self):
+        from aura.persona import (DEFAULT_PERSONA_PROMPT,
+                                  compose_persona_prompt)
+
+        self.assertIn("asistente personal de escritorio mujer",
+                      DEFAULT_PERSONA_PROMPT)
+        self.assertIn("español o inglés", DEFAULT_PERSONA_PROMPT)
+        self.assertIn("nunca concede permisos", DEFAULT_PERSONA_PROMPT)
+        self.assertIn("confirmaciones", DEFAULT_PERSONA_PROMPT)
+        custom = compose_persona_prompt("Llámame de otra forma.")
+        self.assertIn("Llámame de otra forma.", custom)
+        self.assertIn("Identidad invariable", custom)
+        self.assertIn("hablas de ti en femenino", custom)
+
+    def test_address_user_adds_honorific_without_repeating_it(self):
+        self.assertEqual(address_user("Listo, ya quedó."),
+                         "Señor, listo, ya quedó.")
+        addressed = "Por supuesto, señor, abriendo Visual Studio Code."
+        self.assertEqual(address_user(addressed), addressed)
+
+    def test_address_user_obeys_profile_without_duplicate_titles(self):
+        self.assertEqual(
+            address_user("Listo, ya quedó.",
+                         {"name": "Justin", "address_style": "name"}),
+            "Justin, listo, ya quedó.")
+        addressed = address_user(
+            "Señor, ya quedó.",
+            {"name": "Justin", "address_style": "sir_name"})
+        self.assertEqual(addressed, "Señor Justin, ya quedó.")
+        self.assertNotIn("Justin Justin", addressed)
 
 
 if __name__ == "__main__":

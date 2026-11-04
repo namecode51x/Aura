@@ -1,0 +1,22 @@
+{
+  "name": "Resolver YouTube",
+  "description": "Encuentra videos y canales con YouTube Data API; el último video se confirma en el feed RSS del canal.",
+  "aliases": {
+    "es": ["pon música en YouTube", "último video de YouTube", "abre canal de YouTube", "busca video en YouTube"],
+    "en": ["find YouTube video", "latest YouTube video", "open YouTube channel"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {"type": "string", "minLength": 1, "maxLength": 200},
+      "action": {"type": "string", "enum": ["video", "channel", "latest_video"]}
+    },
+    "required": ["query"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 30,
+  "network_domains": ["googleapis.com", "youtube.com"]
+}

@@ -2,7 +2,7 @@
 # Justification (README.md §dependencies):
 # - pystray  : tray icon + menu (pure ctypes on Windows; ~0 idle cost)
 # - pillow   : needed by pystray to build the icon image programmatically
-# tzdata : zoneinfo needs a tz database on Windows (America/Santo_Domingo)
+# tzdata : zoneinfo needs a tz database on Windows (America/Santiago)
 # pyttsx3: SAPI5 TTS via comtypes (Spanish voice discovery, hot init ~0.6 s);
 #          imported lazily inside the TTS thread only when speech is used.
 # keyring : Windows Credential Manager storage for LLM API keys (never files);
@@ -13,28 +13,29 @@ requests==2.32.3
 tzdata==2025.2
 pyttsx3==2.99
 keyring==25.7.0
+playwright>=1.49.0
 # STT (voz -> texto): reconocimiento de micrófono, importado lazy en stt.py.
 SpeechRecognition==3.17.0
 pyaudio==0.2.14
 # Ventana de la barra flotante: AHORA NATIVA (PySide6/Qt Widgets,
 # aura/qbar.py) — pywebview/WebView2 fue ELIMINADO del proyecto (sin
-# msedgewebview2.exe). PySide6 vive mas abajo (overlay + barra).
+# msedgewebview2.exe). PySide6 Essentials sirve la barra y el overlay sin
+# descargar Qt WebEngine.
 # Voz neuronal (edge-tts) y animacion de audio, todo importado lazy:
 # - edge-tts    : voces neuronales de Microsoft (gratis, necesita internet)
 # - miniaudio   : decodifica el mp3 de edge-tts sin ffmpeg
 # - numpy       : FFT del audio que suena (aura/audio_analyzer.py)
 # - sounddevice : reproduccion continua frase a frase
-# - PySide6     : overlay transparente sin ventana (aura/overlay_visualizer.py)
+# - PySide6 Essentials: QtCore/QtGui/QtWidgets, sin WebEngine
 edge-tts>=6.1.9
 miniaudio>=1.59
 numpy>=1.26
 sounddevice>=0.4.6
-PySide6>=6.6
+PySide6-Essentials>=6.6
+vosk>=0.3.45
 # Piper (voz local OFFLINE del todo, opcional): motor + un modelo descargado
-# con scripts/setup_piper.py (voice es_MX-ald-medium, ~60 MB). Solo se carga
-# si eliges 'tts_engine': 'piper' en settings.json; sin el paquete el aviso
-# es honesto y el resto del pipeline sigue funcionando.
-piper-tts>=1.7
+# con scripts/setup_piper.py (voice es_MX-ald-medium, ~60 MB). Sus deps son
+# opcionales y se instalan con scripts/setup_piper.py --install-deps.
 # Spotify: UI Automation del cliente de escritorio (aura/spotify_uia.py).
 # - pywinauto: solo la parte UIA (ctypes sobre UIAutomationCore) para
 #   encontrar y pulsar el boton REAL "Play <playlist>" de la ventana de

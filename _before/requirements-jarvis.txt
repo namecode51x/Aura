@@ -1,0 +1,32 @@
+# Dependencias del MODO JARVIS (OpenJarvis vendorizado dentro de AURA).
+#
+# Se instalan aparte a propósito: AURA arranca ligero y solo paga esto si el
+# usuario quiere agentes con herramientas. Instala con:
+#
+#     python scripts/setup_jarvis.py
+#
+# (o: pip install -r requirements-jarvis.txt)
+
+# Cliente HTTP y SDK OpenAI-compatible (motor de agentes + http_request).
+httpx>=0.27
+openai>=1.30
+
+# CLI/observabilidad de OpenJarvis (logging bonito, TOML, cron, psutil).
+rich>=13
+tomlkit>=0.12
+croniter>=2.0
+psutil>=5.9
+websockets>=15.0.1
+
+# Búsqueda web de los agentes (DuckDuckGo, sin clave).
+ddgs>=9.11.4
+
+# Lectura de PDFs para knowledge_search / pdf-summarize.
+pdfplumber>=0.10
+
+# Opcionales que OpenJarvis usa solo en módulos avanzados (evals, canales,
+# telemetría externa). No hacen falta para el modo agente:
+#   datasets>=4.5.0            (evals)
+#   posthog>=3.0               (analytics externo, apagado por defecto)
+#   python-telegram-bot>=22.8  (canal Telegram)
+#   nvidia-ml-py>=12.560.30    (métricas de GPU)

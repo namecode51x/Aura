@@ -1,0 +1,38 @@
+{
+  "name": "Guardar o corregir memoria",
+  "description": "Guarda un recuerdo explícito o corrige uno existente en SQLite, conservando el origen y el historial de cambios.",
+  "aliases": {
+    "es": ["guarda en mi memoria", "corrige un recuerdo", "actualiza mi memoria"],
+    "en": ["save memory", "correct a memory"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "description": "Operación solicitada.",
+        "enum": ["save", "correct"]
+      },
+      "content": {
+        "type": "string",
+        "description": "Texto del recuerdo. Nunca incluyas claves, tokens ni contraseñas.",
+        "minLength": 1,
+        "maxLength": 500
+      },
+      "item_id": {
+        "type": "integer",
+        "description": "ID requerido al corregir un recuerdo.",
+        "minimum": 1,
+        "maximum": 2147483647
+      }
+    },
+    "required": ["action", "content"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "confirmation_locked": true,
+  "timeout_seconds": 5,
+  "network_domains": []
+}

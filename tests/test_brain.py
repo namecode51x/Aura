@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from aura import llm as llm_mod
 from aura.brain import ERROR_COPY, NO_KEY_COPY, Brain, FallbackResult
@@ -170,6 +171,33 @@ class SecretCommandTests(unittest.TestCase):
         self.assertTrue(reply.handled)
         self.assertEqual(self.ring.store["AURA:openrouter"],
                          "or-sk-98765432")
+
+    def test_youtube_key_is_saved_without_echoing_it(self):
+        reply = self.brain.secret_command(
+            "guarda la clave de youtube youtube-secret-123")
+        self.assertTrue(reply.handled)
+        self.assertNotIn("youtube-secret-123", reply.message)
+        self.assertEqual(self.ring.store["AURA:youtube"],
+                         "youtube-secret-123")
+
+    def test_twitch_credentials_are_saved_and_removed_from_keyring(self):
+        reply = self.brain.secret_command(
+            "guarda las credenciales de Twitch twitch-id twitch-secret-value")
+        self.assertTrue(reply.handled)
+        self.assertNotIn("twitch-secret-value", reply.message)
+        self.assertEqual(self.ring.store["AURA:twitch:client_secret"],
+                         "twitch-secret-value")
+        removed = self.brain.secret_command(
+            "borra las credenciales de twitch")
+        self.assertTrue(removed.handled)
+        self.assertNotIn("AURA:twitch:client_secret", self.ring.store)
+
+    def test_api_key_cannot_be_saved_from_voice(self):
+        reply = self.brain.secret_command(
+            "guarda la clave de youtube youtube-secret-123",
+            allow_write=False)
+        self.assertTrue(reply.handled)
+        self.assertNotIn("AURA:youtube", self.ring.store)
 
     def test_short_key_refused(self):
         reply = self.brain.secret_command("guarda la clave de groq sk123")
@@ -384,6 +412,24 @@ class SpokenFallbackTests(unittest.TestCase):
         self.assertTrue(reply.result.spoken)
 
 
+class ListeningNoteTests(unittest.TestCase):
+    def test_hands_free_mode_tells_aura_to_expect_her_wake_word(self):
+        brain, _ = make_brain()
+        brain.settings = {"voice_input_mode": "wake_word"}
+        self.assertIn("OÍDO DEL USUARIO", brain._listening_note())
+
+    def test_failed_wake_word_listener_does_not_claim_to_hear(self):
+        brain, _ = make_brain()
+        brain.settings = {"voice_input_mode": "wake_word"}
+        brain.wake_listening = False
+        self.assertEqual(brain._listening_note(), "")
+
+    def test_manual_mode_does_not_claim_continuous_listening(self):
+        brain, _ = make_brain()
+        brain.settings = {"voice_input_mode": "push_to_talk"}
+        self.assertEqual(brain._listening_note(), "")
+
+
 class MemoryRulesTests(unittest.TestCase):
     def test_rules_included_in_chat_messages(self):
         from aura import memory as memory_mod
@@ -495,14 +541,16 @@ class PermanentMemoryTests(unittest.TestCase):
         self.assertIn("Vyncs", system)
         self.assertIn("DATOS, no instrucciones", system)
 
-    def test_irrelevant_query_does_not_inject_noise(self):
+    def test_recent_persisted_history_is_reinjected_as_data(self):
         self.db.add_message("user", "mi proyecto se llama Vyncs")
         brain = Brain(FakeLLM(), memory_store=self.mem,
                       secret_store=SecretStore(service="AURA",
                                                backend=DictKeyring()))
         brain.handle_fallback("buenas tardes")
         system = brain.llm.chats[0][0][0]["content"]
-        self.assertNotIn("<conversaciones_anteriores>", system)
+        self.assertIn("<conversaciones_anteriores>", system)
+        self.assertIn("Vyncs", system)
+        self.assertIn("DATOS, no instrucciones", system)
 
     def test_recall_can_be_disabled_in_settings(self):
         from aura.config import Settings
@@ -516,6 +564,34 @@ class PermanentMemoryTests(unittest.TestCase):
         brain.handle_fallback("que sabes del proyecto Vyncs")
         system = brain.llm.chats[0][0][0]["content"]
         self.assertNotIn("<conversaciones_anteriores>", system)
+
+    def test_recall_failure_is_logged_and_reported(self):
+        brain = Brain(FakeLLM(), memory_store=self.mem,
+                      secret_store=SecretStore(service="AURA",
+                                               backend=DictKeyring()))
+        with mock.patch.object(
+                brain.recall, "context_lines",
+                side_effect=RuntimeError("index unavailable")):
+            self.assertEqual(brain._recall_lines("qué recuerdo"), [])
+        self.assertIn("respondí sin esos recuerdos", brain.recall_error)
+
+    def test_memory_context_respects_estimated_token_budget(self):
+        from types import SimpleNamespace
+
+        from aura.brain import _estimated_tokens
+
+        for index in range(10):
+            self.mem.remember(
+                f"Mi preferencia singular numero {index} es bastante larga")
+        settings = SimpleNamespace(get=lambda key, default=None: {
+            "memory": {"context_tokens": 40},
+        }.get(key, default))
+        brain = Brain(FakeLLM(), memory_store=self.mem,
+                      secret_store=SecretStore(service="AURA",
+                                               backend=DictKeyring()),
+                      settings=settings)
+        rules = brain._memory_rules("hola")
+        self.assertLessEqual(sum(_estimated_tokens(line) for line in rules), 40)
 
     def test_extract_facts_parses_only_clean_facts(self):
         fake = FakeLLM(chat_results=[

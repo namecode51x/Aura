@@ -1,0 +1,31 @@
+{
+  "name": "Investigar un tema",
+  "description": "Busca información sobre un tema concreto: consulta páginas, las lee de verdad y responde con las fuentes que leyó en esta tarea. Con profundidad 'rápida' lee menos páginas (más ágil); con 'normal' profundiza. Si no encuentra fuentes, lo dice honesto en vez de inventar.",
+  "aliases": {
+    "es": ["busca información sobre", "investiga el tema", "qué saben de"],
+    "en": ["research topic", "find info about"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "topic": {
+        "type": "string",
+        "description": "El tema a investigar, en pocas palabras.",
+        "minLength": 3,
+        "maxLength": 400
+      },
+      "depth": {
+        "type": "string",
+        "description": "Profundidad: 'rápida' (2 páginas como tope) o 'normal' (hasta 4). Opcional; por defecto normal.",
+        "enum": ["rápida", "normal"]
+      }
+    },
+    "required": ["topic"],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 150,
+  "network_domains": ["wikipedia.org", "duckduckgo.com"]
+}

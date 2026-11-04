@@ -9,6 +9,7 @@ import math
 import re
 import threading
 import time
+import string
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,7 +24,7 @@ log = logging.getLogger("aura.skills")
 _SKILL_ID = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _SECRET_KEY = re.compile(
     r"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|"
-    r"authorization|credential)", re.IGNORECASE
+    r"authorization|credential|script)", re.IGNORECASE
 )
 _SECRET_VALUE = re.compile(
     r"(?i)\b(?:gsk_[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}|"
@@ -47,10 +48,12 @@ class SkillManifest:
     risk_level: int
     required_permissions: tuple[str, ...]
     confirmation_required: bool
+    confirmation_locked: bool
     timeout_seconds: float
     network_domains: tuple[str, ...]
     manifest_path: Path
     module_path: Path
+    confirmation_phrase_template: str | None = None
 
     def public_dict(self) -> dict[str, Any]:
         """Return the model-safe manifest data, excluding local paths."""
@@ -63,6 +66,8 @@ class SkillManifest:
             "risk_level": self.risk_level,
             "required_permissions": list(self.required_permissions),
             "confirmation_required": self.confirmation_required,
+            "confirmation_locked": self.confirmation_locked,
+            "confirmation_phrase_template": self.confirmation_phrase_template,
             "timeout_seconds": self.timeout_seconds,
             "network_domains": list(self.network_domains),
         }
@@ -132,6 +137,8 @@ class SkillExecution:
     result: SkillResult | None = None
     pending_id: str | None = None
     confirmation_phrase: str | None = None
+    arguments: dict[str, Any] | None = None
+    risk_level: int = 0
 
 
 @dataclass
@@ -145,6 +152,7 @@ class _PendingAction:
     waiting_for_phrase: bool = False
     untrusted_content: bool = False
     plan_deadline: float | None = None
+    request_text: str = ""
 
 
 def _require_exact_keys(value: dict, required: set[str], optional: set[str],
@@ -168,7 +176,7 @@ def _validate_schema_definition(schema: Any, location: str = "parameters") -> No
     if kind == "object":
         _require_exact_keys(
             schema, {"type", "properties", "required", "additionalProperties"},
-            {"description"}, location
+            {"description", "default"}, location
         )
         props, required = schema["properties"], schema["required"]
         if not isinstance(props, dict) or not isinstance(required, list):
@@ -186,7 +194,7 @@ def _validate_schema_definition(schema: Any, location: str = "parameters") -> No
         return
     if kind == "array":
         _require_exact_keys(
-            schema, {"type", "items"}, {"description", "minItems", "maxItems"},
+            schema, {"type", "items"}, {"description", "minItems", "maxItems", "default"},
             location
         )
         _validate_schema_definition(schema["items"], location + "[]")
@@ -196,11 +204,17 @@ def _validate_schema_definition(schema: Any, location: str = "parameters") -> No
         if schema.get("minItems", 0) > schema.get("maxItems", float("inf")):
             raise SkillValidationError(f"{location}: minItems exceeds maxItems")
         return
-    allowed = common | {"enum"}
+    allowed = common | {"enum", "default"}
     if kind in {"integer", "number"}:
         allowed |= {"minimum", "maximum"}
     if kind == "string":
         allowed |= {"minLength", "maxLength", "pattern"}
+    if "default" in schema:
+        default = schema["default"]
+        try:
+            _validate_value(default, {k: v for k, v in schema.items() if k != "default"}, location + ".default")
+        except SkillValidationError as exc:
+            raise SkillValidationError(f"{location}: invalid default value") from exc
     extra = schema.keys() - allowed
     if extra:
         raise SkillValidationError(f"{location}: unsupported constraints {sorted(extra)}")
@@ -375,7 +389,10 @@ class SkillRegistry:
             "required_permissions", "confirmation_required", "timeout_seconds",
             "network_domains",
         }
-        _require_exact_keys(raw, required, set(), path.name)
+        _require_exact_keys(
+            raw, required,
+            {"confirmation_locked", "confirmation_phrase_template"},
+            path.name)
         if not isinstance(raw["name"], str) or not raw["name"].strip():
             raise SkillValidationError(f"{path.name}: name is required")
         if not isinstance(raw["description"], str) or not raw["description"].strip():
@@ -391,6 +408,33 @@ class SkillRegistry:
             raise SkillValidationError(f"{path.name}: risk_level must be 0..3")
         if type(raw["confirmation_required"]) is not bool:
             raise SkillValidationError(f"{path.name}: confirmation_required must be boolean")
+        confirmation_locked = raw.get("confirmation_locked", False)
+        if type(confirmation_locked) is not bool:
+            raise SkillValidationError(
+                f"{path.name}: confirmation_locked must be boolean")
+        _validate_schema_definition(raw["parameters"])
+        phrase_template = raw.get("confirmation_phrase_template")
+        if phrase_template is not None:
+            if (not isinstance(phrase_template, str)
+                    or not phrase_template.startswith("CONFIRMO ")
+                    or len(phrase_template) > 200):
+                raise SkillValidationError(
+                    f"{path.name}: invalid confirmation phrase template")
+            try:
+                parts = list(string.Formatter().parse(phrase_template))
+            except ValueError as exc:
+                raise SkillValidationError(
+                    f"{path.name}: malformed confirmation phrase template") from exc
+            fields = {field_name for _literal, field_name, _spec, _conversion
+                      in parts if field_name is not None}
+            if (not fields
+                    or not fields <= raw["parameters"]["properties"].keys()
+                    or any(not field_name.isidentifier() for field_name in fields)
+                    or any(spec or conversion for _literal, field_name, spec,
+                           conversion in parts if field_name is not None)):
+                raise SkillValidationError(
+                    f"{path.name}: confirmation phrase fields must be "
+                    "argument names")
         timeout = raw["timeout_seconds"]
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) \
                 or not math.isfinite(timeout) or not 0 < timeout <= 300:
@@ -410,7 +454,6 @@ class SkillRegistry:
                                     label) is None
                     for label in labels)):
                 raise SkillValidationError(f"{path.name}: invalid network domain")
-        _validate_schema_definition(raw["parameters"])
         module_path = path.with_name(skill_id + ".py")
         if not module_path.is_file():
             raise SkillValidationError(f"{path.name}: implementation file is missing")
@@ -423,10 +466,12 @@ class SkillRegistry:
             risk_level=raw["risk_level"],
             required_permissions=tuple(raw["required_permissions"]),
             confirmation_required=raw["confirmation_required"],
+            confirmation_locked=confirmation_locked,
             timeout_seconds=float(timeout),
             network_domains=tuple(domain.lower() for domain in raw["network_domains"]),
             manifest_path=path,
             module_path=module_path,
+            confirmation_phrase_template=phrase_template,
         )
 
 
@@ -475,10 +520,10 @@ class SkillExecutor:
         enabled: Callable[[str], bool] | None = None,
         permissions: Callable[[], set[str] | frozenset[str]] | None = None,
         tier_overrides: Callable[[], dict[str, int]] | None = None,
+        confirmation_enabled: Callable[[str], bool] | None = None,
         confirmation_timeout: float = 45.0,
         max_plan_steps: int = 6,
         max_plan_seconds: float = 60.0,
-        allow_tier3: bool = False,
         event_bus: events_mod.EventBus | None = None,
     ):
         self.registry = registry
@@ -487,10 +532,10 @@ class SkillExecutor:
         self._enabled = enabled or (lambda _skill: True)
         self._permissions = permissions or (lambda: set())
         self._tier_overrides = tier_overrides or (lambda: {})
+        self._confirmation_enabled = confirmation_enabled or (lambda _skill: True)
         self.confirmation_timeout = max(1.0, confirmation_timeout)
         self.max_plan_steps = max(1, max_plan_steps)
         self.max_plan_seconds = max(1.0, max_plan_seconds)
-        self.allow_tier3 = allow_tier3
         self._lock = threading.RLock()
         self._pending: _PendingAction | None = None
         self._stop_event = threading.Event()
@@ -508,6 +553,7 @@ class SkillExecutor:
     def request(self, skill_id: str, arguments: dict[str, Any], *,
                 untrusted_content: bool = False,
                 context_data: dict[str, Any] | None = None,
+                request_text: str = "",
                 _plan_deadline: float | None = None,
                 _events_task: str | None = None) -> SkillExecution:
         manifest = self.registry.get(skill_id)
@@ -518,26 +564,56 @@ class SkillExecutor:
             return SkillExecution("timeout", skill_id,
                                   "Se agotó el tiempo máximo del plan.")
         if not self._enabled(skill_id):
+            self._audit(skill_id, arguments, manifest.risk_level,
+                        "not_required", "disabled",
+                        request_text=request_text)
             return SkillExecution("disabled", skill_id, "La habilidad está desactivada.")
         missing = set(manifest.required_permissions) - set(self._permissions())
         if missing:
+            self._audit(skill_id, arguments, manifest.risk_level,
+                        "not_required", "denied",
+                        request_text=request_text)
             return SkillExecution("denied", skill_id, "Faltan permisos: "
                                   + ", ".join(sorted(missing)))
         tier = max(manifest.risk_level,
                    int(self._tier_overrides().get(skill_id, manifest.risk_level)))
-        if tier >= 3 and not self.allow_tier3:
-            return SkillExecution("disabled", skill_id,
-                                  "Las acciones de riesgo 3 están desactivadas.")
+        if tier >= 3 and (
+                not manifest.confirmation_locked
+                or not manifest.confirmation_phrase_template):
+            self._audit(skill_id, arguments, tier, "not_required", "blocked",
+                        request_text=request_text)
+            return SkillExecution(
+                "blocked", skill_id,
+                "La acción de riesgo 3 no tiene una confirmación segura "
+                "configurada y quedó bloqueada.")
+        if skill_id == "powershell_run":
+            from aura import powershell_guard
+
+            policy_reason = powershell_guard.validate_script(
+                arguments.get("script"))
+            if policy_reason is None and untrusted_content:
+                policy_reason = (
+                    "No ejecutaré scripts generados a partir de contenido "
+                    "externo.")
+            if policy_reason:
+                self._audit(skill_id, arguments, tier, "not_required",
+                            "blocked", request_text=request_text)
+                return SkillExecution("blocked", skill_id, policy_reason)
         needs_confirmation = (
-            tier >= 2 or manifest.confirmation_required or untrusted_content
+            tier >= 2 or untrusted_content or manifest.confirmation_locked or (
+                (tier >= 1 or manifest.confirmation_required)
+                and self._confirmation_enabled(skill_id))
         )
         if needs_confirmation:
-            return self._queue_confirmation(
+            outcome = self._queue_confirmation(
                 manifest, arguments, tier, untrusted_content, _plan_deadline,
+                request_text=request_text,
                 events_task=_events_task,
             )
+            outcome.risk_level = tier
+            return outcome
         return self._execute(manifest, arguments, tier, untrusted_content,
-                             context_data, _plan_deadline,
+                             context_data, _plan_deadline, request_text,
                              events_task=_events_task)
 
     def confirm_latest(self, text: str,
@@ -550,27 +626,31 @@ class SkillExecutor:
             if time.monotonic() >= pending.expires_at:
                 self._pending = None
                 self._audit(pending.skill_id, pending.arguments, pending.tier,
-                            "expired", "not_run")
+                            "expired", "not_run",
+                            request_text=pending.request_text)
                 return SkillExecution("expired", pending.skill_id,
                                       "La confirmación venció; no ejecuté nada.")
             if pending.waiting_for_phrase:
                 if normalized != pending.phrase.casefold():
                     self._pending = None
                     self._audit(pending.skill_id, pending.arguments, pending.tier,
-                                "rejected", "not_run")
+                                "rejected", "not_run",
+                                request_text=pending.request_text)
                     return SkillExecution("rejected", pending.skill_id,
                                           "La frase no coincide; no ejecuté nada.")
                 self._pending = None
             elif normalized in _NO:
                 self._pending = None
                 self._audit(pending.skill_id, pending.arguments, pending.tier,
-                            "declined", "not_run")
+                            "declined", "not_run",
+                            request_text=pending.request_text)
                 return SkillExecution("declined", pending.skill_id,
                                       "Entendido; no hice cambios.")
             elif normalized not in _YES:
                 self._pending = None
                 self._audit(pending.skill_id, pending.arguments, pending.tier,
-                            "rejected", "not_run")
+                            "rejected", "not_run",
+                            request_text=pending.request_text)
                 return SkillExecution("rejected", pending.skill_id,
                                       "La confirmación no coincide; no ejecuté nada.")
             elif pending.tier >= 3:
@@ -586,6 +666,7 @@ class SkillExecutor:
         return self._execute(
             self.registry.get(pending.skill_id), pending.arguments, pending.tier,
             pending.untrusted_content, context_data, pending.plan_deadline,
+            pending.request_text, confirmed=True,
         )
 
     def execute_plan(self, plan: Any, *,
@@ -677,9 +758,14 @@ class SkillExecutor:
                             arguments: dict[str, Any], tier: int,
                             untrusted: bool,
                             plan_deadline: float | None,
+                            request_text: str = "",
                             events_task: str | None = None) -> SkillExecution:
         pending_id = f"{manifest.skill_id}-{time.monotonic_ns()}"
-        phrase = f"CONFIRMO {manifest.skill_id}"
+        phrase = (
+            manifest.confirmation_phrase_template.format(**arguments)
+            if tier >= 3 and manifest.confirmation_phrase_template
+            else f"CONFIRMO {manifest.skill_id}"
+        )
         expires_at = time.monotonic() + self.confirmation_timeout
         if plan_deadline is not None:
             expires_at = min(expires_at, plan_deadline)
@@ -687,9 +773,10 @@ class SkillExecutor:
             self._pending = _PendingAction(
                 pending_id, manifest.skill_id, dict(arguments),
                 expires_at, tier, phrase, untrusted_content=untrusted,
-                plan_deadline=plan_deadline,
+                plan_deadline=plan_deadline, request_text=request_text,
             )
-        self._audit(manifest.skill_id, arguments, tier, "pending", "not_run")
+        self._audit(manifest.skill_id, arguments, tier, "pending", "not_run",
+                    request_text=request_text)
         self._emit_event(events_mod.WAITING, events_task or "",
                          manifest.skill_id,
                          detail="necesito tu confirmación")
@@ -700,12 +787,16 @@ class SkillExecutor:
             "confirmation_required", manifest.skill_id, explanation,
             pending_id=pending_id,
             confirmation_phrase=phrase if tier >= 3 else None,
+            arguments=dict(arguments),
+            risk_level=tier,
         )
 
     def _execute(self, manifest: SkillManifest, arguments: dict[str, Any],
                  tier: int, untrusted: bool,
                  context_data: dict[str, Any] | None,
                  plan_deadline: float | None = None,
+                 request_text: str = "",
+                 confirmed: bool = False,
                  events_task: str | None = None) -> SkillExecution:
         if self._stop_event.is_set():
             return SkillExecution("cancelled", manifest.skill_id, "Acción cancelada.")
@@ -764,8 +855,8 @@ class SkillExecutor:
                 result = SkillResult(False, [], "La habilidad excedió el tiempo límite.",
                                      "timeout")
                 self._audit(manifest.skill_id, arguments, tier,
-                            "confirmed" if tier >= 2 or untrusted else "not_required",
-                            "timeout")
+                            "confirmed" if confirmed else "not_required",
+                            "timeout", request_text=request_text)
                 self._finish_events(owns_events, task_id, manifest.skill_id,
                                     False, started, "timeout")
                 return SkillExecution("timeout", manifest.skill_id, result.summary, result)
@@ -774,8 +865,8 @@ class SkillExecutor:
             error = "Error interno de la habilidad."
             failed = SkillResult(False, [], error, error="execution_error")
             self._audit(manifest.skill_id, arguments, tier,
-                        "confirmed" if tier >= 2 or untrusted else "not_required",
-                        "failed")
+                        "confirmed" if confirmed else "not_required",
+                        "failed", request_text=request_text)
             self._finish_events(owns_events, task_id, manifest.skill_id,
                                 False, started, error)
             return SkillExecution("failed", manifest.skill_id, error, failed)
@@ -791,9 +882,8 @@ class SkillExecutor:
         audit_result = "success" if result.success else "failed"
         self._audit(
             manifest.skill_id, arguments, tier,
-            "confirmed" if tier >= 2 or manifest.confirmation_required or untrusted
-            else "not_required",
-            audit_result, result.evidence,
+            "confirmed" if confirmed else "not_required",
+            audit_result, result.evidence, request_text=request_text,
         )
         if result.success and result.requires_approval:
             status = "awaiting_approval"
@@ -848,11 +938,13 @@ class SkillExecutor:
 
     def _audit(self, skill_id: str, arguments: Any, tier: int,
                confirmation: str, result: str,
-               evidence: list[str] | None = None) -> None:
+               evidence: list[str] | None = None,
+               *, request_text: str = "") -> None:
         if self._audit_callback is None:
             return
         payload = json.dumps({
             "skill": skill_id,
+            "request": redact(str(request_text)[:200]),
             "arguments": redact(arguments),
             "tier": tier,
             "confirmation": confirmation,

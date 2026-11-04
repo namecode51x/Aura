@@ -36,6 +36,7 @@ from aura.skill_registry import (
     SkillExecutor,
     SkillRegistry,
     SkillValidationError,
+    redact,
 )
 
 log = logging.getLogger("aura.agent")
@@ -167,7 +168,8 @@ class AgentLoop:
             untrusted_content: bool = False,
             history: list[dict] | None = None,
             instructions: str = "",
-            tolerate_failures: bool = False) -> AgentRun:
+            tolerate_failures: bool = False,
+            context_data: dict | None = None) -> AgentRun:
         """Run one bounded task; ``skill_ids`` must be registered skills.
 
         ``instructions`` appends task-specific rules to the fixed system
@@ -252,7 +254,8 @@ class AgentLoop:
                 for extra in tool_calls[1:]:
                     messages.append(self._tool_message(
                         extra["id"], {"skipped": "una accion por paso"}))
-                step, outcome = self._execute_skill(call, untrusted_content)
+                step, outcome = self._execute_skill(
+                    call, untrusted_content, context_data, task)
                 steps.append(step)
                 run.steps.append(step)
                 messages.append(self._tool_message(
@@ -290,8 +293,10 @@ class AgentLoop:
         return run
 
     # -- one skill step -----------------------------------------------------
-    def _execute_skill(self, call: dict,
-                       untrusted: bool) -> tuple[AgentStep, SkillExecution | None]:
+    def _execute_skill(self, call: dict, untrusted: bool,
+                       context_data: dict | None = None,
+                       request_text: str = ""
+                       ) -> tuple[AgentStep, SkillExecution | None]:
         arguments = call.get("arguments") or {}
         skill_id = str(arguments.get("skill") or "").strip()
         payload = arguments.get("arguments")
@@ -299,7 +304,8 @@ class AgentLoop:
             payload = {}
         try:
             outcome = self.executor.request(
-                skill_id, payload, untrusted_content=untrusted)
+                skill_id, payload, untrusted_content=untrusted,
+                context_data=context_data, request_text=request_text)
         except SkillValidationError as exc:
             summary = f"Argumentos invalidos: {exc}"
             return AgentStep(skill_id or "(sin id)", "invalid", summary,
@@ -412,7 +418,7 @@ class AgentLoop:
             return
         try:
             self._audit("agent_run", _json_dumps({
-                "task": str(task)[:200],
+                "task": redact(str(task)[:200]),
                 "status": run.status,
                 "steps": [s.skill_id + ":" + s.status for s in run.steps],
                 "llm_calls": run.llm_calls,

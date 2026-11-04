@@ -25,6 +25,8 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
+
+import requests
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
@@ -205,8 +207,10 @@ class ProactiveManager:
         monotonic: Callable[[], float] = time.monotonic,
         timer_factory: Callable[[float, Callable[[], None]], Any] | None = None,
         state_provider: Callable[[], dict[str, Any]] | None = None,
+        profile_store: Any = None,
     ) -> None:
         self.settings = settings
+        self._profile_store = profile_store
         self._speak = speak
         self._notify = notify or (lambda text: None)
         self._on_activity = on_activity or (lambda item: None)
@@ -244,6 +248,13 @@ class ProactiveManager:
         raw = self.settings.get("proactive") or {}
         merged = json.loads(json.dumps(DEFAULT_CFG))
         _deep_merge(merged, raw)
+        if self._profile_store is not None:
+            profile = self._profile_store.get()
+            merged["quiet_hours"] = {
+                "enabled": profile["quiet_hours_enabled"],
+                "start": profile["quiet_hours_start"],
+                "end": profile["quiet_hours_end"],
+            }
         return merged
 
     def _update_config(self, **patch: Any) -> dict[str, Any]:
@@ -429,7 +440,10 @@ class ProactiveManager:
             now=now, tasks=proactive_triggers._task_dicts(self._tasks()),
             presence_idle=presence.idle_seconds,
             presence_fullscreen=presence.fullscreen,
-            user_name=str(self.settings.get("user_name") or ""),
+            user_name=(
+                str(self._profile_store.get().get("name") or "")
+                if self._profile_store is not None else
+                str(self.settings.get("user_name") or "")),
             settings={
                 "weather_summary": self.settings.get("weather_summary"),
             },
@@ -1303,3 +1317,247 @@ def _task_due_epoch(task: Any) -> float | None:
 def digest_key(candidate: Any) -> str:
     """Stable short id for audit (avoids logging sensitive text)."""
     return hashlib.sha1(str(getattr(candidate, "key", "")).encode()).hexdigest()[:12]
+
+
+@dataclass
+class StreamerStatus:
+    platform: str
+    username: str
+    is_live: bool = False
+    title: str = ""
+    url: str = ""
+    status: str = "offline"
+    note: str = ""
+
+
+class StreamerAlertMonitor:
+    """Periodic, deduplicated live checks for Twitch/Kick/YouTube/TikTok."""
+
+    def __init__(self, settings: Any | None = None,
+                 notify: Callable[[str], None] | None = None,
+                 speak: Callable[[str], None] | None = None,
+                 request_fn: Callable[..., requests.Response] | None = None,
+                 clock: Callable[[], float] = time.time):
+        self.settings = settings or {}
+        self._notify = notify or (lambda message: None)
+        self._speak = speak or (lambda message: None)
+        self._request = request_fn or requests.get
+        self._clock = clock
+        self._cache: dict[str, StreamerStatus] = {}
+
+    def _cfg(self) -> dict[str, Any]:
+        if isinstance(self.settings, dict):
+            value = self.settings.get("streamer_alerts") or {}
+            return value if isinstance(value, dict) else {}
+        if hasattr(self.settings, "get"):
+            value = self.settings.get("streamer_alerts") or {}
+            return value if isinstance(value, dict) else {}
+        return {}
+
+    def _watchers(self) -> list[dict[str, Any]]:
+        cfg = self._cfg()
+        watchers = cfg.get("watchers") or []
+        return [w for w in watchers if isinstance(w, dict)]
+
+    def add_watcher(self, platform: str, username: str, display_name: str | None = None,
+                    channel_id: str | None = None) -> dict[str, Any]:
+        platform = str(platform or "").strip().lower()
+        username = str(username or "").strip()
+        if not platform or not username:
+            raise ValueError("platform y username son obligatorios")
+        if platform not in {"twitch", "kick", "youtube", "tiktok"}:
+            raise ValueError("plataforma no soportada")
+        watcher = {
+            "platform": platform,
+            "username": username,
+            "display_name": (display_name or username).strip(),
+            "channel_id": (channel_id or "").strip(),
+        }
+        cfg = self._cfg()
+        existing = [item for item in self._watchers() if item.get("platform") == platform and item.get("username") == username]
+        if not existing:
+            watchers = self._watchers()
+            watchers.append(watcher)
+            cfg["watchers"] = watchers
+        self._save_cfg(cfg)
+        return watcher
+
+    def remove_watcher(self, platform: str, username: str) -> bool:
+        platform = str(platform or "").strip().lower()
+        username = str(username or "").strip()
+        cfg = self._cfg()
+        watchers = [w for w in self._watchers() if not (w.get("platform") == platform and w.get("username") == username)]
+        if len(watchers) == len(self._watchers()):
+            return False
+        cfg["watchers"] = watchers
+        self._save_cfg(cfg)
+        return True
+
+    def list_watchers(self) -> list[dict[str, Any]]:
+        return [dict(item) for item in self._watchers()]
+
+    def live_now(self) -> list[StreamerStatus]:
+        statuses: list[StreamerStatus] = []
+        for watcher in self._watchers():
+            status = self.check_watcher(watcher)
+            if status.is_live:
+                statuses.append(status)
+        return statuses
+
+    def check_watcher(self, watcher: dict[str, Any]) -> StreamerStatus:
+        platform = str(watcher.get("platform") or "").strip().lower()
+        username = str(watcher.get("username") or "").strip()
+        if not platform or not username:
+            return StreamerStatus(platform, username, False, status="misconfigured", note="falta username")
+        if platform == "twitch":
+            return self._check_twitch(username)
+        if platform == "kick":
+            return self._check_kick(username)
+        if platform == "youtube":
+            return self._check_youtube(watcher.get("channel_id") or username)
+        if platform == "tiktok":
+            return StreamerStatus(platform, username, False, status="unsupported",
+                                  note="TikTok no expone una API oficial para vigilar cuentas ajenas; requiere proveedor externo y hay que avisarlo claramente.")
+        return StreamerStatus(platform, username, False, status="unsupported", note="plataforma no soportada")
+
+    def poll(self) -> list[StreamerStatus]:
+        items: list[StreamerStatus] = []
+        for watcher in self._watchers():
+            status = self.check_watcher(watcher)
+            key = f"{status.platform}:{status.username}"
+            prev = self._cache.get(key)
+            if status.is_live and (prev is None or not prev.is_live):
+                message = f"{status.username} está en vivo en {status.platform}"
+                if status.title:
+                    message += f": {status.title}"
+                if status.url:
+                    message += f" — {status.url}"
+                self._notify(message)
+                self._speak(message)
+                items.append(status)
+            self._cache[key] = status
+        return items
+
+    def _save_cfg(self, cfg: dict[str, Any]) -> None:
+        if isinstance(self.settings, dict):
+            self.settings["streamer_alerts"] = cfg
+            return
+        if hasattr(self.settings, "set"):
+            self.settings.set("streamer_alerts", cfg)
+
+    def _credential(self, key: str) -> str | None:
+        try:
+            from aura.secrets import SecretStore
+            store = SecretStore()
+            ring = getattr(store, "_keyring", lambda: None)()
+            if ring is None:
+                return None
+            value = (ring.get_password("AURA Desktop", key) or "").strip()
+            return value or None
+        except Exception:
+            return None
+
+    def _check_twitch(self, username: str) -> StreamerStatus:
+        client_id = self._credential("twitch:client_id")
+        token = self._credential("twitch:access_token")
+        if not client_id or not token:
+            return StreamerStatus("twitch", username, False, status="not_configured",
+                                  note="Falta client_id o access_token en Credential Manager.")
+        try:
+            response = self._request(
+                "https://api.twitch.tv/helix/streams",
+                params={"user_login": username},
+                headers={
+                    "Client-ID": client_id,
+                    "Authorization": f"Bearer {token}",
+                },
+                timeout=15,
+            )
+            payload = response.json() if hasattr(response, "json") else {}
+            items = payload.get("data") or []
+            if not items:
+                return StreamerStatus("twitch", username, False, status="offline")
+            stream = items[0]
+            return StreamerStatus(
+                "twitch",
+                username,
+                True,
+                title=str(stream.get("title") or ""),
+                url=f"https://www.twitch.tv/{username}",
+                status="live",
+            )
+        except Exception as exc:  # pragma: no cover - network dependent
+            return StreamerStatus("twitch", username, False, status="error", note=str(exc))
+
+    def _check_kick(self, username: str) -> StreamerStatus:
+        token = self._credential("kick:access_token")
+        client_id = self._credential("kick:client_id")
+        if not client_id or not token:
+            return StreamerStatus("kick", username, False, status="not_configured",
+                                  note="Falta client_id o access_token en Credential Manager.")
+        try:
+            response = self._request(
+                "https://api.kick.com/public/v1/users",
+                params={"username": username},
+                headers={
+                    "Accept": "application/json",
+                    "Authorization": f"Bearer {token}",
+                    "X-Kick-Client-Id": client_id,
+                },
+                timeout=15,
+            )
+            payload = response.json() if hasattr(response, "json") else {}
+            data = payload.get("data") or {}
+            if not data:
+                return StreamerStatus("kick", username, False, status="offline")
+            if isinstance(data, list):
+                user = data[0] if data else {}
+            else:
+                user = data
+            live = bool(user.get("is_live") or user.get("livestream") or user.get("streaming"))
+            title = str((user.get("livestream") or {}).get("title") or user.get("title") or "")
+            return StreamerStatus(
+                "kick",
+                username,
+                live,
+                title=title,
+                url=f"https://kick.com/{username}",
+                status="live" if live else "offline",
+            )
+        except Exception as exc:  # pragma: no cover - network dependent
+            return StreamerStatus("kick", username, False, status="error", note=str(exc))
+
+    def _check_youtube(self, username_or_channel: str) -> StreamerStatus:
+        token = self._credential("integration:youtube")
+        if not token:
+            return StreamerStatus("youtube", username_or_channel, False, status="not_configured",
+                                  note="Se necesita un token OAuth de YouTube en Credential Manager.")
+        try:
+            response = self._request(
+                "https://www.googleapis.com/youtube/v3/search",
+                params={
+                    "part": "snippet",
+                    "channelId": username_or_channel,
+                    "eventType": "live",
+                    "type": "video",
+                    "maxResults": 1,
+                },
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=15,
+            )
+            payload = response.json() if hasattr(response, "json") else {}
+            items = payload.get("items") or []
+            if not items:
+                return StreamerStatus("youtube", username_or_channel, False, status="offline")
+            item = items[0]
+            title = item.get("snippet", {}).get("title") or ""
+            return StreamerStatus(
+                "youtube",
+                username_or_channel,
+                True,
+                title=title,
+                url=f"https://www.youtube.com/watch?v={item.get('id', {}).get('videoId', '')}",
+                status="live",
+            )
+        except Exception as exc:  # pragma: no cover - network dependent
+            return StreamerStatus("youtube", username_or_channel, False, status="error", note=str(exc))

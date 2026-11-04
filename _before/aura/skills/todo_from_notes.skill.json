@@ -1,0 +1,31 @@
+{
+  "name": "Todo desde notas",
+  "description": "Lee una nota y crea tareas accionables. Si Notion está conectado, crea la nota allí; también deja una copia en la memoria local SQLite. TickTick recibe la tarea con recordatorio. Siempre pide confirmación.",
+  "aliases": {
+    "es": ["tareas desde notas", "extrae tareas", "qué hacer de esto"],
+    "en": ["tasks from notes", "extract tasks", "to-do from notes"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "note_text": {
+        "type": "string",
+        "description": "Texto de la nota de donde extraer las tareas.",
+        "minLength": 5,
+        "maxLength": 20000
+      },
+      "target_language": {
+        "type": "string",
+        "description": "Idioma de las tareas; solo español o inglés.",
+        "enum": ["es", "en"]
+      }
+    },
+    "required": ["note_text"],
+    "additionalProperties": false
+  },
+  "risk_level": 1,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "timeout_seconds": 30,
+  "network_domains": []
+}

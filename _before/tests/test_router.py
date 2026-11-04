@@ -1,0 +1,527 @@
+import unittest
+
+from aura import router
+
+
+class RouterTests(unittest.TestCase):
+    def test_open_app_variants(self):
+        cases = {
+            "Aura, ábreme VS Code": "VS Code",
+            "aura abre discord": "discord",
+            "abre una ventana de Brave": "Brave",
+            "abre el navegador Brave": "Brave",
+            "abre la app de Brave": "Brave",
+            "ABRE el bloc de notas": "bloc de notas",
+            "open calculator": "calculator",
+            "ejecuta notepad": "notepad",
+            "corre spotify": "spotify",
+        }
+        for text, expected in cases.items():
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "open_app", text)
+            self.assertEqual(cmd.arg, expected, text)
+
+    def test_composite_open_goes_to_brain_instead_of_fast_path(self):
+        # regresion: "abre spotify y pon mi playlist" se amarraba como
+        # alias, no resolvía y el error solo salia en la ventana (que no
+        # estaba abierta) => la Aura se quedaba callada.
+        for text in ("abre spotify y pon mi playlist de programacion",
+                     "abre brave y muestra el clima",
+                     "abre spotify y luego reproduce rock",
+                     "abre chrome y despues dime las tareas"):
+            self.assertIsNone(router.route(text), text)
+
+    def test_alias_with_array_word_still_resolves(self):
+        # nombres que contienen 'y' suelto pero son una sola app
+        cmd = router.route("abre bloc de notas")
+        self.assertEqual(cmd.intent, "open_app")
+
+    def test_media_commands(self):
+        cases = {
+            "pausa": "pause",
+            "pausa la musica": "pause",
+            "dale play": "play",
+            "siguiente cancion": "next",
+            "pasa la pista": "next",
+            "anterior": "prev",
+            "sube el volumen": "volume_up",
+            "baja el volumen": "volume_down",
+            "silencia el volumen": "mute",
+            "deten la musica": "stop",
+        }
+        for text, kind in cases.items():
+            with self.subTest(text=text):
+                cmd = router.route(text)
+                self.assertIsNotNone(cmd, text)
+                self.assertEqual(cmd.intent, "media", text)
+                self.assertEqual(cmd.arg, kind, text)
+
+    def test_media_does_not_eat_phrase_with_extra(self):
+        self.assertIsNone(router.route("abre spotify y dale play"))
+
+    def test_close_app(self):
+        cmd = router.route("cierra spotify")
+        self.assertEqual((cmd.intent, cmd.arg), ("close_app", "spotify"))
+        cmd = router.route("cierra el bloc de notas")
+        self.assertEqual(cmd.intent, "close_app")
+        self.assertEqual(cmd.arg, "bloc de notas")
+        # secuencia de cierre de app => apagar/ejecutar bloquee? no, lock
+        cmd = router.route("cierra la sesion")
+        self.assertEqual(cmd.intent, "power_lock")
+
+    def test_open_folder_by_name(self):
+        cases = {
+            "abre descargas": "Downloads",
+            "abre mis descargas": "Downloads",
+            "abre el escritorio": "Desktop",
+            "abre la carpeta de imagenes": "Pictures",
+            "abre documentos": "Documents",
+            "abre mis videos": "Videos",
+        }
+        for text, folder in cases.items():
+            with self.subTest(text=text):
+                cmd = router.route(text)
+                self.assertIsNotNone(cmd, text)
+                self.assertEqual(cmd.intent, "open_folder", text)
+                self.assertEqual(cmd.arg, folder, text)
+
+    def test_unknown_app_falls_back_to_open_app(self):
+        # una dir no conocida sigue yendo al camino de siempre (su error
+        # honesto ya se HABLA desde este boot)
+        cmd = router.route("abre la app de desagos")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "open_app")
+        self.assertEqual(cmd.arg, "desagos")
+
+    def test_web_search_plain(self):
+        cmd = router.route("busca clima de hoy en google")
+        self.assertEqual(cmd.intent, "web_search")
+        self.assertEqual(cmd.arg, "clima de hoy")
+
+    def test_web_search_query_without_suffix(self):
+        cmd = router.route("busca precio del oro")
+        self.assertEqual(cmd.intent, "web_search")
+        self.assertEqual(cmd.arg, "precio del oro")
+
+    def test_web_search_query_without_suffix(self):
+        cmd = router.route("busca precio del oro")
+        self.assertEqual(cmd.intent, "web_search")
+        self.assertEqual(cmd.arg, "precio del oro")
+
+    def test_web_search_skips_local_tasks(self):
+        self.assertIsNone(
+            router.route("busca esa tarea en mis tareas"))
+
+    def test_research_still_wins_on_full_phrases(self):
+        cmd = router.route("busca en internet sobre el clima de hoy")
+        self.assertEqual(cmd.intent, "research")
+
+    def test_play_music_routes_to_search(self):
+        cases = {
+            "pon blinding lights": "blinding lights",
+            "pon mi playlist coding session": "coding session",
+            "ponme la playlist de code": "code",
+            "reproduce bad bunny": "bad bunny",
+            "escucha la cancion gasolina": "gasolina",
+            "dale play a la cancion animals": "animals",
+            "pon la lista de gym": "gym",
+        }
+        for text, q in cases.items():
+            with self.subTest(text=text):
+                cmd = router.route(text)
+                self.assertIsNotNone(cmd, text)
+                self.assertEqual(cmd.intent, "play_music", text)
+                self.assertEqual(cmd.arg, q, text)
+
+    def test_play_music_marks_playlist_requests(self):
+        """AURA tiene que saber si pides una PLAYLIST o una CANCION."""
+        playlists = ("pon mi playlist coding session", "pon la lista de gym",
+                     "ponme el album rock en español")
+        for text in playlists:
+            with self.subTest(text=text):
+                cmd = router.route(text)
+                self.assertEqual(cmd.intent, "play_music")
+                self.assertEqual(cmd.slots.get("kind"), "playlist", text)
+        songs = ("pon blinding lights", "escucha la cancion gasolina",
+                 "reproduce bad bunny")
+        for text in songs:
+            with self.subTest(text=text):
+                cmd = router.route(text)
+                self.assertEqual(cmd.intent, "play_music")
+                self.assertEqual(cmd.slots.get("kind"), "song", text)
+
+    def test_favorites_commands_route_to_spotify(self):
+        """'agrega la playlist X a mis favoritos' -> spotify_favorite.
+
+        El router pasa el texto tal cual; el app deduce el tipo (playlist,
+        cancion, podcast...) y las palabras de busqueda.
+        """
+        cases = {
+            "agrega la playlist cumbia vieja a mis favoritos":
+                "la playlist cumbia vieja",
+            "guarda la cancion gasolina en mi me gusta": "la cancion gasolina",
+            "agrega el podcast joe rogan a mi biblioteca": "el podcast joe rogan",
+        }
+        for text, query in cases.items():
+            with self.subTest(text=text):
+                cmd = router.route(text)
+                self.assertIsNotNone(cmd, text)
+                self.assertEqual(cmd.intent, "spotify_favorite", text)
+                self.assertEqual(cmd.arg, query, text)
+                self.assertEqual(cmd.slots.get("action"), "add", text)
+        remove = router.route("quita la playlist cumbia de mis favoritos")
+        self.assertEqual(remove.intent, "spotify_favorite")
+        self.assertEqual(remove.slots.get("action"), "remove")
+
+    def test_spotify_search_routes_to_spotify(self):
+        """'busca la playlist X' -> spotify_search (no al navegador)."""
+        cmd = router.route("busca la playlist reggaeton")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "spotify_search")
+        self.assertIn("reggaeton", cmd.arg)
+        cmd = router.route("busca joe rogan en spotify")
+        self.assertEqual(cmd.intent, "spotify_search")
+
+    def test_otros_buscas_siguen_being_web_search(self):
+        cmd = router.route("busca el clima de hoy")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "web_search")
+
+    def test_play_music_guards_do_not_hijack_other_intents(self):
+        self.assertEqual(
+            router.route("pon la voz kokoro").intent, "set_voice_engine")
+        self.assertEqual(router.route("sube el volumen").intent, "media")
+        self.assertEqual(router.route("muéstrame la lista de tareas").intent,
+                         "list_tasks")
+        self.assertIsNone(router.route("ponme el gym en mis tareas"))
+
+    def test_screen_ask_routes_question(self):
+        cases = {
+            "mira mi pantalla y dime para que camino tengo que ir":
+                "para que camino tengo que ir",
+            "mira la pantalla y como arreglo este error":
+                "como arreglo este error",
+            "mirame la pantalla, porque falla el build":
+                "porque falla el build",
+        }
+        for text, q in cases.items():
+            with self.subTest(text=text):
+                cmd = router.route(text)
+                self.assertIsNotNone(cmd, text)
+                self.assertEqual(cmd.intent, "screen_ask", text)
+                self.assertEqual(cmd.arg, q, text)
+
+    def test_screen_ask_does_not_eat_simple_look(self):
+        self.assertEqual(router.route("mira mi pantalla").intent,
+                         "screen_look")
+        self.assertEqual(router.route(
+            "mira mi pantalla en vivo").intent, "screen_watch")
+
+    def test_screen_look_still_works(self):
+        self.assertEqual(router.route("que ves ahora").intent, "screen_look")
+
+    def test_list_tasks(self):
+        cases = ["aura, muéstrame mis tareas pendientes",
+                 "mis tareas pendientes", "lista de tareas",
+                 "tareas pendientes", "ver pendientes",
+                 "mis tareas", "que tengo pendiente",
+                 "enséname las tareas", "show my tasks"]
+        for text in cases:
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "list_tasks", text)
+
+    def test_lister_does_not_bite_other_stuff(self):
+        self.assertIsNone(router.route("muestra el clima de hoy"))
+
+    def test_complete_task(self):
+        cases = {
+            "aura completa Python practice": "Python practice",
+            "ya terminé la práctica": "práctica",
+            "ya he terminado la práctica": "práctica",
+            "marca gimnasio como completada": "gimnasio",
+            "he terminado tarea de tests": "tarea de tests",
+            "termine la tesis": "tesis",
+            "done with homework": "homework",
+            "complete essay": "essay",
+        }
+        for text, expected in cases.items():
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "complete_task", text)
+            self.assertEqual(cmd.arg, expected, text)
+
+    def test_create_task(self):
+        cases = {
+            "agregar probar la integración de Vyncs mañana a las 2 PM":
+                "probar la integración de Vyncs mañana a las 2 PM",
+            "aura agrega leche a mis tareas": "leche",
+            "añade llamar a ana": "llamar a ana",
+            "recuérdame comprar pan mañana a las 6":
+                "comprar pan mañana a las 6",
+            "apunta fiesta de pablo el viernes": "fiesta de pablo el viernes",
+            "crea tarea TFG entrega el lunes": "TFG entrega el lunes",
+            "add task buy milk": "buy milk",
+        }
+        for text, expected in cases.items():
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "create_task", text)
+            self.assertEqual(cmd.arg, expected, text)
+
+    def test_reschedule_task(self):
+        cases = {
+            "pasa la tarea de Wisp para el domingo": ("Wisp", "el domingo"),
+            "mueve gym para mañana": ("gym", "mañana"),
+            "pasa compra de pan para el viernes": ("compra de pan", "el viernes"),
+            "posterga la práctica hasta el 20": ("práctica", "el 20"),
+        }
+        for text, (target, due) in cases.items():
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "reschedule_task", text)
+            self.assertEqual(cmd.arg, target, text)
+            self.assertEqual(cmd.slots["due_raw"], due, text)
+
+    def test_sync_now(self):
+        for text in ("aura sincroniza ahora", "sincroniza", "sync now"):
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "sync_now", text)
+
+    def test_mute(self):
+        self.assertEqual(router.route("aura mute").arg, "on")
+        self.assertEqual(router.route("silenciate").arg, "on")
+        self.assertEqual(router.route("unmute").arg, "off")
+        self.assertEqual(router.route("hablame").arg, "off")
+
+    def test_help_and_greeting(self):
+        self.assertEqual(router.route("aura ayuda").intent, "help")
+        self.assertEqual(router.route("aura, qué puedes hacer").intent, "help")
+        self.assertEqual(router.route("aura hola").intent, "greet")
+        self.assertEqual(router.route("buenos días").intent, "greet")
+
+    def test_unknown_needs_llm(self):
+        for text in ("aura, que tal el weather mañana?",
+                     "cuál es la capital de mongolia",
+                     "resume mi dia en resumen",
+                     "tengo que ir al medico mañana"):  # casual remark
+            self.assertIsNone(router.route(text), text)
+
+    def test_empty_input(self):
+        for text in ("", "aura", "aura,"):
+            self.assertIsNone(router.route(text))
+
+
+class ScreenAndGrantRoutingTests(unittest.TestCase):
+    def _intent(self, text):
+        cmd = router.route(text)
+        self.assertIsNotNone(cmd, text)
+        return cmd
+
+    def test_grant_commands(self):
+        self.assertEqual(
+            self._intent("permite abrir todo").arg, "open_apps_full")
+        self.assertEqual(
+            self._intent("permiteme abrir cualquier cosa").arg,
+            "open_apps_full")
+        self.assertEqual(
+            self._intent("dame permiso de abrir todo").arg, "open_apps_full")
+        self.assertEqual(
+            self._intent("permite ver mi pantalla").arg, "screen_vision")
+        self.assertEqual(
+            self._intent("permite mirar pantalla en vivo").arg,
+            "screen_watch")
+
+    def test_grant_single_app(self):
+        self.assertEqual(self._intent("permite abrir spotify").intent,
+                         "grant_app")
+        self.assertEqual(self._intent("permite abrir spotify").arg, "spotify")
+
+    def test_look_and_watch_commands(self):
+        self.assertEqual(self._intent("mira mi pantalla").intent, "screen_look")
+        self.assertEqual(self._intent("qué ves").intent, "screen_look")
+        self.assertEqual(
+            self._intent("mira mi pantalla en vivo").intent, "screen_watch")
+        self.assertEqual(
+            self._intent("vigila mi pantalla").intent, "screen_watch")
+
+    def test_stop_watching(self):
+        self.assertEqual(self._intent("deja de mirar").intent, "screen_stop")
+        self.assertEqual(
+            self._intent("deja de mirar mi pantalla").intent, "screen_stop")
+
+    def test_grants_status(self):
+        self.assertEqual(self._intent("estado de permisos").intent,
+                         "grants_status")
+        self.assertEqual(self._intent("ver permisos").intent, "grants_status")
+
+    def test_revoke_routes_as_revoke(self):
+        self.assertEqual(self._intent("revoca todo").intent, "revoke")
+        self.assertEqual(
+            self._intent("revoca ver pantalla").intent, "revoke")
+
+    def test_look_does_not_steal_task_words(self):
+        # 'ver pendientes' sigue siendo tareas, no permisos
+        cmd = router.route("ver pendientes")
+        self.assertEqual(cmd.intent, "list_tasks")
+
+    def test_unrelated_grant_text_stays_none(self):
+        # sin verbo Alguno de permiso, no abre la puerta: sigue al cerebro
+        self.assertIsNone(router.route("pantalla"))
+
+
+class SmalltalkPowerAndResearchTests(unittest.TestCase):
+    def _intent(self, text):
+        cmd = router.route(text)
+        self.assertIsNotNone(cmd, text)
+        return cmd
+
+    def test_smalltalk_is_local(self):
+        for text in ("como estas", "¿cómo estás?", "qué tal",
+                     "como andas", "how are you"):
+            self.assertEqual(self._intent(text).intent, "how_are_you", text)
+        for text in ("quien eres", "¿quién eres?", "que eres", "eres una ia"):
+            self.assertEqual(self._intent(text).intent, "who_are_you", text)
+
+    def test_power_off_variants_and_delay(self):
+        for text in ("apaga mi pc", "apaga el pc", "apagame la computadora",
+                     "shut down the computer", "turn off my computer"):
+            self.assertEqual(self._intent(text).intent, "power_off", text)
+        self.assertIsNone(router.route("apaga mi pc en 5 minutos"))
+        self.assertEqual(self._intent("apaga mi pc ya").slots, {})
+
+    def test_power_confirm_cancel_lock(self):
+        self.assertEqual(self._intent("confirmo el apagado").intent,
+                         "power_confirm")
+        self.assertEqual(self._intent("cancela el apagado").intent,
+                         "power_cancel")
+        self.assertEqual(self._intent("bloquea el pc").intent, "power_lock")
+        self.assertEqual(self._intent("bloqueame la pantalla").intent,
+                         "power_lock")
+        self.assertEqual(self._intent("reinicia la pc").intent,
+                         "power_restart")
+        self.assertEqual(self._intent("suspende mi equipo").intent,
+                         "power_sleep")
+        self.assertEqual(self._intent("cancela").intent,
+                         "power_cancel")
+
+    def test_power_phrases_that_are_not_pc_stay_none(self):
+        # 'apaga la musica' / 'apagate' no tocan el PC: van al cerebro
+        self.assertIsNone(router.route("apaga la musica"))
+        self.assertIsNone(router.route("apagate"))
+
+    def test_research_extracts_topic(self):
+        cmd = self._intent("investiga sobre el pulso de europa")
+        self.assertEqual(cmd.intent, "research")
+        self.assertEqual(cmd.arg, "el pulso de europa")
+        cmd = self._intent("googlea cuantos habitantes tiene RD")
+        self.assertEqual(cmd.intent, "research")
+        self.assertEqual(cmd.arg, "cuantos habitantes tiene RD")
+        cmd = self._intent("buscame en internet precios de GPU 2026")
+        self.assertEqual(cmd.intent, "research")
+
+    def test_bare_research_verb_goes_to_brain(self):
+        # 'investiga' a secas no es un tema: el cerebro responde
+        self.assertIsNone(router.route("investiga"))
+        self.assertIsNone(router.route("como investigo"))
+
+
+class NotionCaptureRoutingTests(unittest.TestCase):
+    """'Apunta en Notion' es una NOTA, no una tarea local con ese titulo."""
+
+    def test_note_phrases_route_to_notion_note(self):
+        cases = {
+            "apunta en notion: idea para Vyncs": "idea para Vyncs",
+            "anota esto en mi notion comprar café": "comprar café",
+            "me gustaría que anotes en notion la idea del logo":
+                "la idea del logo",
+            "quiero que apuntes esto en notion la reunión del lunes":
+                "la reunión del lunes",
+            "guarda en Notion el enlace de la reunión":
+                "el enlace de la reunión",
+        }
+        for text, expected in cases.items():
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "notion_note", text)
+            self.assertEqual(cmd.arg, expected, text)
+
+    def test_bare_note_phrase_still_routes_and_asks_for_text(self):
+        cmd = router.route("apunta en notion")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "notion_note")
+        self.assertEqual(cmd.arg, "")
+
+    def test_notion_notes_page_command(self):
+        cmd = router.route("notion pagina https://www.notion.so/Notas-"
+                           "1234567890abcdef1234567890abcdef")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "notion_page")
+        self.assertIn("notion.so", cmd.arg)
+
+    def test_plain_apunta_is_still_a_local_task(self):
+        cmd = router.route("apunta comprar pan")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "create_task")
+        self.assertEqual(cmd.arg, "comprar pan")
+
+    def test_reminder_still_creates_a_task_with_time(self):
+        cmd = router.route("recuérdame llamar al banco mañana a las 9")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "create_task")
+        self.assertIn("mañana a las 9", cmd.arg)
+
+
+class WorkSessionRoutingTests(unittest.TestCase):
+    """Modo trabajo / cierre de jornada: flexibles pero sin robar comandos."""
+
+    def test_work_start_variants(self):
+        for text in (
+                "es hora de trabajar", "Es hora de trabajar bro",
+                "ya es hora de trabajar", "hora de trabajar",
+                "a trabajar", "vamos a trabajar", "vamonos a trabajar",
+                "modo trabajo", "Modo Trabajo, ya", "ponme en modo trabajo",
+                "activar modo de trabajo", "modo enfoque",
+                "modo concentración", "modo focus", "deep work mode",
+                "a chambear", "es hora de chambear", "manos a la obra",
+                "time to work"):
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "work_mode", text)
+
+    def test_wrap_up_variants(self):
+        for text in (
+                "finalizar tarea", "finaliza la tarea",
+                "finalizar la tarea", "cerrar el día", "cerremos el dia",
+                "cierra todo", "ciérrame todo",
+                "cierra todo lo que tengo abierto",
+                "cierra todo lo que tenga abierto",
+                "ya terminé por hoy", "terminar por hoy",
+                "modo cierre", "cerrar la sesión de trabajo",
+                "finalizar la jornada"):
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "wrap_up", text)
+
+    def test_close_one_app_is_still_close_app(self):
+        for text in ("cierra spotify", "cierra el bloc de notas",
+                     "mata discord"):
+            cmd = router.route(text)
+            self.assertIsNotNone(cmd, text)
+            self.assertEqual(cmd.intent, "close_app", text)
+
+    def test_completing_a_real_task_is_not_wrap_up(self):
+        cmd = router.route("terminé de arreglar el bug")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "complete_task")
+        self.assertEqual(cmd.arg, "arreglar el bug")
+
+    def test_power_lock_phrase_is_not_wrap_up(self):
+        self.assertEqual(router.route("cierra la sesion").intent,
+                         "power_lock")
+
+
+if __name__ == "__main__":
+    unittest.main()

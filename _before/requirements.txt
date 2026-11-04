@@ -1,0 +1,49 @@
+# AURA Desktop runtime dependencies (Python 3.12).
+# Justification (README.md §dependencies):
+# - pystray  : tray icon + menu (pure ctypes on Windows; ~0 idle cost)
+# - pillow   : needed by pystray to build the icon image programmatically
+# tzdata : zoneinfo needs a tz database on Windows (America/Santo_Domingo)
+# pyttsx3: SAPI5 TTS via comtypes (Spanish voice discovery, hot init ~0.6 s);
+#          imported lazily inside the TTS thread only when speech is used.
+# keyring : Windows Credential Manager storage for LLM API keys (never files);
+#           imported lazily on the first secret/status command.
+pystray==0.19.5
+pillow==10.4.0
+requests==2.32.3
+tzdata==2025.2
+pyttsx3==2.99
+keyring==25.7.0
+# STT (voz -> texto): reconocimiento de micrófono, importado lazy en stt.py.
+SpeechRecognition==3.17.0
+pyaudio==0.2.14
+# Ventana de la barra flotante: AHORA NATIVA (PySide6/Qt Widgets,
+# aura/qbar.py) — pywebview/WebView2 fue ELIMINADO del proyecto (sin
+# msedgewebview2.exe). PySide6 vive mas abajo (overlay + barra).
+# Voz neuronal (edge-tts) y animacion de audio, todo importado lazy:
+# - edge-tts    : voces neuronales de Microsoft (gratis, necesita internet)
+# - miniaudio   : decodifica el mp3 de edge-tts sin ffmpeg
+# - numpy       : FFT del audio que suena (aura/audio_analyzer.py)
+# - sounddevice : reproduccion continua frase a frase
+# - PySide6     : overlay transparente sin ventana (aura/overlay_visualizer.py)
+edge-tts>=6.1.9
+miniaudio>=1.59
+numpy>=1.26
+sounddevice>=0.4.6
+PySide6>=6.6
+# Piper (voz local OFFLINE del todo, opcional): motor + un modelo descargado
+# con scripts/setup_piper.py (voice es_MX-ald-medium, ~60 MB). Solo se carga
+# si eliges 'tts_engine': 'piper' en settings.json; sin el paquete el aviso
+# es honesto y el resto del pipeline sigue funcionando.
+piper-tts>=1.7
+# Spotify: UI Automation del cliente de escritorio (aura/spotify_uia.py).
+# - pywinauto: solo la parte UIA (ctypes sobre UIAutomationCore) para
+#   encontrar y pulsar el boton REAL "Play <playlist>" de la ventana de
+#   Spotify. Es OPCIONAL: sin el, AURA sigue usando la URI + la sesion
+#   multimedia y lo reporta honesto. Se importa lazy, solo cuando la
+#   automatizacion esta activada en Ajustes.
+# - winsdk    : la sesion multimedia de Windows (que esta sonando, play,
+#   pausa, siguiente) — la misma que usa la UI de volumen.
+pywinauto>=0.6.9
+# Pin al beta EXISTENTE: winsdk no tiene release estable alguno (solo
+# 1.0.0b*); el >= hacia fallar cualquier instalacion nueva (CI/0.1).
+winsdk==1.0.0b10

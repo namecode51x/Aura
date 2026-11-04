@@ -1,0 +1,19 @@
+{
+  "name": "Re-indexar tus carpetas",
+  "description": "Actualiza el índice local de las carpetas que aprobaste: indexa archivos nuevos, actualiza los cambiados y borra los que ya no existen. Solo funciona cuando tú lo pides; no extrae nada de antemano ni vigila carpetas en el fondo.",
+  "aliases": {
+    "es": ["re-indexa", "actualiza el índice", "reindexa mis archivos"],
+    "en": ["reindex local knowledge", "update the index"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 120,
+  "network_domains": []
+}

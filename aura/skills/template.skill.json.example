@@ -21,6 +21,7 @@
   "risk_level": 0,
   "required_permissions": [],
   "confirmation_required": false,
+  "confirmation_locked": false,
   "timeout_seconds": 5,
   "network_domains": []
 }

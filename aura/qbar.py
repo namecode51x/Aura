@@ -323,17 +323,51 @@ SETTINGS_COMMANDS = frozenset({
     "/configuracion", "/preferencias",
 })
 
+OVERLAY_COLOR_PALETTE = (
+    ("Ámbar original", "#FFB25B"),
+    ("Azul", "#4D9DE0"),
+    ("Turquesa", "#45D6C5"),
+    ("Violeta", "#9B7BFF"),
+    ("Rosa", "#F27AA5"),
+    ("Verde", "#62C88A"),
+)
+
 SETTINGS_ITEMS: tuple[dict, ...] = (
-    {"group": "General"},
+    {"group": "General", "category": "General"},
+    {"key": "advanced_mode_enabled",
+     "label": "Modo avanzado (PowerShell con revisión y confirmación)",
+     "type": "toggle"},
+    {"key": "autostart", "label": "Iniciar Aura con Windows",
+     "type": "toggle"},
     {"key": "bar_width", "label": "Ancho de la barra",
      "type": "number", "min": BAR_W_MIN, "max": BAR_W_MAX, "step": 20},
     {"key": "power_commands_enabled", "label": "Comandos de energia",
      "type": "toggle"},
     {"key": "llm_streaming", "label": "Respuesta en vivo (streaming)",
      "type": "toggle"},
-    {"group": "Voz y audio"},
+    {"group": "Voz y audio", "category": "Voz y orbe"},
     {"key": "tts_engine", "label": "Motor de voz",
-     "type": "choice", "options": ("edge", "sapi", "kokoro")},
+     "type": "choice",
+     "options": ("edge", "sapi", "kokoro", "elevenlabs", "openai", "piper"),
+     "option_labels": ("Neuronal Edge", "Voz de Windows", "Kokoro local",
+                       "ElevenLabs", "OpenAI", "Piper local")},
+    {"key": "overlay_color", "label": "Color del orbe",
+     "type": "color_palette"},
+    {"key": "edge_voice", "label": "Modelo de voz (Edge)",
+     "type": "choice",
+     "options": ("", "es-MX-DaliaNeural", "es-ES-ElviraNeural",
+                 "es-CL-CatalinaNeural", "es-DO-RamonaNeural",
+                 "es-MX-JorgeNeural", "es-ES-AlvaroNeural",
+                 "es-CL-LorenzoNeural", "es-DO-EmilioNeural"),
+     "option_labels": ("Automático", "Dalia (México)", "Elvira (España)",
+                       "Catalina (Chile)", "Ramona (Rep. Dominicana)",
+                       "Jorge (México)", "Álvaro (España)",
+                       "Lorenzo (Chile)", "Emilio (Rep. Dominicana)")},
+    {"key": "edge_speed", "label": "Velocidad de voz",
+     "type": "number", "min": 0.5, "max": 2.0, "step": 0.05,
+     "decimals": 2},
+    {"key": "edge_pitch", "label": "Tono de voz",
+     "type": "number", "min": -50, "max": 50, "step": 1},
     {"key": "tts_volume", "label": "Volumen de la voz", "type": "number",
      "min": 0.0, "max": 1.0, "step": 0.05, "decimals": 2},
     {"key": "tts_warmup", "label": "Cargar la voz al arrancar",
@@ -342,18 +376,32 @@ SETTINGS_ITEMS: tuple[dict, ...] = (
      "type": "toggle", "restart": True},
     {"key": "overlay_style", "label": "Estilo del halo",
      "type": "choice", "options": ("waveform", "orb"), "restart": True},
+    {"key": "overlay_position", "label": "Posicion del halo",
+     "type": "choice",
+     "options": ("center", "taskbar", "left", "right", "top-left",
+                 "top-right", "bottom-left", "bottom-right"),
+     "option_labels": ("Centro de pantalla", "Barra de tareas",
+                       "Izquierda", "Derecha", "Arriba izquierda",
+                       "Arriba derecha", "Abajo izquierda",
+                       "Abajo derecha")},
+    {"key": "overlay_screen", "label": "Pantalla del halo",
+     "type": "choice", "options": ("primary", "cursor"),
+     "option_labels": ("Pantalla principal", "Pantalla del cursor")},
     {"key": "connection_wave_enabled", "label": "Onda de conexion al iniciar",
      "type": "toggle", "restart": True},
     {"key": "connection_wave_sound", "label": "Sonido de la onda",
      "type": "toggle", "restart": True},
-    {"group": "Microfono"},
+    {"group": "Microfono", "category": "Micrófono"},
     {"key": "push_to_talk_enabled", "label": "Push to talk (mantener)",
      "type": "toggle"},
     {"key": "voice_input_mode", "label": "Modo de entrada",
      "type": "choice", "options": ("off", "push_to_talk", "wake_word")},
     {"key": "voice_hotkey", "label": "Atajo del microfono", "type": "text",
      "restart": True},
-    {"group": "Spotify"},
+    {"group": "Integraciones", "category": "Integraciones"},
+    {"key": "integrations", "sub": "open",
+     "label": "Conectar o administrar Notion y TickTick",
+     "type": "action"},
     {"key": "spotify_integration_enabled", "label": "Integracion de Spotify",
      "type": "toggle"},
     {"key": "spotify_ui_automation",
@@ -363,7 +411,34 @@ SETTINGS_ITEMS: tuple[dict, ...] = (
      "type": "choice", "options": ("simple", "play", "user")},
     {"key": "spotify_user", "label": "Usuario de Spotify (sesgo de busqueda)",
      "type": "text"},
-    {"group": "Aura proactiva (apagada por defecto)"},
+    {"group": "Perfil y personalidad de Aura", "category": "Perfil"},
+    {"key": "profile", "sub": "name", "label": "Mi nombre",
+     "type": "text"},
+    {"key": "profile", "sub": "address_style", "label": "Trato preferido",
+     "type": "choice", "options": ("sir", "sir_name", "mixed", "name"),
+     "option_labels": ("Señor", "Señor + nombre", "Mixto", "Solo nombre")},
+    {"key": "profile", "sub": "formality", "label": "Formalidad (1–5)",
+     "type": "number", "min": 1, "max": 5, "step": 1},
+    {"key": "profile", "sub": "humor", "label": "Humor y sarcasmo (0–5)",
+     "type": "number", "min": 0, "max": 5, "step": 1},
+    {"key": "profile", "sub": "proactivity", "label": "Proactividad (0–4)",
+     "type": "number", "min": 0, "max": 4, "step": 1},
+    {"key": "profile", "sub": "response_length",
+     "label": "Longitud de respuesta", "type": "choice",
+     "options": ("very_brief", "normal", "detailed"),
+     "option_labels": ("Muy breve", "Normal", "Detallada")},
+    {"key": "profile", "sub": "personality_enabled",
+     "label": "Personalidad configurable activada", "type": "toggle"},
+    {"key": "profile", "sub": "quiet_hours_enabled",
+     "label": "Horario silencioso", "type": "toggle"},
+    {"key": "profile", "sub": "quiet_hours_start",
+     "label": "Silencio desde (HH:MM)", "type": "text"},
+    {"key": "profile", "sub": "quiet_hours_end",
+     "label": "Silencio hasta (HH:MM)", "type": "text"},
+    {"key": "profile", "sub": "reset",
+     "label": "Restablecer perfil", "type": "action"},
+    {"group": "Aura proactiva (apagada por defecto)",
+     "category": "Proactividad"},
     {"key": "proactive", "sub": "enabled",
      "label": "Hablar sin que me hables (avisos)", "type": "toggle"},
     {"key": "proactive", "sub": "talkativeness",
@@ -388,12 +463,6 @@ SETTINGS_ITEMS: tuple[dict, ...] = (
      "label": "Sonido suave antes de hablar", "type": "toggle"},
     {"key": "proactive", "sub": "fullscreen_suppression",
      "label": "Callarme en pantalla completa/juegos", "type": "toggle"},
-    {"key": "proactive", "sub": "quiet_hours.enabled",
-     "label": "Horas de silencio", "type": "toggle"},
-    {"key": "proactive", "sub": "quiet_hours.start",
-     "label": "Silencio desde (HH:MM)", "type": "text"},
-    {"key": "proactive", "sub": "quiet_hours.end",
-     "label": "Silencio hasta (HH:MM)", "type": "text"},
     {"key": "proactive", "sub": "triggers.reminders.enabled",
      "label": "Recordatorios y vencimientos", "type": "toggle"},
     {"key": "proactive", "sub": "triggers.reminders.speak",
@@ -436,11 +505,11 @@ SETTINGS_ITEMS: tuple[dict, ...] = (
      "min": 10, "max": 120, "step": 5},
     {"key": "proactive", "sub": "test",
      "label": "Probar aviso proactivo", "type": "action"},
-    {"group": "Narración del trabajo"},
+    {"group": "Narración del trabajo", "category": "Proactividad"},
     {"key": "narration", "sub": "verbosity",
      "label": "Cuánto narro lo que hago", "type": "choice",
      "options": ("silent", "minimal", "normal", "chatty")},
-    {"group": "Seguridad"},
+    {"group": "Seguridad y permisos", "category": "Seguridad"},
     {"key": "hotkey", "label": "Atajo de la barra", "type": "text",
      "restart": True},
     {"key": "stop_hotkey", "label": "Atajo de emergencia (para todo)",
@@ -452,6 +521,18 @@ SETTINGS_ITEMS: tuple[dict, ...] = (
     {"key": "grants", "sub": "screen_watch",
      "label": "Modo vigia (mirar la pantalla de vez en cuando)",
      "type": "toggle"},
+)
+
+SETTINGS_CATEGORIES = (
+    ("General", "Tema y opciones"),
+    ("Habilidades", "Skills, alias y servicios"),
+    ("Actividad", "Historial de acciones"),
+    ("Voz y orbe", "Voz y posición"),
+    ("Micrófono", "Entrada de voz"),
+    ("Integraciones", "Notion y TickTick"),
+    ("Perfil", "Trato y estilo"),
+    ("Proactividad", "Avisos y tareas"),
+    ("Seguridad", "Permisos"),
 )
 
 
@@ -474,12 +555,16 @@ def filter_settings(items: tuple[dict, ...] = SETTINGS_ITEMS,
         return [item["key"] for item in items if "key" in item]
     visible: list[str] = []
     group = ""
+    category = ""
     for item in items:
         if "group" in item:
             group = item["group"]
+            category = item.get("category") or ""
             continue
-        haystack = norm(" ".join((item.get("label") or "", item["key"],
-                                 item.get("sub") or "", group)))
+        parts = (item.get("label") or "", item["key"],
+                 item.get("sub") or "", group, category,
+                 " ".join(item.get("option_labels") or ()))
+        haystack = norm(" ".join(parts))
         if all(t in haystack for t in tokens):
             visible.append(item["key"])
     return visible
@@ -529,7 +614,7 @@ def build_bar_window(anim_ms: int | None = None,
                                QPixmap, QRadialGradient, QTextCursor,
                                QTextOption)
     from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox,
-                                   QFrame, QHBoxLayout, QLabel, QLineEdit,
+                                   QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                    QPushButton, QScrollArea, QSizePolicy,
                                    QSpinBox, QTextEdit, QVBoxLayout, QWidget)
 
@@ -685,11 +770,31 @@ def build_bar_window(anim_ms: int | None = None,
         re-nunca lanza: si persistir falla, el panel sigue vivo.
         """
 
-        def __init__(self, get_setting, on_change, parent=None) -> None:
+        def __init__(self, get_setting, on_change, parent=None,
+                     on_back=None, get_skill_catalog=None,
+                     get_activity=None) -> None:
             super().__init__(parent)
             self._get = get_setting
             self._on_change = on_change
+            self._on_back = on_back
+            self._get_skill_catalog = get_skill_catalog
+            self._get_activity = get_activity
+            self._active_category: str | None = None
+            self._query = ""
+            self._category_buttons: dict[str, QPushButton] = {}
             self._rows: list[dict] = []     # {match, key, frame, refresh}
+            self._activity_widgets: list[tuple[QLabel, QLabel]] = []
+            self._skill_controls: dict[str, tuple[QCheckBox, QCheckBox | None]] = {}
+            self._skills_built = False
+            self._activity_built = False
+            self._built_categories: set[str] = set()
+            self._alias_labels: list[QLabel] = []
+            self._alias_delete_choice: QComboBox | None = None
+            self._alias_list_layout: QVBoxLayout | None = None
+            self._alias_feedback: QLabel | None = None
+            self._credential_status_labels: dict[str, QLabel] = {}
+            self._credential_fields: dict[str, QLineEdit] = {}
+            self._twitch_fields: tuple[QLineEdit, QLineEdit] | None = None
             self.setWidgetResizable(True)
             self.setFrameShape(QScrollArea.Shape.NoFrame)
             self.setHorizontalScrollBarPolicy(
@@ -704,8 +809,80 @@ def build_bar_window(anim_ms: int | None = None,
             self._layout = QVBoxLayout(self._content)
             self._layout.setContentsMargins(4, 2, 6, 8)
             self._layout.setSpacing(3)
-            self._build_rows()
+            self._navigation = QWidget(self._content)
+            navigation_layout = QVBoxLayout(self._navigation)
+            navigation_layout.setContentsMargins(0, 0, 0, 4)
+            navigation_layout.setSpacing(5)
+            self._back_button = QPushButton("← Todas las categorías",
+                                            self._navigation)
+            self._back_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._back_button.setStyleSheet(
+                "QPushButton { color: #F2C48B; background: transparent;"
+                " border: none; text-align: left; padding: 3px 4px; }"
+                "QPushButton:hover { color: #FFE0B4; }")
+            self._back_button.clicked.connect(self._back_to_categories)
+            navigation_layout.addWidget(self._back_button)
+            self._menu = QWidget(self._navigation)
+            menu_layout = QGridLayout(self._menu)
+            menu_layout.setContentsMargins(0, 0, 0, 0)
+            menu_layout.setSpacing(5)
+            menu_layout.setColumnStretch(0, 1)
+            menu_layout.setColumnStretch(1, 1)
+            for index, (category, description) in enumerate(
+                    SETTINGS_CATEGORIES):
+                button = QPushButton(
+                    f"{category}\n{description}", self._menu)
+                button.setCursor(Qt.CursorShape.PointingHandCursor)
+                button.setMinimumHeight(49)
+                button.setMinimumWidth(0)
+                button.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                     QSizePolicy.Policy.Fixed)
+                button.setStyleSheet(
+                    "QPushButton { color: #EDEEF2; background:"
+                    " rgba(255,255,255,12); border: 1px solid"
+                    " rgba(255,255,255,26); border-radius: 7px;"
+                    " padding: 6px 8px; text-align: left;"
+                    " font-size: 11px; }"
+                    "QPushButton:hover { background: rgba(242,179,107,24);"
+                    " border-color: rgba(242,179,107,90); }")
+                button.clicked.connect(
+                    lambda _checked=False, value=category:
+                    self.select_category(value))
+                menu_layout.addWidget(button, index // 2, index % 2)
+                self._category_buttons[category] = button
+            navigation_layout.addWidget(self._menu)
+            self._layout.addWidget(self._navigation)
             self.setWidget(self._content)
+
+        def resizeEvent(self, event) -> None:
+            super().resizeEvent(event)
+            self._content.setFixedWidth(max(1, self.viewport().width()))
+
+        def _back_to_categories(self) -> None:
+            self.select_category(None)
+            if self._on_back is not None:
+                self._on_back()
+            else:
+                self.filter("")
+
+        def select_category(self, category: str | None) -> None:
+            self._active_category = (
+                category if any(name == category
+                                for name, _ in SETTINGS_CATEGORIES) else None)
+            if self._active_category == "Actividad":
+                if not self._activity_built:
+                    self._build_activity_rows()
+                    self._activity_built = True
+                self._refresh_activity()
+            elif self._active_category == "Habilidades":
+                if not self._skills_built:
+                    self._build_skill_rows()
+                    self._skills_built = True
+                else:
+                    self._refresh_skill_preferences()
+            elif self._active_category is not None:
+                self._build_category_rows(self._active_category)
+            self.filter(self._query)
 
         # -- valores ---------------------------------------------------------
         def _current(self, key: str, sub: str | None, default):
@@ -720,15 +897,34 @@ def build_bar_window(anim_ms: int | None = None,
                     value = value.get(part) if isinstance(value, dict) else None
             return value if value is not None else default
 
-        def _emit(self, key: str, sub: str | None, value) -> None:
+        def _emit(self, key: str, sub: str | None, value) -> Any:
             """Sube el cambio: 'grants:x' para filas anidadas."""
             full_key = f"{key}:{sub}" if sub else key
             try:
                 if self._on_change:
-                    self._on_change(full_key, value)
+                    result = self._on_change(full_key, value)
+                    if result is False:
+                        return False
+                    if key in {"aliases", "credential",
+                               "twitch_credential"}:
+                        if key == "aliases" and sub == "set":
+                            self._alias_input.clear()
+                            self._target_input.clear()
+                        elif key == "credential" and sub == "save":
+                            field = self._credential_fields.get(
+                                str(value.get("provider", "")))
+                            if field is not None:
+                                field.clear()
+                        elif key == "twitch_credential" and sub == "save":
+                            if self._twitch_fields is not None:
+                                self._twitch_fields[0].clear()
+                                self._twitch_fields[1].clear()
+                        self._refresh_dynamic_skill_data()
+                    return result
             except Exception:               # pragma: no cover
                 log.debug("persistir ajuste %s fallo", full_key,
                           exc_info=True)
+            return None
 
         # -- construccion ------------------------------------------------------
         def _label_widget(self, text: str, parent: QWidget) -> QLabel:
@@ -757,25 +953,39 @@ def build_bar_window(anim_ms: int | None = None,
             lay.addWidget(control)
             return frame
 
-        def _build_rows(self) -> None:
+        def _build_category_rows(self, category: str) -> None:
+            if category in self._built_categories:
+                return
+            self._built_categories.add(category)
             group_label: QLabel | None = None
             group_label_text = ""
+            group_category = ""
             for spec in SETTINGS_ITEMS:
                 if "group" in spec:
                     group_label_text = spec.get("group") or ""
+                    group_category = spec.get("category") or ""
+                    if group_category != category:
+                        continue
                     group_label = QLabel(
                         group_label_text, self._content)
                     group_label.setProperty("class", "panelGroup")
                     self._layout.addWidget(group_label)
                     self._rows.append({"group": True,
                                        "label": group_label_text,
+                                       "category": spec.get("category") or "",
                                        "keys": (), "frame": group_label})
+                    continue
+                if group_category != category:
                     continue
                 key = spec.get("key") or ""
                 sub = spec.get("sub")
                 label = (spec.get("label") or key) + (
                     " (al reiniciar AURA)" if spec.get("restart") else "")
-                match_text = f"{label} {key} {sub or ''}".lower()
+                option_labels = list(spec.get("option_labels") or ())
+                match_text = f"{label} {key} {sub or ''} " \
+                    f"{group_label_text} {group_category} " \
+                    + " ".join(str(item) for item in option_labels)
+                match_text = match_text.lower()
                 kind = spec.get("type")
                 control = None
                 if kind == "toggle":
@@ -793,8 +1003,10 @@ def build_bar_window(anim_ms: int | None = None,
                 elif kind == "choice":
                     options = list(spec.get("options") or ())
                     control = QComboBox(self._content)
-                    for option in options:
-                        control.addItem(str(option), option)
+                    for index, option in enumerate(options):
+                        display = (option_labels[index]
+                                   if index < len(option_labels) else option)
+                        control.addItem(str(display), option)
                     value = self._current(key, sub, None)
                     if value in options:
                         control.setCurrentIndex(options.index(value))
@@ -809,6 +1021,38 @@ def build_bar_window(anim_ms: int | None = None,
                     control.activated.connect(
                         lambda index, c=control, k=key, s=sub:
                         self._emit(k, s, c.itemData(index)))
+                elif kind == "color_palette":
+                    control = QWidget(self._content)
+                    palette_layout = QHBoxLayout(control)
+                    palette_layout.setContentsMargins(0, 0, 0, 0)
+                    palette_layout.setSpacing(4)
+                    swatches: list[tuple[str, QPushButton]] = []
+                    for color_name, color_value in OVERLAY_COLOR_PALETTE:
+                        swatch = QPushButton(control)
+                        swatch.setCheckable(True)
+                        swatch.setFixedSize(22, 22)
+                        swatch.setCursor(Qt.CursorShape.PointingHandCursor)
+                        swatch.setToolTip(f"{color_name} ({color_value})")
+                        swatch.setAccessibleName(color_name)
+                        swatch.setStyleSheet(
+                            "QPushButton { background: "
+                            f"{color_value}; border: 2px solid "
+                            "rgba(255,255,255,42); border-radius: 11px; }"
+                            "QPushButton:hover { border-color: white; }"
+                            "QPushButton:checked { border: 3px solid white; }")
+                        swatch.clicked.connect(
+                            lambda _checked=False, k=key, c=color_value:
+                            self._emit(k, None, c))
+                        palette_layout.addWidget(swatch)
+                        swatches.append((color_value, swatch))
+
+                    def refresh(items=swatches, k=key):
+                        current = str(self._current(
+                            k, None, OVERLAY_COLOR_PALETTE[0][1])).upper()
+                        for color_value, swatch in items:
+                            swatch.setChecked(
+                                color_value.upper() == current)
+
                 elif kind == "action":
                     # Explicit one-shot action (e.g. "Probar aviso proactivo").
                     # The value is not persisted: the app handles the key.
@@ -875,6 +1119,7 @@ def build_bar_window(anim_ms: int | None = None,
                     control.editingFinished.connect(
                         lambda c=control, k=key, s=sub:
                         self._emit(k, s, c.text().strip()))
+                refresh()
                 if kind in ("toggle", "action"):
                     frame = control          # el checkbox/boton YA trae el texto
                 else:
@@ -884,6 +1129,506 @@ def build_bar_window(anim_ms: int | None = None,
                     "frame": frame, "control": control,
                     "refresh": refresh, "kind": kind, "label": label})
                 self._layout.addWidget(frame)
+
+        def _add_dynamic_group(self, title: str, category: str) -> None:
+            label = QLabel(title, self._content)
+            label.setProperty("class", "panelGroup")
+            self._layout.addWidget(label)
+            self._rows.append({
+                "group": True, "label": title, "category": category,
+                "keys": (), "frame": label})
+
+        def _add_dynamic_hint(self, text: str, category: str,
+                              match: str = "") -> QLabel:
+            label = QLabel(text, self._content)
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setStyleSheet(
+                "color: rgba(255,255,255,150); font-size: 11px;"
+                " padding: 2px 4px; background: transparent;")
+            self._layout.addWidget(label)
+            self._rows.append({
+                "group": False, "match": (match or text).casefold(),
+                "frame": label, "category": category})
+            return label
+
+        def _build_skill_rows(self) -> None:
+            self._add_dynamic_group("Habilidades instaladas", "Habilidades")
+            try:
+                catalog = (self._get_skill_catalog()
+                           if self._get_skill_catalog else {})
+            except Exception:
+                log.exception("cargar catalogo de habilidades fallo")
+                catalog = {"error": "No se pudo cargar el catálogo."}
+            if catalog.get("error"):
+                self._add_dynamic_hint(
+                    str(catalog["error"]), "Habilidades", "error catálogo")
+            skills = catalog.get("skills", [])
+            if not skills:
+                self._add_dynamic_hint(
+                    "No hay habilidades disponibles.", "Habilidades")
+            for skill in skills:
+                skill_id = str(skill.get("id", ""))
+                name = str(skill.get("name") or skill_id)
+                risk = int(skill.get("risk_level", 0))
+                locked = bool(skill.get("confirmation_locked"))
+                row = QFrame(self._content)
+                row.setStyleSheet("background: transparent;")
+                column = QVBoxLayout(row)
+                column.setContentsMargins(2, 2, 2, 5)
+                column.setSpacing(2)
+                enabled = QCheckBox(f"{name}  ·  {skill_id}", row)
+                enabled.setChecked(bool(skill.get("enabled", True)))
+                enabled.setEnabled(risk < 3)
+                enabled.toggled.connect(
+                    lambda value, sid=skill_id:
+                    self._emit("skill_enabled", sid, value))
+                column.addWidget(enabled)
+                risk_label = ("Bloqueada por política" if risk >= 3 else
+                              "Libre" if risk == 0 else
+                              "Requiere confirmación")
+                description = str(skill.get("description") or "")
+                detail = QLabel(
+                    f"Riesgo: {risk_label}. {description}", row)
+                detail.setWordWrap(True)
+                detail.setTextFormat(Qt.TextFormat.PlainText)
+                detail.setStyleSheet(
+                    "color: rgba(255,255,255,130); font-size: 10px;"
+                    " padding-left: 24px; background: transparent;")
+                column.addWidget(detail)
+                self._layout.addWidget(row)
+                self._rows.append({
+                    "group": False,
+                    "match": f"{name} {skill_id} {risk_label} "
+                             f"{description}".casefold(),
+                    "frame": row, "category": "Habilidades"})
+                if risk < 3:
+                    confirmation_text = (
+                        f"Confirmación obligatoria · {skill_id}"
+                        if locked else f"Pedir confirmación · {skill_id}")
+                    confirmation = QCheckBox(confirmation_text, self._content)
+                    confirmation.setEnabled(not locked)
+                    confirmation.setChecked(
+                        True if locked else
+                        bool(skill.get("confirmation_enabled", True)))
+                    confirmation.toggled.connect(
+                        lambda value, sid=skill_id:
+                        self._emit("skill_confirmations", sid, value))
+                    self._layout.addWidget(confirmation)
+                    self._rows.append({
+                        "group": False,
+                        "match": confirmation_text.casefold(),
+                        "frame": confirmation, "category": "Habilidades"})
+                else:
+                    confirmation = None
+                self._skill_controls[skill_id] = (enabled, confirmation)
+
+            self._add_dynamic_group("Alias guardados", "Habilidades")
+            if catalog.get("aliases_error"):
+                self._add_dynamic_hint(
+                    str(catalog["aliases_error"]), "Habilidades",
+                    "error alias")
+            else:
+                self._build_alias_controls(catalog.get("aliases", []))
+
+            self._add_dynamic_group(
+                "Claves y credenciales", "Habilidades")
+            credential_status = catalog.get("credentials", [])
+            if catalog.get("credentials_error"):
+                self._add_dynamic_hint(
+                    str(catalog["credentials_error"]), "Habilidades",
+                    "error credential manager")
+            else:
+                self._build_credential_controls(credential_status)
+
+        def _build_alias_controls(self, aliases: list[dict]) -> None:
+            form = QFrame(self._content)
+            form.setStyleSheet("background: transparent;")
+            layout = QVBoxLayout(form)
+            layout.setContentsMargins(2, 2, 2, 5)
+            layout.setSpacing(4)
+            self._alias_input = QLineEdit(form)
+            self._alias_input.setPlaceholderText("Alias")
+            self._target_input = QLineEdit(form)
+            self._target_input.setPlaceholderText("Nombre real o destino")
+            self._alias_feedback = QLabel("", form)
+            self._alias_feedback.setWordWrap(True)
+            self._alias_feedback.setStyleSheet(
+                "color: rgba(255,255,255,145); font-size: 10px;"
+                " background: transparent;")
+            self._alias_service = QComboBox(form)
+            for service, title in (
+                    ("any", "Todos"), ("twitch", "Twitch"),
+                    ("youtube", "YouTube"), ("tiktok", "TikTok"),
+                    ("spotify", "Spotify")):
+                self._alias_service.addItem(title, service)
+            add_button = QPushButton("Guardar alias", form)
+            add_button.clicked.connect(self._save_alias_from_panel)
+            layout.addWidget(self._alias_input)
+            layout.addWidget(self._target_input)
+            layout.addWidget(self._alias_service)
+            layout.addWidget(add_button)
+            layout.addWidget(self._alias_feedback)
+            self._layout.addWidget(form)
+            self._rows.append({
+                "group": False,
+                "match": "guardar crear alias twitch youtube tiktok spotify",
+                "frame": form, "category": "Habilidades"})
+
+            self._alias_list = QWidget(self._content)
+            self._alias_list.setStyleSheet("background: transparent;")
+            self._alias_list_layout = QVBoxLayout(self._alias_list)
+            self._alias_list_layout.setContentsMargins(0, 0, 0, 0)
+            self._alias_list_layout.setSpacing(2)
+            self._layout.addWidget(self._alias_list)
+            self._alias_delete_choice = QComboBox(self._content)
+            delete_button = QPushButton("Eliminar alias seleccionado",
+                                        self._content)
+            delete_button.clicked.connect(self._delete_alias_from_panel)
+            self._layout.addWidget(self._alias_delete_choice)
+            self._layout.addWidget(delete_button)
+            self._rows.append({
+                "group": False, "match": "eliminar borrar alias",
+                "frame": self._alias_delete_choice,
+                "category": "Habilidades"})
+            self._rows.append({
+                "group": False, "match": "eliminar borrar alias",
+                "frame": delete_button, "category": "Habilidades"})
+            self._refresh_alias_list(aliases)
+
+        def _save_alias_from_panel(self) -> None:
+            alias = self._alias_input.text().strip()
+            target = self._target_input.text().strip()
+            if not alias or not target:
+                self._add_alias_feedback(
+                    "Escribe un alias y su destino antes de guardarlo.")
+                return
+            self._emit("aliases", "set", {
+                "alias": alias, "target": target,
+                "service": self._alias_service.currentData(),
+            })
+
+        def _delete_alias_from_panel(self) -> None:
+            selected = (self._alias_delete_choice.currentData()
+                        if self._alias_delete_choice is not None else None)
+            if not selected:
+                self._add_alias_feedback("No hay ningún alias seleccionado.")
+                return
+            self._emit("aliases", "delete", {
+                "alias": selected[0], "service": selected[1],
+            })
+
+        def _add_alias_feedback(self, message: str) -> None:
+            if self._alias_feedback is not None:
+                self._alias_feedback.setText(message)
+
+        def _build_credential_controls(
+                self, credentials: list[dict]) -> None:
+            statuses = {str(item.get("id")): item for item in credentials}
+            provider_names = (
+                ("groq", "Groq"), ("openrouter", "OpenRouter"),
+                ("elevenlabs", "ElevenLabs"), ("openai", "OpenAI"),
+                ("github", "GitHub"), ("youtube", "YouTube"),
+            )
+            for provider, name in provider_names:
+                credential = statuses.get(provider, {})
+                status = self._add_dynamic_hint(
+                    f"{name}: "
+                    + ("Configurada" if credential.get("configured")
+                       else "No configurada"),
+                    "Habilidades", f"{name} {provider} clave")
+                self._credential_status_labels[provider] = status
+                self._add_secret_field(provider, name)
+            twitch = statuses.get("twitch", {})
+            self._credential_status_labels["twitch"] = \
+                self._add_dynamic_hint(
+                    "Twitch: " + ("Configurada"
+                                  if twitch.get("configured")
+                                  else "No configurada"),
+                    "Habilidades", "twitch credenciales")
+            self._add_twitch_fields()
+            self._add_dynamic_hint(
+                "Las claves se envían directamente a Credential Manager. "
+                "Aura no las conserva en Ajustes ni en el historial.",
+                "Habilidades", "credenciales clave credential manager")
+
+        def _secret_line_edit(self, placeholder: str,
+                              parent: QWidget) -> QLineEdit:
+            field = QLineEdit(parent)
+            field.setPlaceholderText(placeholder)
+            field.setEchoMode(QLineEdit.EchoMode.Password)
+            field.setClearButtonEnabled(True)
+            return field
+
+        def _add_secret_field(self, provider: str, name: str) -> None:
+            row = QFrame(self._content)
+            row.setStyleSheet("background: transparent;")
+            layout = QVBoxLayout(row)
+            layout.setContentsMargins(2, 1, 2, 3)
+            layout.setSpacing(3)
+            field = self._secret_line_edit(f"Clave de {name}", row)
+            self._credential_fields[provider] = field
+            save = QPushButton(f"Guardar clave de {name}", row)
+            save.clicked.connect(
+                lambda _checked=False, p=provider, f=field:
+                self._emit("credential", "save", {
+                    "provider": p, "secret": f.text(),
+                }))
+            delete = QPushButton(f"Borrar clave de {name}", row)
+            delete.clicked.connect(
+                lambda _checked=False, p=provider:
+                self._emit("credential", "delete", p))
+            layout.addWidget(field)
+            layout.addWidget(save)
+            layout.addWidget(delete)
+            self._layout.addWidget(row)
+            self._rows.append({
+                "group": False,
+                "match": f"clave credencial {provider} {name}".casefold(),
+                "frame": row, "category": "Habilidades"})
+
+        def _add_twitch_fields(self) -> None:
+            row = QFrame(self._content)
+            row.setStyleSheet("background: transparent;")
+            layout = QVBoxLayout(row)
+            layout.setContentsMargins(2, 1, 2, 3)
+            layout.setSpacing(3)
+            client_id = self._secret_line_edit("Twitch Client ID", row)
+            client_secret = self._secret_line_edit(
+                "Twitch Client Secret", row)
+            self._twitch_fields = (client_id, client_secret)
+            save = QPushButton("Guardar credenciales Twitch", row)
+            save.clicked.connect(lambda: self._emit(
+                "twitch_credential", "save", {
+                    "client_id": client_id.text(),
+                    "client_secret": client_secret.text(),
+                }))
+            delete = QPushButton("Borrar credenciales Twitch", row)
+            delete.clicked.connect(
+                lambda: self._emit("twitch_credential", "delete", True))
+            layout.addWidget(client_id)
+            layout.addWidget(client_secret)
+            layout.addWidget(save)
+            layout.addWidget(delete)
+            self._layout.addWidget(row)
+            self._rows.append({
+                "group": False, "match": "twitch client id secret",
+                "frame": row, "category": "Habilidades"})
+
+        def _refresh_skill_preferences(self) -> None:
+            if not self._skill_controls:
+                return
+            enabled_values = self._current("skill_enabled", None, {})
+            confirmation_values = self._current(
+                "skill_confirmations", None, {})
+            advanced_enabled = bool(self._current(
+                "advanced_mode_enabled", None, True))
+            if not isinstance(enabled_values, dict):
+                enabled_values = {}
+            if not isinstance(confirmation_values, dict):
+                confirmation_values = {}
+            for skill_id, (enabled, confirmation) in \
+                    self._skill_controls.items():
+                enabled.blockSignals(True)
+                enabled.setChecked(
+                    enabled_values.get(skill_id, True) is not False)
+                enabled.blockSignals(False)
+                if confirmation is not None:
+                    confirmation.blockSignals(True)
+                    confirmation.setChecked(
+                        confirmation_values.get(skill_id, True) is not False)
+                    confirmation.blockSignals(False)
+            if "powershell_run" in self._skill_controls:
+                self._skill_controls["powershell_run"][0].setEnabled(
+                    advanced_enabled)
+
+        def _apply_skill_preferences(self, catalog: dict) -> None:
+            for skill in catalog.get("skills", []):
+                controls = self._skill_controls.get(str(skill.get("id", "")))
+                if controls is None:
+                    continue
+                enabled, confirmation = controls
+                enabled.blockSignals(True)
+                enabled.setChecked(bool(skill.get("enabled", True)))
+                enabled.setEnabled(int(skill.get("risk_level", 0)) < 3)
+                enabled.blockSignals(False)
+                if confirmation is not None:
+                    confirmation.blockSignals(True)
+                    confirmation.setChecked(
+                        bool(skill.get("confirmation_enabled", True)))
+                    confirmation.blockSignals(False)
+
+        def _refresh_dynamic_skill_data(self) -> None:
+            if self._get_skill_catalog is None:
+                return
+            try:
+                catalog = self._get_skill_catalog()
+            except Exception:
+                log.exception("actualizar datos de skills fallo")
+                return
+            if catalog.get("error"):
+                return
+            self._apply_skill_preferences(catalog)
+            self._refresh_alias_list(catalog.get("aliases", []))
+            self._refresh_credential_status(catalog.get("credentials", []))
+
+        def _refresh_alias_list(self, aliases: list[dict]) -> None:
+            if self._alias_list_layout is None:
+                return
+            while self._alias_list_layout.count():
+                item = self._alias_list_layout.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+            self._alias_labels = []
+            if self._alias_delete_choice is not None:
+                self._alias_delete_choice.blockSignals(True)
+                self._alias_delete_choice.clear()
+            if aliases:
+                for alias in aliases:
+                    display = (f"{alias.get('alias', '')} → "
+                               f"{alias.get('target', '')} "
+                               f"({alias.get('service', 'any')})")
+                    label = QLabel(display, self._alias_list)
+                    label.setWordWrap(True)
+                    label.setTextFormat(Qt.TextFormat.PlainText)
+                    label.setStyleSheet(
+                        "color: rgba(255,255,255,150); font-size: 11px;"
+                        " padding: 2px 4px; background: transparent;")
+                    self._alias_list_layout.addWidget(label)
+                    self._alias_labels.append(label)
+                    if self._alias_delete_choice is not None:
+                        self._alias_delete_choice.addItem(
+                            display, (alias.get("alias", ""),
+                                     alias.get("service", "any")))
+            else:
+                label = QLabel(
+                    "Aún no hay alias. Por ejemplo: el pelado → Ibai "
+                    "(Twitch).", self._alias_list)
+                label.setWordWrap(True)
+                label.setStyleSheet(
+                    "color: rgba(255,255,255,145); font-size: 11px;"
+                    " background: transparent;")
+                self._alias_list_layout.addWidget(label)
+            if self._alias_delete_choice is not None:
+                self._alias_delete_choice.blockSignals(False)
+
+        def _refresh_credential_status(self, credentials: list[dict]) -> None:
+            statuses = {str(item.get("id")): item for item in credentials}
+            for provider, label in self._credential_status_labels.items():
+                item = statuses.get(provider, {})
+                name = str(item.get("name") or provider.title())
+                state = ("Configurada" if item.get("configured")
+                         else "No configurada")
+                label.setText(f"{name}: {state}")
+
+        def _build_activity_rows(self) -> None:
+            self._add_dynamic_group("Actividad reciente", "Actividad")
+            refresh = QPushButton("Actualizar actividad", self._content)
+            refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+            refresh.setStyleSheet(
+                "QPushButton { color: #F2C48B; background:"
+                " rgba(255,255,255,12); border: 1px solid"
+                " rgba(255,255,255,28); border-radius: 7px;"
+                " padding: 3px 10px; text-align: left; }"
+                "QPushButton:hover { background: rgba(255,255,255,22); }")
+            refresh.clicked.connect(self._refresh_activity)
+            self._layout.addWidget(refresh)
+            self._rows.append({
+                "group": False, "match": "actualizar actividad",
+                "frame": refresh, "category": "Actividad"})
+            for _ in range(12):
+                frame = QFrame(self._content)
+                frame.setStyleSheet("background: transparent;")
+                column = QVBoxLayout(frame)
+                column.setContentsMargins(3, 3, 3, 5)
+                column.setSpacing(1)
+                title = QLabel("", frame)
+                title.setTextFormat(Qt.TextFormat.PlainText)
+                title.setStyleSheet(
+                    "color: #F2C48B; font-size: 11px;"
+                    " background: transparent;")
+                body = QLabel("", frame)
+                body.setWordWrap(True)
+                body.setTextFormat(Qt.TextFormat.PlainText)
+                body.setStyleSheet(
+                    "color: rgba(255,255,255,145); font-size: 10px;"
+                    " background: transparent;")
+                column.addWidget(title)
+                column.addWidget(body)
+                self._layout.addWidget(frame)
+                self._activity_widgets.append((title, body))
+                self._rows.append({
+                    "group": False, "match": "actividad historial acción",
+                    "frame": frame, "category": "Actividad"})
+
+        def _refresh_activity(self) -> None:
+            try:
+                entries = self._get_activity() if self._get_activity else []
+            except Exception:
+                log.exception("cargar actividad fallo")
+                entries = [{"title": "No se pudo cargar la actividad",
+                            "detail": "Revisa el registro local de Aura."}]
+            if not entries:
+                entries = [{
+                    "title": "Sin actividad de habilidades todavía",
+                    "detail": "Las acciones confirmadas o rechazadas "
+                              "aparecerán aquí.",
+                }]
+            for index, (title, body) in enumerate(self._activity_widgets):
+                entry = entries[index] if index < len(entries) else None
+                title.setText(str(entry.get("title", ""))[:180] if entry else "")
+                body.setText(str(entry.get("detail", ""))[:360] if entry else "")
+                title.parentWidget().setVisible(entry is not None)
+
+        def _build_matching_categories(self, query: str) -> None:
+            import unicodedata
+
+            def norm(text: str) -> str:
+                decomposed = unicodedata.normalize("NFKD", text or "")
+                return "".join(char for char in decomposed
+                               if not unicodedata.combining(char)).casefold()
+
+            tokens = [token for token in norm(query).split() if token]
+            if not tokens or len(query.strip()) < 3 or len(tokens[-1]) < 2:
+                return
+            matched: set[str] = set()
+            group = ""
+            category = ""
+            for spec in SETTINGS_ITEMS:
+                if "group" in spec:
+                    group = str(spec.get("group") or "")
+                    category = str(spec.get("category") or "")
+                    continue
+                haystack = norm(" ".join((
+                    str(spec.get("label") or ""),
+                    str(spec.get("key") or ""),
+                    str(spec.get("sub") or ""),
+                    group, category,
+                    " ".join(spec.get("option_labels") or ()),
+                )))
+                if all(token in haystack for token in tokens):
+                    matched.add(category)
+            for name, description in SETTINGS_CATEGORIES:
+                if all(token in norm(f"{name} {description}")
+                       for token in tokens):
+                    matched.add(name)
+            if any(token in {"skill", "skills", "habilidad", "habilidades",
+                             "alias", "credencial", "credenciales"}
+                   for token in tokens):
+                matched.add("Habilidades")
+            if any(token in {"actividad", "historial", "acciones"}
+                   for token in tokens):
+                matched.add("Actividad")
+            for name in matched:
+                if name == "Habilidades" and not self._skills_built:
+                    self._build_skill_rows()
+                    self._skills_built = True
+                elif name == "Actividad" and not self._activity_built:
+                    self._build_activity_rows()
+                    self._activity_built = True
+                else:
+                    self._build_category_rows(name)
 
         def apply_values(self) -> None:
             """Refresca los controles desde settings (sin re-disparo)."""
@@ -897,8 +1642,7 @@ def build_bar_window(anim_ms: int | None = None,
                                   exc_info=True)
 
         def filter(self, query: str) -> None:
-            """Muestra/oculta filas por texto; un grupo queda visible solo
-            si alguno de sus ajustes matchea."""
+            """Navega categorías o filtra ajustes por su etiqueta."""
             import unicodedata
 
             def norm(text: str) -> str:
@@ -907,6 +1651,12 @@ def build_bar_window(anim_ms: int | None = None,
                                unicodedata.combining(c)).lower()
 
             tokens = [t for t in norm(query).split() if t]
+            self._query = query
+            if self._active_category is None and tokens:
+                self._build_matching_categories(query)
+            show_menu = self._active_category is None and not tokens
+            self._menu.setVisible(show_menu)
+            self._back_button.setVisible(not show_menu)
             last_group: dict | None = None
             for row in self._rows:
                 frame = row.get("frame")
@@ -915,9 +1665,18 @@ def build_bar_window(anim_ms: int | None = None,
                         last_group["frame"].setVisible(
                             bool(last_group.get("any")))
                     last_group = row
-                    row["any"] = False
+                    row["any"] = (
+                        self._active_category is not None
+                        and row.get("category") == self._active_category
+                        and not tokens)
                     continue
-                ok = not tokens or all(t in row["match"] for t in tokens)
+                group_matches = (
+                    self._active_category is None
+                    or (last_group is not None and
+                        last_group.get("category") == self._active_category))
+                ok = (not show_menu and group_matches
+                      and (not tokens or all(t in row["match"]
+                                             for t in tokens)))
                 frame.setVisible(ok)
                 if ok and last_group is not None:
                     last_group["any"] = True
@@ -947,12 +1706,16 @@ def build_bar_window(anim_ms: int | None = None,
         def __init__(self, on_submit: Callable[[str], None] | None = None,
                      bar_w: Any = None,
                      on_setting: Callable[[str, Any], None] | None = None,
-                     get_setting: Callable[[str], Any] | None = None) -> None:
+                     get_setting: Callable[[str], Any] | None = None,
+                     get_skill_catalog: Callable[[], dict] | None = None,
+                     get_activity: Callable[[], list] | None = None) -> None:
             QWidget.__init__(self)
             BarState.__init__(self)
             self._on_submit = on_submit
             self._on_setting = on_setting
             self._get_setting = get_setting
+            self._get_skill_catalog = get_skill_catalog
+            self._get_activity = get_activity
             self._bar_w = clamp_width(bar_w)
             self._anim_enabled = anim_ms is None or anim_ms > 0
             scale = (anim_ms / OPEN_MS) if (anim_ms and anim_ms > 0) else 1.0
@@ -1118,7 +1881,10 @@ def build_bar_window(anim_ms: int | None = None,
         def _ensure_panel(self):
             if self._panel is None:
                 self._panel = SettingsPanel(
-                    self._get_setting, self._on_setting_change, self)
+                    self._get_setting, self._on_setting_change, self,
+                    on_back=self._input.clear,
+                    get_skill_catalog=self._get_skill_catalog,
+                    get_activity=self._get_activity)
                 self._panel.setVisible(False)
                 self._layout()
             return self._panel
@@ -1162,6 +1928,7 @@ def build_bar_window(anim_ms: int | None = None,
             self._settings_mode = True
             panel = self._ensure_panel()
             panel.apply_values()
+            panel.select_category(None)
             panel.filter("")
             self._panel_full = panel.preferred_height(self._bar_w)
             self._panel_t = 0.0
@@ -1218,7 +1985,12 @@ def build_bar_window(anim_ms: int | None = None,
                     log.debug("ancho en vivo fallo", exc_info=True)
             try:
                 if self._on_setting is not None:
-                    self._on_setting(key, value)
+                    result = self._on_setting(key, value)
+                    if result is False:
+                        return False
+                if key == "profile:reset" and self._panel is not None:
+                    self._panel.apply_values()
+                return True
             except Exception:               # pragma: no cover
                 log.debug("persistir ajuste %s fallo", key, exc_info=True)
 
@@ -2024,13 +2796,17 @@ class BarController:
                  on_connection_wave_started: Callable[[float], None] | None = None,
                  on_setting: Callable[[str, Any], None] | None = None,
                  get_setting: Callable[[str], Any] | None = None,
-                 on_typing: Callable[[], None] | None = None) -> None:
+                 on_typing: Callable[[], None] | None = None,
+                 get_skill_catalog: Callable[[], dict] | None = None,
+                 get_activity: Callable[[], list] | None = None) -> None:
         self._on_submit = on_submit
         self._bar_w = bar_w
         self._on_connection_wave_started = on_connection_wave_started
         self._on_setting = on_setting
         self._get_setting = get_setting
         self._on_typing = on_typing
+        self._get_skill_catalog = get_skill_catalog
+        self._get_activity = get_activity
         self._ready = threading.Event()
         self._failed = False
         self._thread: threading.Thread | None = None
@@ -2069,7 +2845,9 @@ class BarController:
             BarWindow = build_bar_window(anim_ms=anim_ms)
             win = BarWindow(on_submit=self._on_submit, bar_w=self._bar_w,
                             on_setting=self._on_setting,
-                            get_setting=self._get_setting)
+                            get_setting=self._get_setting,
+                            get_skill_catalog=self._get_skill_catalog,
+                            get_activity=self._get_activity)
             self._window = win
             # Event-driven typing signal for the proactive gate; the text is
             # never read or logged, only the fact that the user is typing.

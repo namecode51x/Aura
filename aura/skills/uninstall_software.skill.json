@@ -1,0 +1,34 @@
+{
+  "name": "Desinstalar software con winget",
+  "description": "Desinstala un paquete por su ID exacto en winget y solo lo ejecuta si el usuario confirma la frase exacta. Evita paquetes que no se hayan visto en la misma tarea.",
+  "aliases": {
+    "es": ["desinstala software", "quita un programa"],
+    "en": ["uninstall software", "remove app"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {
+        "type": "string",
+        "description": "Texto o nombre del paquete a desinstalar.",
+        "minLength": 1,
+        "maxLength": 120
+      },
+      "package_id": {
+        "type": "string",
+        "description": "ID exacto de winget devuelto en la misma tarea.",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "required": ["query", "package_id"],
+    "additionalProperties": false
+  },
+  "risk_level": 3,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "confirmation_locked": true,
+  "confirmation_phrase_template": "CONFIRMO DESINSTALAR {package_id}",
+  "timeout_seconds": 50,
+  "network_domains": []
+}

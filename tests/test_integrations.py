@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import requests
 
@@ -12,6 +12,7 @@ from aura.integrations import (
     NotionAdapter,
     RemoteTask,
     TickTickAdapter,
+    list_notion_data_sources,
     notion_note_title,
     notion_page_id_from_url,
 )
@@ -61,6 +62,33 @@ NOTION_SCHEMA = {
 
 
 class AdapterTests(unittest.TestCase):
+    def test_notion_lists_current_data_source_results(self):
+        response = {
+            "results": [{
+                "object": "data_source",
+                "id": "source-1",
+                "title": [{"plain_text": "Tareas"}],
+                "parent": {
+                    "type": "database_id",
+                    "database_id": "database-1",
+                },
+            }],
+        }
+        session = FakeSession([FakeResponse(response)])
+
+        with patch("aura.integrations.requests.Session", return_value=session):
+            sources = list_notion_data_sources("ntn_test_token")
+
+        self.assertEqual(sources, [{
+            "id": "source-1",
+            "name": "Tareas",
+            "data_source_id": "source-1",
+            "database_id": "database-1",
+        }])
+        self.assertEqual(
+            session.calls[0][2]["json"]["filter"],
+            {"property": "object", "value": "data_source"})
+
     def test_notion_validate_and_decode_page(self):
         page = {
             "id": "page-1",
@@ -81,7 +109,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(task.title, "Comprar pan")
         self.assertEqual(task.description, "Integral")
         self.assertEqual(task.status, "completed")
-        self.assertEqual(task.due_utc, "2026-10-20T04:00:00+00:00")
+        self.assertEqual(task.due_utc, "2026-10-20T03:00:00+00:00")
         self.assertEqual(task.url, "https://notion.example/page-1")
         self.assertEqual(session.headers["Notion-Version"], "2025-09-03")
         self.assertEqual(session.headers["Authorization"], "Bearer notion-secret")
@@ -129,7 +157,7 @@ class AdapterTests(unittest.TestCase):
         adapter = NotionAdapter("token", "source-id", session)
         task = adapter.list_tasks()[0]
         self.assertFalse(task.has_time)
-        self.assertEqual(task.due_utc, "2026-10-20T04:00:00+00:00")
+        self.assertEqual(task.due_utc, "2026-10-20T03:00:00+00:00")
 
     def test_notion_writes_date_only_as_a_local_date(self):
         page = {
@@ -255,8 +283,8 @@ class AdapterTests(unittest.TestCase):
             has_time=True))
         payload = session.calls[-1][2]["json"]
         self.assertEqual(created.id, "task-9")
-        self.assertEqual(payload["dueDate"], "2026-10-22T09:00:00-0400")
-        self.assertEqual(payload["timeZone"], "America/Santo_Domingo")
+        self.assertEqual(payload["dueDate"], "2026-10-22T10:00:00-0300")
+        self.assertEqual(payload["timeZone"], "America/Santiago")
         self.assertEqual(payload["reminders"], ["TRIGGER:PT0S"])
 
     def test_ticktick_all_day_has_no_midnight_reminder(self):
@@ -286,7 +314,7 @@ class AdapterTests(unittest.TestCase):
         adapter = TickTickAdapter("tick-token", session=session)
         task = adapter.list_tasks()[0]
         self.assertFalse(task.has_time)
-        self.assertEqual(task.due_utc, "2026-10-20T04:00:00+00:00")
+        self.assertEqual(task.due_utc, "2026-10-20T03:00:00+00:00")
 
     def test_remote_errors_do_not_include_request_credentials(self):
         session = FakeSession([FakeResponse({"message": "bad token"}, 401)])

@@ -1,0 +1,62 @@
+name: Aura Desktop release
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify the desktop version tag
+        shell: pwsh
+        run: |
+          $package = Get-Content desktop/package.json -Raw | ConvertFrom-Json
+          $expected = "desktop-v$($package.version)"
+          if ("${{ github.ref_name }}" -ne $expected) {
+            throw "Tag mismatch. Expected $expected from desktop/package.json."
+          }
+
+      - name: Prepare Python workers and speech model
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          $python = Join-Path $PWD ".venv\Scripts\python.exe"
+          & $python -m pip install --disable-pip-version-check --upgrade pip
+          & $python -m pip install --disable-pip-version-check -r requirements.txt pyinstaller
+          if ($LASTEXITCODE -ne 0) { throw "Python dependencies could not be installed." }
+          & $python scripts/setup_wake_word.py --install-deps
+          if ($LASTEXITCODE -ne 0) { throw "The Spanish wake-word model could not be prepared." }
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build and package Aura
+        working-directory: desktop
+        run: npm run dist:win
+
+      - name: Publish manual desktop installer release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Aura Desktop ${{ github.ref_name }}
+          make_latest: true
+          generate_release_notes: true
+          files: |
+            desktop/release/AuraSetup.exe

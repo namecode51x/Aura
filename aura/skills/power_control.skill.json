@@ -1,0 +1,30 @@
+{
+  "name": "Control de energía",
+  "description": "Apaga, reinicia, suspende, hiberna, cierra sesión o bloquea Windows tras confirmación explícita. El apagado y reinicio usan cuenta regresiva cancelable.",
+  "aliases": {
+    "es": ["apagar la pc", "reiniciar el equipo", "suspender windows", "programar apagado", "energía del pc"],
+    "en": ["shut down the PC", "restart the computer", "sleep Windows"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["shutdown", "restart", "sleep", "hibernate", "logoff", "lock"]
+      },
+      "delay_seconds": {
+        "type": "integer",
+        "minimum": 30,
+        "maximum": 2592000
+      }
+    },
+    "required": ["action"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "confirmation_locked": true,
+  "timeout_seconds": 20,
+  "network_domains": []
+}

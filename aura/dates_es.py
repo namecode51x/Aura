@@ -2,7 +2,7 @@
 
 No LLM involved: obvious patterns only. Anything not listed here falls to the
 LLM intent parser in a later phase. Resolves in the configured timezone
-(default America/Santo_Domingo, which is UTC-4 all year).
+(default America/Santiago, with daylight-saving time).
 
 Patterns:
     hoy | mañana | pasado mañana
@@ -137,7 +137,7 @@ def _display(dt: datetime, has_time: bool, today: datetime) -> str:
     return label
 
 
-def parse_due(raw_text: str, tz_name: str = "America/Santo_Domingo",
+def parse_due(raw_text: str, tz_name: str = "America/Santiago",
               now: Optional[datetime] = None) -> tuple[DueDate, str]:
     """Parse the first/dominant date phrase.
 

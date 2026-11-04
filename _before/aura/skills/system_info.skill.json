@@ -1,0 +1,19 @@
+{
+  "name": "Información del sistema",
+  "description": "Muestra información básica del equipo local.",
+  "aliases": {
+    "es": ["información del sistema", "datos del equipo", "qué sistema tengo"],
+    "en": ["system information", "computer details"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 3,
+  "network_domains": []
+}

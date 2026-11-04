@@ -4,7 +4,8 @@
 #   1) copies the app into %LOCALAPPDATA%\Programs\AURA Desktop\app
 #      (skipping .git and __pycache__ so the installed copy detects as
 #      "installed mode" and the updater is allowed to swap updates there)
-#   2) finds a working Python 3 (py launcher, python.org install, ...)
+#   2) finds Python 3.12 (the supported runtime; newer versions may not
+#      have wheels yet for PyAudio, onnxruntime, and other dependencies)
 #   3) creates %LOCALAPPDATA%\Programs\AURA Desktop\.venv and installs deps
 #   4) writes the update manifest URL into
 #      %LOCALAPPDATA%\AURA Desktop\settings.json (update.url): por defecto
@@ -79,29 +80,37 @@ function Find-Python {
     param([string]$Hint)
 
     $candidates = @()
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        $candidates += "PYLAUNCHER"
+    }
+    $candidates += "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe"
+    $candidates += "C:\Python312\python.exe"
     if ($Hint) { $candidates += $Hint }
-    if (Get-Command py -ErrorAction SilentlyContinue) { $candidates += "PYLAUNCHER" }
     $candidates += (Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe" -ErrorAction SilentlyContinue).FullName
     $pathPython = (Get-Command python.exe -ErrorAction SilentlyContinue |
         Where-Object { $_.Source -notlike "*WindowsApps*" }).Source
     if ($pathPython) { $candidates += $pathPython }
 
-    foreach ($candidate in $candidates) {
+    foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
         try {
             if ($candidate -eq "PYLAUNCHER") {
-                $out = & py -3 -c "import sys; print(sys.executable)" 2>$null
+                $out = & py -3.12 -c "import sys; print(sys.executable)" 2>$null
             }
             elseif ($candidate -and (Test-Path $candidate)) {
                 $out = & $candidate -c "import sys; print(sys.executable)" 2>$null
             }
             else { continue }
             $resolved = ($out | Select-Object -First 1)
-            if ($LASTEXITCODE -eq 0 -and $resolved -and (Test-Path $resolved) -and $resolved -notlike "*WindowsApps*") {
+            if ($LASTEXITCODE -eq 0 -and $resolved -and
+                (Test-Path $resolved) -and
+                $resolved -notlike "*WindowsApps*") {
+                & $resolved -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)" 2>$null
+                if ($LASTEXITCODE -ne 0) { continue }
                 return $resolved
             }
         } catch { }
     }
-    throw "No encontre un Python 3 usable en este equipo; pasa -Python 'C:\ruta\python.exe'."
+    throw "AURA requiere Python 3.12 (64 bits). Instala Python 3.12 desde python.org y vuelve a ejecutar el setup; tambien puedes pasar -Python 'C:\ruta\Python312\python.exe'."
 }
 
 Write-Host "-- buscando Python..." -ForegroundColor Yellow
@@ -110,8 +119,16 @@ Write-Host "   usando: $pythonPath"
 
 # -- 3) venv + deps ------------------------------------------------------------
 Write-Host "-- preparando el entorno (.venv)..." -ForegroundColor Yellow
-if (!(Test-Path "$venvDir\Scripts\python.exe")) {
-    Write-Host "   creando el venv (primera vez)..."
+if (Test-Path "$venvDir\Scripts\python.exe") {
+    & "$venvDir\Scripts\python.exe" -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "   reemplazando el entorno incompatible por uno de Python 3.12..."
+        & $pythonPath -m venv --clear $venvDir
+        if ($LASTEXITCODE -ne 0) { throw "No pude recrear el entorno virtual con Python 3.12." }
+    }
+}
+else {
+    Write-Host "   creando el venv con Python 3.12..."
     & $pythonPath -m venv $venvDir
     if ($LASTEXITCODE -ne 0) { throw "python -m venv fallo (exit $LASTEXITCODE)." }
 }
@@ -120,27 +137,43 @@ Write-Host "   instalando dependencias (puede tardar unos minutos)..."
     -r (Join-Path $appRoot "requirements.txt")
 if ($LASTEXITCODE -ne 0) { throw "pip install fallo (exit $LASTEXITCODE)." }
 
-# -- 4) update source (optional) ----------------------------------------------
+# -- 4) update source ---------------------------------------------------------
+$dataDir = Join-Path $env:LOCALAPPDATA "AURA Desktop"
+$null = New-Item -ItemType Directory -Force -Path $dataDir
+$settingsPath = Join-Path $dataDir "settings.json"
+$settings = $null
+if (Test-Path $settingsPath) {
+    try { $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json } catch { }
+}
+if (!$settings) { $settings = [pscustomobject]@{ } }
+if (!$settings.update) {
+    $settings | Add-Member -MemberType NoteProperty -Name update `
+        -Value ([pscustomobject]@{ url = ""; enabled = $true;
+            auto_download = $true; check_seconds = 21600; last_check = 0;
+            last_seen_version = "" }) -Force
+}
+if (!$settings.update.PSObject.Properties["url"]) {
+    $settings.update | Add-Member -MemberType NoteProperty -Name url `
+        -Value ""
+}
+if (!$settings.update.PSObject.Properties["enabled"]) {
+    $settings.update | Add-Member -MemberType NoteProperty -Name enabled `
+        -Value $true
+}
 if ($UpdateUrl) {
-    $dataDir = Join-Path $env:LOCALAPPDATA "AURA Desktop"
-    $null = New-Item -ItemType Directory -Force -Path $dataDir
-    $settingsPath = Join-Path $dataDir "settings.json"
-    $settings = $null
-    if (Test-Path $settingsPath) {
-        try { $settings = Get-Content $settingsPath -Raw | ConvertFrom-Json } catch { }
-    }
-    if (!$settings) { $settings = [pscustomobject]@{ } }
-    if (!$settings.update) {
-        $settings | Add-Member -MemberType NoteProperty -Name update `
-            -Value ([pscustomobject]@{ url = ""; auto_download = $true;
-                check_seconds = 21600; last_check = 0;
-                last_seen_version = "" }) -Force
-    }
     $settings.update.url = $UpdateUrl
-    $settings | ConvertTo-Json -Depth 10 |
-        Set-Content -Encoding UTF8 $settingsPath
+    $settings.update.enabled = $true
     Write-Host "   fuente de actualizaciones: $UpdateUrl" -ForegroundColor Green
 }
+else {
+    $settings.update.url = ""
+    $settings.update.enabled = $false
+    Write-Host "   actualizaciones automaticas desactivadas" -ForegroundColor Yellow
+}
+$json = $settings | ConvertTo-Json -Depth 10
+$utf8NoBom = New-Object -TypeName System.Text.UTF8Encoding `
+    -ArgumentList $false
+[System.IO.File]::WriteAllText($settingsPath, $json, $utf8NoBom)
 
 # -- 5) shortcuts --------------------------------------------------------------
 function New-Shortcut {

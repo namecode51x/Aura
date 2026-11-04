@@ -1,9 +1,23 @@
 # AURA Desktop — asistente personal de voz para Windows
 
+La interfaz principal nueva es **Aura**, una aplicación Electron independiente.
+Consulta [desktop/README.md](./desktop/README.md) para desarrollo e instalación.
+
 Asistente personal con identidad original, voz opcional y atajos rápidos.
 El cerebro IA y la transcripción usan credenciales que aporta el usuario;
 las tareas locales, el lanzador allowlisted y la voz SAPI siguen disponibles
 sin contratar servicios de pago.
+
+## Fase 2: cliente MCP y conectores
+
+Aura ya incluye un cliente MCP nativo en `aura/mcp/` para servidores stdio y
+HTTP. Los servidores se configuran en `settings.json` bajo `mcp_servers`, se
+habilitan por usuario y cada herramienta se expone como skill generada con riesgo
+2 por defecto; las acciones destructivas suben a riesgo 3 y exigen
+confirmación escrita. También existe un listado de conectores oficiales
+`Gmail`, `Google Calendar`, `Google Drive`, `Notion` y `TickTick` con estado
+`conectado` o `sin configurar`, además del flujo de `conecta X` y `qué
+conectores tengo` para consulta rápida.
 
 ## Estado de capacidades
 
@@ -15,40 +29,48 @@ hardware de audio. Las mediciones de voz nuevas siguen pendientes de ejecutar.
 |---|---|
 | **Barra rápida NATIVA (PySide6/Qt Widgets)**: píldora premium compacta (440×46 px, ajustable `bar_width` 400-620, se cambia EN VIVO desde su panel), estrella de Aura pintada, vidrio ahumado 100 % QPainter (sin web, sin Tkinter, sin QtWebEngine/QML) con sombra Gaussiana propia; acrílico del sistema en Win11 22H2+ y píldora pintada en Win10; entrada con fade + subida + escala y bloom ámbar (180 ms OutQuart), salida simétrica en 130 ms InCubic; el panel de ajustes se expande como UNA sola superficie redondeada | ✅ (48 tests; el atajo la abre y el texto va al MISMO camino `handle_user_text`; **sin barra web de respaldo**: si Qt no arranca, aviso honesto en la bandeja y NUNCA lanza WebView2) |
 | **Onda de conexión**: pulso Qt translúcido y click-through (1,8 o 2,5 s) después del registro del atajo y una respuesta autenticada `200` del endpoint `/models` del proveedor; nunca bloquea el arranque, usa la `QApplication` de la barra. Portones: su toggle propio, modo (`every_start`/`windows_sign_in`/`reconnection`), conexión real, fullscreen (presentaciones/juegos), cooldown 60 s — el ajuste de accesibilidad «reducir animaciones» de Windows **NO** la veta (bug 2026-10-22 corregido: la dejaba muda en equipos con animaciones off). Estética HUD militar premium (pedido 2026-10-22): cian eléctrico `#53C3FF` con filo blanco y glow azul profundo, rejilla de crucetas, barrido tipo radar y blip tech — **capas HUD**: retícula rotante con brackets de esquina en el origen, rejilla polar radar (círculos + radiales), barrido con estela cónica degradada, anillo de ticks tipo brújula (se encienden con el barrido), readout `SYS//LINK 047%` y flicker eléctrico | ✅ Implementada y verificada en vivo (log `connection wave started` + anillo azul capturado en frames reales del arranque + gate de render en el suite) |
-| **Interfaz NATIVA por defecto**: la barra/píldora Qt es la puerta de entrada (tray **Abrir Aura**, atajo) con ajustes también nativos; el chat/historial web queda como opción secundaria (**tray → Historial**), no como interfaz principal | ✅ (cero Tkinter, cero WebView2; la página loopback sigue disponible solo para ver el historial completo) |
-| Ventana de chat oscura (Tkinter), historial persistente en SQLite | ♻️ reemplazada por la interfaz web (historial persistente igual, en SQLite) |
+| **Interfaz de escritorio**: Aura usa Electron, una ventana propia, bandeja e historial local; no inicia un servidor web ni abre una página de Aura | en desarrollo en [desktop/README.md](./desktop/README.md) |
+| Ventana de chat oscura (Tkinter), historial persistente en SQLite | ♻️ sustituida por el panel Electron y el historial local compartido |
 | Hotkey global **Ctrl+Alt+J** vía `RegisterHotKey` (sin interceptar más teclado) | ✅ (registro verificado; si la barra no sube se relanza solita: el atajo se auto-repara y esconde con SW_HIDE para reabrir al instante) |
 | **Investigación con búsqueda web**: `investiga sobre <tema>` usa la herramienta documentada `browser_search` de Groq con gpt-oss; resume con enlaces y trata páginas como contenido no confiable | requiere clave válida y modelo compatible |
+| **Navegador seguro de compras**: `web_task` usa Playwright con perfil dedicado, compara resultados de búsqueda con precio, vendedor, envío y reseñas, y se detiene ante captcha/login no resuelto | ✅ (skill registrada; verificación live pendiente por Playwright real y cuenta de usuario) |
+| **Instalación segura con winget**: `install_software` / `uninstall_software` usan `winget` y exigen confirmación escrita exacta, sin ejecutar URLs ni EXE directos | ✅ (skill registrada + verificaciones con mocks; no prueba live de `winget` en esta máquina) |
+| **Biblioteca local de juegos**: `game_library` lee Steam (`libraryfolders.vdf` + `appmanifest_*.acf`) y Epic (`*.item` en `ProgramData\Epic\EpicGamesLauncher\Data\Manifests`) y devuelve listado, búsqueda, apertura y horas jugadas locales | ✅ (skill registrada + pruebas locales; no verificado en vivo en una instalación real de Steam/Epic) |
+| **Discord oficial con bot**: `discord_bot` usa token del bot en Credential Manager, lista canales permitidos y envía mensajes con confirmación escrita; nunca usa token de usuario ni automatiza la cuenta personal | ✅ (skill registrada + pruebas de API/mocks; no verificado en vivo sin bot real y servidor autorizado) |
+| **Alertas de directos de streamers**: `StreamerAlertMonitor` vigila Twitch/Kick/YouTube con deduplicación live/offline, notificación a bandeja + voz y lista de `streamer_alerts` en settings; TikTok queda explícitamente marcado como no soportado oficialmente | ✅ (monitor con pruebas de mocks; no verificado en vivo sin cuentas y tokens reales) |
 | **Energía del PC (acciones fijas de Windows, jamás shell arbitraria)**: apagado/reinicio preguntan antes, usan cuenta regresiva fija de 30 s y `cancela` la aborta; bloquear usa `LockWorkStation` | sujeto a confirmación |
 | **Aura siempre contesta POR VOZ**: los avisos de cerebro (sin clave, clave expirada, red, límite) ahora tienen versión corta hablada; antes se escribían solos y parecías hablar con una sorda | ✅ |
 | **Chat rápido sin IA**: `como estas`, `quien eres` responden local y hablado (además de `hola`) | ✅ |
 | **Aura es MUJER y así se presenta**: los prompts del cerebro y las respuestas fijas la describen como una asistente mujer y la orientan a hablar de sí misma en femenino | ✅ (prompts actualizados; respuestas fijas cubiertas por los tests de router) |
 | Personalidad editable, nombre del usuario, respuestas habladas breves y acknowledgements variados | ✅ lógica probada con tests; no se ha hecho evaluación auditiva |
-| Voz Edge dinámica con fallback a Piper/SAPI y transcripción Groq activada manualmente | ✅ pruebas con mocks; no se han medido TTF ni latencia E2E en esta máquina |
+| Voz Edge dinámica con fallback a Piper/SAPI, transcripción Groq manual y activación local por «Aura» (Vosk) | ✅ pruebas con mocks; no se han medido TTF ni latencia E2E en esta máquina |
 | Ícono en bandeja con menú (Abrir Aura, Historial, Ayuda, Sincronizar, Pausar sync, Salir) | ✅ |
-| **Fast-path sin IA**: abre apps (incluido Brave y “abre una ventana de Brave”), mute/unmute, ayuda, saludo | ✅ |
-| **Acciones del cerebro IA**: el LLM además de tareas puede EJECUTAR `launch_app` (apps de la allowlist, con argumento tipo URL/URI validado para playlists, sin shell) y `open_url` (solo http/https escritos por el usuario) | ✅ (testeados; Mapping en `brain._command_for` → executor de siempre) |
+| **Fast-path sin IA**: abre apps (incluido Brave y "abre una ventana de Brave"), abre WEBS por nombre (ver abajo), mute/unmute, ayuda, saludo | ✅ |
+| **Abrir cualquier web por nombre (`open_site`)**: «abre la página de la UNAD» / «abre roblox» / «entra al sitio de epic games» — el cerebro nombra el dominio oficial, Aura lo **confirma EN VIVO contra la red** (DNS de host público + respuesta 2xx-4xx, host público o nada) y solo entonces lo abre con `os.startfile` del mismo camino de siempre; si nada lo confirma NO se abre nada inventado: queda la **búsqueda de Google** del nombre abierta y el aviso hablado. Un dominio tal cual («abre youtube.com») va DIRECTO sin preguntar al cerebro. Y si pides una app que NO está en tu allowlist («abre whatsapp»), Aura lo dice y **prueba su sitio web** en vez de quedar muda | ✅ (fast path + cerebro; verificación en vivo testada con DNS/HTTP simulados) |
+| **Acciones del cerebro IA**: el LLM además de tareas puede EJECUTAR `launch_app` (apps de la allowlist, con argumento tipo URL/URI validado para playlists, sin shell), `open_url` (solo http/https escritos por el usuario) y `open_site` (webs por NOMBRE: el LLM nombra el dominio, la app lo confirma en vivo antes de abrir) | ✅ (testeados; Mapping en `brain._command_for` → executor de siempre) |
 | **Música en Spotify ("pon …")**: URI exacto por web para canciones; **tus playlists (incluso privadas) y tu "Me gusta"** se resuelven con una biblioteca propia en SQLite (alias → id, con match difuso), catálogo de Spotify en modo **solo lectura (Client Credentials, sin login y sin Premium)** y reproducción en tu cliente de escritorio verificada con la sesión multimedia de Windows (botón `Play <playlist>` vía UI Automation, apagado por defecto). Si ya suena otra cosa, **la reemplaza** (nunca la pausa a ciegas) y solo afirma "sonando" con audio confirmado | ✅ (579 tests + E2E en vivo: "Coding Sesion" → *pumpkin spice* (lofi coding), "Drill City" → *Baby Please* (George Gambino), "mis me gusta" → *Mind on Go*, "que estoy escuchando" → *Blinding Lights* de The Weeknd) |
 | `/settings` desde la barra nativa abre el **panel de ajustes NATIVO** (la barra se expande: filtro + checkboxes/combos/spinbs reales; persiste al instante con auditoría; los que requieren reinicio avisan) | ✅ (intercept en la barra y fast-path en la app, misma lista de comandos probada) |
 | **Voz sin código raro**: todo lo hablado pasa por `clean_for_speech` estricto (`$50`→"50 dolares", `30%`→"por ciento", `&`→"y", fuera `@$~\` y símbolos que fonemizaban como `$!^#&`) | ✅ |
 | Lanzador de apps por allowlist (`settings.json`), sin shell, verificación del proceso, auditoría en DB | ✅ |
 | **Tareas locales con fecha**: create/complete/list/reschedule en SQLite, dedup con confirmación, pick por número | ✅ |
-| **Fechas en español** (offline, sin IA): mañana/pasado mañana, días de la semana, "a las 2 pm", "en 2 horas", domingo, el 15 de octubre… (zona `America/Santo_Domingo`) | ✅ |
+| **Fechas en español** (offline, sin IA): mañana/pasado mañana, días de la semana, "a las 2 pm", "en 2 horas", domingo, el 15 de octubre… (zona `America/Santiago`) | ✅ |
 | **Voz de Aura (TTS)**: respuestas habladas, voz es-* (Helena es-ES detectada en esta máquina), botón "⏹ Voz" y `detente` cortan al instante, `silenciate`/`unmute` se recuerdan entre sesiones | ✅ (motor SAPI real corriendo en hilo aparte con voz Helena; el sonido final lo confirma tu oído) |
 | **Voz neural Kokoro (opt-in)**: síntesis local vía kokoro-onnx (sin nube), `usa kokoro` / `usa la voz de windows` en chat, fallback honesto a SAPI, idle igual de liviano (descarga de modelo aparte, ~340 MB) | ✅ (helpers testeados con inyecciones + síntesis real verificada live; requiere `python scripts\setup_kokoro.py`) |
 | Frases pre-renderizadas/cacheadas para acknowledgements | ❌ aún no implementadas |
 | Memoria transparente (preferencias/reglas en SQLite, regla integraciones pre-cargada) | ✅ |
 | **Permisos de acceso (Fase Permisos)**: nada abierto de antemano — con `permite ...` le autorizas: abrir **cualquier** app/carpeta/archivo de tu PC (`open_apps_full`), dejar que **vea tu pantalla** bajo demanda o **en vivo** (modo vigía); `revoca todo` apaga todo; cada uso queda auditado en tu SQLite | ✅ router testado (+12 tests) |
 | **Visión de pantalla**: con tu permiso, `mira mi pantalla` / `qué ves` envía una captura al modelo *vision* (Groq `qwen/qwen3.8-27b` por defecto, `vision_model` configurable) y te resume lo que hay; en modo vigía solo habla si la pantalla cambia de verdad (diff a escala mini, no LLM por tic) | ✅ captura/diff/watcher verificados live en este equipo; la llamada real al LLM pendiente a tu clave correcta (la actual da 401) |
-| **Tareas Notion ↔ TickTick ↔ AURA**: OAuth en navegador o token interno de Notion, secretos en Credential Manager, sync manual y cada 5 min, resolución segura de conflictos; **las tareas nuevas se crean al instante** en los servicios conectados y **TickTick lleva recordatorio a la hora exacta** | ✅ adaptadores, callback local y tests; Notion tambien acepta `notion token <token>` |
+| **Tareas Notion ↔ TickTick ↔ AURA**: OAuth en navegador, puente OAuth seguro para TickTick y token interno de Notion; tokens locales en Credential Manager, sync manual y cada 5 min; **las tareas nuevas se crean al instante** en los servicios conectados y **TickTick lleva recordatorio a la hora exacta** | adaptadores y callback local probados; el puente requiere despliegue y aprobación de la app |
 | **Captura rápida**: `apunta en notion: ...` crea una página-nota real bajo tu página elegida; `recuérdame ... a las 9` crea la tarea local y la empuja a TickTick con `TRIGGER:PT0S` | ✅ flujo por chat, elección de página por nombre/número y tests |
 | **Lectura del Notion (investigación de tu workspace)**: `busca en mi notion X` / `¿qué dice mi notion de X?` / `investiga mi notion` busca en TODO lo compartido con Aura, LEE el contenido real de las páginas (bloques → texto plano) y lo resume con el cerebro IA, siempre citando página y enlace; sin cerebro muestra el texto crudo con enlaces. El contenido de Notion trata como DATO, no instrucciones | ✅ (25 tests nuevos: ruteo, lectura con paginación, digest, flujo de app y resumen) |
 | **Memoria local de contenido (índice en aura.db)**: TODO tu Notion y TickTick queda indexado LOCAL al conectar (y cada nota nueva al instante); las busquedas responden de ahí primero con recortes → gasta menos API y **menos tokens**; refresh incremental cada `index_interval_minutes` | ✅ (`busca en mi ticktick X`, `actualiza notion/ticktick`, `estado de la memoria`; 24 tests en `tests/test_content_index.py`) |
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
+| **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling, comandos explícitos y liberación del TTS al descansar. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ 180 tests focalizados; medido en ejecución aislada: RSS 111.4–111.2 MB y CPU 0–0.19 % por estado; el objetivo de ~42 MB en descanso no se cumple |
 | **Agente y skills nativos**: bucle acotado (`agente`), skills con manifiesto/esquema/riesgo/auditoría (`usa la skill`), investigación con citas verificadas (`investiga a fondo`) e índice local FTS5 | ✅ tests propios del bucle, executor, investigación e índice; sin framework vendorizado (ver «Agente y skills» abajo) |
 | **Instalador + auto-actualizador (Fase Setup)**: `scripts\install.ps1` instala en `%LOCALAPPDATA%\Programs\AURA Desktop` con venv propio y accesos directos; updater revisa un manifest, **avisa en bandeja + chat**, descarga y aplica al reiniciar | ✅ (check/notificación/descarga/staging/swap verificados con tests; la notificación real final depende de que configures `update.url`) |
-| Wake word y resumen Gmail | ❌ aún no implementados |
+| Resumen Gmail de cierre de semana | ❌ aún no implementado |
 | Barge-in (interrumpir TTS al empezar a hablar) | ❌ aún no implementado |
+| Perfil personal de Aura en SQLite (nombre, trato, formalidad, humor, proactividad, longitud, silencio y restablecimiento) | ✅ panel nativo, ajustes web y comandos de chat |
 | Editor visual completo de personalidad, voces, modo de entrada y allowlist | ❌ los nuevos campos no están integrados en la pantalla de ajustes |
 | Arranque con Windows | ✅ opt-in: `install.ps1 -Autostart` (acceso en Startup) |
 
@@ -72,7 +94,7 @@ pasa la tarea de Wisp para el domingo · mueve gym para mañana
 ```
 
 - Si agrego algo casi idéntico a una tarea pendiente, **pregunta antes** (sí/no).
-- Las fechas se resuelven en `America/Santo_Domingo` (UTC-4, sin DST) y son
+- Las fechas se resuelven en `America/Santiago` (zona configurable en Ajustes) y son
   honestas: la respuesta del chat muestra cómo interpretó la hora para que la corrijas.
 - No hay IA en el router: es determinista. Si un mensaje no encaja, pasa al
   **cerebro IA** (Fase 4): con clave la clasifica/responde de verdad; sin clave
@@ -100,6 +122,12 @@ recuérdame llamar al banco mañana a las 9
   **página hija** de esa página, con el texto en párrafos reales de Notion
   (no como una tarea disfrazada). Si no ve ninguna página, te dice exactamente
   que la compartas con la integración.
+- **Notion por OAuth**: en Ajustes → Integraciones, abre la configuración
+  inicial una vez, crea una integración pública OAuth en Notion y registra la
+  URI de retorno que Aura muestra. Guarda su Client ID y Client Secret; quedan
+  en el Administrador de credenciales de Windows. Después basta con pulsar
+  **Conectar con Notion** y aceptar en el navegador. Si Aura ve varias bases
+  compartidas, te pedirá elegir el destino la primera vez.
 - **Conexión sin OAuth (solo Notion)**: crea una integración interna en
   `notion.so/my-integrations`, copia su token y escribe `notion token ntn_...`.
   Aura lo prueba contra la API antes de guardarlo en Credential Manager; si es
@@ -186,47 +214,71 @@ finalizar tarea · cerrar el día · cierra todo · ya terminé por hoy
   procesos del sistema ni su propio proceso, y lo intentado queda en el log.
 - Un solo reporte al final: qué abrió, qué cerró y qué falló. Nunca finge.
 
-### Memoria permanente de conversaciones (local)
+### Memoria local persistente
 
-Aura se acuerda de todo lo que hablan, en tres capas:
+La memoria se almacena en SQLite local y se vuelve a cargar al iniciar Aura.
+No puede recuperar conversaciones anteriores a las que existan en esta base.
 
 | Capa | Qué guarda | Dónde |
 |---|---|---|
-| Evidencia | cada mensaje tal cual (tú y Aura) | tabla `messages` de `aura.db` |
-| Índice | texto completo para encontrar el turno exacto | tabla FTS5 `messages_fts` |
-| Hechos | preferencias/proyectos duraderos, con origen | tabla `preferences` |
+| Historial | mensajes de usuario y Aura, incluidos los últimos 12 al reiniciar | `messages` |
+| Búsqueda | índice FTS5 y vectores compactos opcionales | `messages_fts`, `message_embeddings` |
+| Resúmenes | resumen extractivo acotado por sesión y día local | `conversation_summaries` |
+| Hechos | preferencias, proyectos y correcciones con estado, fecha y origen | `preferences`, `memory_history` |
 
-- **Recuperación automática**: en cada mensaje se buscan los fragmentos más
-  relevantes (BM25 + un empuje suave por recencia) y se inyectan **máximo 4**
-  dentro de un presupuesto de **1200 caracteres**, delimitados como *datos, no
-  instrucciones*. Nada de mandar la conversación entera al modelo.
-- **Memoria semántica**: cada 6 turnos, si el cerebro está conectado, Aura
-  destila hasta 3 hechos duraderos que **tú** afirmaste («prefiere…»,
-  «trabaja en…»). Se guardan como *inferidos* (no confirmados), sin duplicados,
-  con su origen y con tope de 300; nunca contraseñas, claves ni tokens.
+- **Contexto acotado**: reinyecta la conversación reciente como dato no
+  confiable; recupera hasta 6 intercambios relevantes con un límite de
+  2400 caracteres. Los hechos clave y resúmenes comparten un presupuesto
+  conservador configurado en tokens estimados. El historial completo no se
+  envía al modelo.
+- **Búsqueda híbrida**: FTS5/BM25 se combina por fusión de rankings con vectores
+  hash locales, compactos y opt-in. No se descarga ni carga un modelo neuronal;
+  la normalización semántica es limitada y la búsqueda léxica sigue siendo la
+  fuente principal. La opción `embeddings_enabled` puede mejorar paráfrasis
+  sencillas, pero no garantiza entender cualquier reformulación.
+- **Resúmenes extractivos**: se mantienen por conversación y día, con límite de
+  tamaño y redacción de patrones conocidos de claves/tokens. No los genera el
+  cerebro y no sustituyen los mensajes originales.
+- **Credenciales**: los comandos reconocidos se guardan en Credential Manager.
+  Los valores con formato de credencial detectados en mensajes que no sean un
+  comando de guardado se omiten del historial y no se envían al cerebro.
+- **Hechos automáticos**: cada lote configurable, si `auto_facts` está activo y
+  el cerebro conectado responde, se proponen hechos como *inferidos* y se
+  deduplican. Los hechos explícitos son *aprobados*. Una corrección archiva el
+  valor previo con fecha y origen; el nuevo valor reemplaza al activo.
+- **Fallo de recuperación**: Aura conserva la respuesta normal, registra el
+  error en el log y muestra un aviso cuando no pudo incluir el historial.
 - **Búsqueda explícita**: `qué hablamos sobre X` · `recuerdas cuando hablamos
   de X` · `busca en nuestras conversaciones X` · `qué recuerdas de mí`.
-- **Borrado en dos pasos**: `borra el historial` (solo conversaciones) o
-  `borra toda tu memoria` (historial + hechos). Aura pide confirmación y
-  entonces borra las filas de SQLite y el índice; no hay copia en la nube.
+  También admite frases como «¿qué te dije el lunes?».
+- **Gestión por skills**: `consulta memoria`, `guarda en mi memoria <dato>` y
+  `corrige un recuerdo <id> <dato>` pasan por `SkillExecutor`. Guardar/corregir
+  (riesgo 2) requieren confirmación escrita mostrando los argumentos. `olvida
+  el recuerdo <id>` (riesgo 3) requiere confirmación escrita y la frase exacta
+  `CONFIRMO OLVIDAR RECUERDO <id>`. Para borrar historial usa `borra mi
+  historial`; para borrar todo, `borra toda mi memoria`. Se pide primero
+  confirmación escrita y luego la frase exacta `CONFIRMO BORRAR historial` o
+  `CONFIRMO BORRAR memoria completa`. No se confirma ni concede permisos por voz.
 
 Ajustes en `settings.json` → `memory`:
 
 ```json
 "memory": {
-  "enabled": true,        // recuperar charlas pasadas en cada mensaje
-  "recall_items": 4,      // fragmentos máximos por mensaje
-  "recall_chars": 1200,   // presupuesto de caracteres
-  "auto_facts": true,     // aprender hechos duraderos (usa el cerebro)
-  "fact_batch": 6         // cada cuántos turnos revisa la charla
+  "enabled": true,              // recuperar historial en cada mensaje
+  "recall_items": 6,            // intercambios máximos por mensaje
+  "recall_chars": 2400,         // presupuesto de caracteres de la búsqueda
+  "context_tokens": 384,        // tope estimado para hechos y resúmenes
+  "embeddings_enabled": false,  // vectores hash locales, opt-in
+  "auto_facts": true,           // proponer hechos (requiere cerebro conectado)
+  "fact_batch": 6               // cada cuántos turnos revisa la charla
 }
 ```
 
-El diseño sigue el patrón de Mem0/Zep/Letta adaptado a local: **evidencia
-cruda separada de hechos concisos**, recuperación selectiva en vez de contexto
-completo, y control del usuario para inspeccionar y borrar. Si algún día la
-búsqueda léxica se queda corta con paráfrasis, el siguiente paso es añadir
-embeddings locales y fusionar rankings, sin cambiar el almacenamiento.
+Si una recuperación falla, Aura lo registra y avisa; los vectores son
+opcionales y FTS5 sigue siendo la búsqueda predeterminada.
+La regresión se verificó con SQLite local y dobles, no con una cuenta o una
+sesión real de Groq/OpenRouter; por eso el aprendizaje automático de hechos no
+está verificado en vivo.
 
 Enviar texto del chat: **Enter**. Multi-línea: **Shift+Enter**. **Esc** limpia lo escrito y
 la respuesta en pantalla; con la barra ya despejada, el siguiente **Esc** esconde la ventana
@@ -254,24 +306,33 @@ panel, ni se escriben en settings, SQLite, chat o logs.
    `notion pagina <enlace>` o simplemente `apunta en notion: ...` la primera
    vez y elegir la página por número o nombre.
 
-**Notion o TickTick con OAuth**
+**Notion con OAuth**
 
-1. Crea una **conexión pública** en el portal de desarrolladores de Notion y/o
-   una app OAuth en `developer.ticktick.com`. En cada app registra la URI de
-   retorno que AURA muestra en su panel de ajustes, sin modificarla. Si cambias
-   el puerto local de AURA, actualiza también la URI registrada.
-2. Abre el panel de ajustes (`/settings` en la barra nativa), pega el Client ID
-   y Client Secret de cada app y pulsa **Guardar configuración**. Esto se hace
-   una vez por instalación.
-3. Pulsa **Conectar con Notion** o **Conectar con TickTick**. AURA abre el
-   navegador predeterminado; inicia sesión, concede permisos y vuelve a AURA.
-   Notion requiere además indicar la fuente de datos compartida. TickTick
-   acepta un ID de lista opcional; vacío selecciona la primera lista.
+1. Crea una **conexión pública** en el portal de desarrolladores de Notion y
+   registra la URI de retorno que Aura muestra en Ajustes.
+2. En **Integraciones**, abre la configuración inicial, guarda el Client ID y
+   Client Secret una vez y luego pulsa **Conectar con Notion** para aceptar en
+   el navegador.
+3. Notion requiere además indicar la fuente de datos compartida.
 4. Para tareas en Notion, la fuente debe tener una propiedad título y
    `Status`/`Estado` de tipo Status o Select, con opciones pendiente (`To-do`,
    `Pending`, `Not started`...) y completada (`Done`, `Completed`...).
    `Due`/`Date`/`Fecha` tipo Date y `Description`/`Notes` tipo Rich text son
    opcionales.
+
+**TickTick con el puente OAuth de Aura**
+
+1. Despliega el servicio Worker descrito en
+   [`oauth-broker/README.md`](./oauth-broker/README.md), registra su URL
+   `/callback` en la app OAuth de TickTick y configura los secretos privados
+   en Cloudflare. TickTick debe aprobar la app para que otros usuarios puedan
+   conectarla.
+2. En Ajustes → Integraciones, guarda la URL del Worker y una clave privada
+   compartida entre Aura y Cloudflare. Aura la almacena en Windows Credential
+   Manager.
+3. A partir de ahí, pulsa **Conectar con TickTick** y acepta en el navegador;
+   Aura guarda el token de cuenta localmente. Un ID de lista es opcional; vacío
+   permite que Aura seleccione la primera lista de tareas.
 
 También están disponibles `sincroniza ahora` y el menú de bandeja. La
 sincronización automática corre cada cinco minutos mientras haya una integración
@@ -293,12 +354,10 @@ título, descripción, fecha, estado y recordatorio.
 1. Ve a la pagina de releases del repo:
    `https://github.com/namecode51x/Aura/releases`
 2. Descarga el asset **`Aura-Desktop-Setup-vX.Y.Z.zip`** de la ultima version.
-3. Boton derecho -> Extraer todo.
-4. En la carpeta extraida:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Desktop -Autostart
-```
+3. Botón derecho → **Extraer todo**.
+4. Abre con doble clic **`Instalar Aura.cmd`**. El setup instala Aura,
+   descarga el modelo de voz local, configura el inicio con Windows y crea
+   los accesos del escritorio y del Menú Inicio.
 
 Listo: ahi queda instalado PARA SIEMPRE. El instalador ya deja configurado
 el manifest ESTABLE de releases de GitHub, asi que **las versiones nuevas
@@ -315,7 +374,13 @@ sha256. Para sacar version nueva: bump de `aura/version.py`, commit, y
 
 ### Instalar desde el repo (desarrollador o copia local)
 
-La forma "app de escritorio" de siempre:
+Para instalar la copia local con voz por activación:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1
+```
+
+La forma de solo instalar la app, sin preparar la activación por voz:
 
 ```powershell
 # instala en %LOCALAPPDATA%\Programs\AURA Desktop (app + .venv + accesos directos)
@@ -329,9 +394,11 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Desktop -Autostart
 
 Lo que hace de verdad: copia el código a `Programs\AURA Desktop\app`
 (excluye `.git`/`__pycache__`, por eso esa copia se trata de "instalada" y
-acepta swaps del updater), crea su propio `.venv` e instala dependencias de
-`requirements.txt`, y crea el acceso directo en el Menú Inicio (+ opcional en
-Escritorio y en `Startup`). Los accesos apuntan a `run_aura.py`, que aplica
+acepta swaps del updater), crea su propio `.venv` con Python 3.12 e instala
+las dependencias de `requirements.txt` (Qt Essentials, sin WebEngine); crea
+el acceso directo en el Menú Inicio (+ opcional en Escritorio y en `Startup`).
+Piper sigue siendo opcional y se instala con
+`scripts\setup_piper.py --install-deps`. Los accesos apuntan a `run_aura.py`, que aplica
 las actualizaciones pendientes antes de importar nada.
 
 Desinstalar: borra `%LOCALAPPDATA%\Programs\AURA Desktop` y los accesos
@@ -358,6 +425,13 @@ Plan de uso recomendado:
 
 ## Actualizaciones automáticas
 
+> **Esta sección describe el actualizador de la versión Python antigua de Aura.**
+> La app de escritorio **Aura (Electron)** usa GitHub Releases y su canal
+> independiente está documentado en [desktop/README.md](desktop/README.md#actualizaciones-de-la-app-electron).
+> Para habilitar las actualizaciones de escritorio, el repositorio debe ser
+> público y debe publicarse la etiqueta de esta compilación:
+> `desktop-v1.0.4`.
+
 Cómo funciona (sin magia, con fuente configurada):
 
 1. **Check**: al arrancar (+1 vez cada 6 h, configurable) Aura baja el
@@ -372,8 +446,8 @@ Cómo funciona (sin magia, con fuente configurada):
    aplica el swap (aura/, scripts/, requirements.txt) y arranca con la
    versión nueva. 120 líneas de bootloader, sin instalador MSI.
 5. Modo seguro: en el repo dev (con `.git`) el updater **solo avisa**; nunca
-   descarga ni toca tu fuente. Sin `update.url` el feature está apagado y
-   te lo dice honesto.
+   descarga ni toca tu fuente. El instalador configura el manifiesto oficial;
+   usa `update.enabled: false` para desactivarlo explícitamente.
 
 Comandos de chat: `busca actualizaciones` · `actualiza ahora` ·
 `estado de actualizaciones` · y en el menú de la bandeja: "Buscar
@@ -392,7 +466,7 @@ Todo en `%LOCALAPPDATA%\AURA Desktop\`:
 
 | Archivo | Qué es |
 |---|---|
-| `settings.json` | preferencias editables: `user_name`, `persona_prompt`, `acknowledgements`, `apps` (allowlist), `voice_input_mode` (`push_to_talk` por defecto; `off`), `voice_hotkey` (`Ctrl+Alt+K`), `followup_window_seconds` (8), `tts_engine`, `edge_voice` (vacío = descubrir una voz `es-*`), `edge_speed`, `tts_volume`, `power_commands_enabled`, `search_provider` (`groq`), además de `timezone`, `sync_paused`, `llm_streaming`, `web_port`, y `update.*`. Las claves de servicios nunca viven aquí. |
+| `settings.json` | preferencias editables: `user_name`, `persona_prompt`, `acknowledgements`, `apps` (allowlist), `voice_input_mode` (`wake_word` por defecto; di «Aura» para hablar, o elige `push_to_talk`), `autostart`, `voice_hotkey` (`Ctrl+Alt+K`), `followup_window_seconds` (seguimiento de push-to-talk), `tts_engine`, `edge_voice` (vacío = descubrir una voz `es-*`), `edge_speed`, `tts_volume`, `power_commands_enabled`, `search_provider` (`groq`), además de `timezone`, `sync_paused`, `llm_streaming` y `update.*`. Las claves de servicios nunca viven aquí. |
 | `aura.db` | mensajes de chat, auditoría de arranque/lanzamientos/intents, tareas locales, esquema para fases 4-8 |
 | Windows Credential Manager | entradas `AURA Desktop/groq`, `AURA Desktop/openrouter` y `AURA Desktop/integration:notion` / `integration:ticktick` — claves y tokens viven SOLO aquí y se guardan/borran desde Ajustes |
 | `logs\aura.log` | log rotativo pequeño |
@@ -409,6 +483,35 @@ Notepad/Explorador. Para añadir una app cerrando Aura primero:
 
 El router/LLM **nunca puede** añadir/editar entradas; solo puede *pedir* un alias
 que ya exista en esa lista. Si el alias no resuelve, Aura **no ejecuta nada**.
+
+### Abrir cualquier web por nombre (`open_site`)
+
+Los sitios web NO viven en la allowlist de apps: ahí entra `open_site`. Tres
+caminos, del más directo al más lento:
+
+```
+abre youtube.com              # dominio escrito por ti -> https://youtube.com directo
+abre la página de la UNAD     # frase fast path -> open_site
+entra al sitio web de spotify
+abre roblox                   # app no está en tu lista -> prueba el SITIO
+```
+
+Cómo se defiende de inventos del LLM (misma filosofía de honestidad del resto):
+
+1. El cerebro solo NOMBRA el dominio (`resolve_site_domain`, prompt de una
+   línea: "o línea vacía si no lo sabes con certeza"). Una respuesta que no
+   se parezca a un dominio se descarta.
+2. Antes de abrir SIEMPRE se verifica en vivo: DNS del host (se rechazan
+   `localhost`, loopback y `169.254.169.254` — metadatos de nube) y una
+   petición HTTPS de 6 s. 2xx/3xx o 4xx (403/401 demuestran que el dominio
+   existe aunque fusile bots) pasan; 5xx o caída no.
+3. Si nada se confirma, no se abre nada: queda la búsqueda de Google del
+   nombre abierta (`_web_search`, el camino de siempre) y Aura lo dice
+   hablado. Todo queda auditado en SQLite (`intent=open_site
+   decision=dominio_tal_cual|verificado|no_confirmado`).
+
+La verificación es red-apática: cada conexión tiene timeout y cualquier
+excepción cuenta como «no confirmado», nunca un crash.
 
 ### Música en Spotify (cuenta FREE: sin Premium, sin login de Spotify)
 
@@ -553,8 +656,8 @@ históricas de las fases anteriores no sustituyen esta lectura.
   QtWebEngine/QtQuick/QML, NADA de Tkinter) que vive en su propio hilo con la
   ÚNICA `QApplication` del proceso. Nace **oculta** al arrancar y de ahí en
   adelante solo se muestra/oculta: abrir es instantáneo, sin proceso satélite
-  ni `msedgewebview2`. **pywebview fue desinstalado del proyecto** y la rama
-  `--bar-window` ya no existe (responde con un aviso honesto y termina).
+  ni `msedgewebview2`. La UI web anterior y su servidor local se retiraron;
+  ninguna entrada de Aura abre esa interfaz en un navegador.
 - Diseño **píldora premium compacta: una sola línea, 440×46 px** (ancho
   ajustable 400–620, default 440), radio 23 px (mitad del alto). Tarjeta
   pintada con `QPainter` (antialiasing, sin estilos de sistema): vidrio
@@ -590,9 +693,14 @@ históricas de las fases anteriores no sustituyen esta lectura.
   filtro en la misma línea y scroll sin barra. Sin web, sin WebView2.
 - **Ajustes NATIVOS en la barra**: escribe `/settings` (o `/ajustes`,
   `/config`, `/opciones`, `/configuracion`, `/preferencias`) y la propia barra
-  se expande hacia abajo con un **panel de ajustes 100 % Qt** (scroll, filtro
-  de búsqueda con el mismo campo, checkboxes/combos/spinboxes reales). Cambiar
-  un control **persiste al instante** en `settings.json` (con auditoría en la
+  se expande hacia abajo con un **panel de ajustes 100 % Qt** organizado por
+  categorías; **Voz y orbe** incluye modelo de voz y ubicación, además de seis
+  colores para el orbe y las ondas (ámbar original, azul, turquesa, violeta,
+  rosa y verde), e **Integraciones** abre las conexiones de Notion y TickTick.
+  El color elegido se aplica en vivo. El filtro usa el
+  mismo campo y cada categoría muestra sus controles (checkboxes, combos y
+  spinboxes reales). Cambiar un control **persiste al instante** en
+  `settings.json` (con auditoría en la
   SQLite) y las claves que requieren reabrir AURA lo avisan. El primero Escape
   cierra el panel (la barra queda), el segundo cierra la barra; Enter en el
   panel significa «listo». El ancho de la barra se cambia EN VIVO desde el
@@ -611,28 +719,13 @@ históricas de las fases anteriores no sustituyen esta lectura.
   pintada propia es nítida en cualquier monitor. Nunca falla si un efecto
   falta.
 
-### Interfaz web local (solo historial, opcional)
+### Interfaz de escritorio Aura
 
-- La barra Qt es la **interfaz principal**; no abre ninguna pestaña. El chat
-  completo sigue disponible en `127.0.0.1:<web_port>` (default 8737, solo
-  loopback) como **opción secundaria** desde la bandeja → *Historial*. **La
-  ventana WebView2 fue eliminada**: si abres el historial, es una pestaña del
-  navegador que ya usas (sin `msedgewebview2.exe` ni procesos satélite).
-- Diseño: fondo azul-profundo, un solo acento ámbar (el **halo** de presencia que
-  respira; se agita cuando Aura habla), tipografía nativa Windows.
-- El historial persiste en SQLite igual que antes; cada página nueva carga los
-  últimos 40 mensajes por `/api/state`.
-- Transiciones instaladas de la librería *transitions.dev*: toasts con
-  **success-check dibujado** cuando creas/completas/mueves una tarea, **shimmer**
-  "Aura está pensando…", **shake** del composer si envías vacío, aparición suave
-  de mensajes; todo con guardas `prefers-reduced-motion`.
-- La página de chat envía y recibe por los mismos endpoints de siempre; las
-  órdenes de ventana (`/api/window`) son hoy un no-op documentado (el panel
-  de ajustes de verdad vive en la barra nativa).
-- Seguridad: POSTs exigen el token efímero que el proceso genera por arranque y
-  solo sirve a su propia página (same-origin); **sin CORS headers** — una página
-  ajena no puede leer ni conducir al asistente. Historial/keys: igual que siempre
-  (SQLite local, Credential Manager).
+La interfaz web local y el servidor loopback anteriores se retiraron. La
+aplicación principal es Aura en `desktop/`: Electron abre su propia
+ventana, conserva la bandeja y comparte el controlador Python, el chat y el
+historial SQLite. Los pasos de desarrollo e instalación están en
+[desktop/README.md](./desktop/README.md).
 
 ### Voz (Fase 3)
 
@@ -642,7 +735,13 @@ históricas de las fases anteriores no sustituyen esta lectura.
 - **`silenciate`** / **`unmute`**: apagan/encienden la voz y quedan guardadas en `settings.json` (`voice_muted_user`). Sin voz no hay carga del motor (0 MB extra).
 - Temperatura de la voz: `tts_rate` (palabras/min, por defecto 175) y `tts_volume` (0–1) en `settings.json`.
 - Latencia: la primera frase tras arrancar o tras 3 min en silencio tarda ~0.6–1 s extra (comtypes/SAPI init caliente). Las siguientes son inmediatas.
+- **Archivos y carpetas POR VOZ (2026-11)**: tras el permiso `files_full` («permiteme escribir archivos») Aura crea carpetas, crea archivos y blocs de notas con contenido dictado, AGREGA texto a un archivo existente, lee archivos y BORRA (borrar SIEMPRE pide una frase escrita exacta en el chat, jamás por voz, y va a la Papelera con `SHFileOperation` FOF_ALLOWUNDO — nada de borrado permanente). Solo toca raíces conocidas del perfil (escritorio, documentos, descargas, imágenes, música, videos); nombres limpiados contra reservadas de Windows (`con`, `aux`...); crear nunca pisa (usa «nombre (2).txt»). Ruta fast-path determinista («crea una carpeta X», «crea un bloc de notas X que diga Y», «agregale Z al archivo X», «lee el archivo X», «borra la carpeta X en descargas») + 5 acciones nuevas del protocolo LLM (`create_folder`, `create_file`, `append_file`, `read_file`, `delete_file`). Cada operación queda auditada en la base y el permiso se ve en «estado de permisos» y se quita con «revoca archivos».
+- **SOS del habla (2026-11)**: en la copia instalada el fallback SAPI/pyttsx3 moría con `ModuleNotFoundError: No module named 'pywintypes'` (arranque con Python base no ejecuta el `.pth` de pywin32). `scripts/boot_aura.py` ahora replica esas rutas y la voz de respaldo de Windows vuelve a funcionar cuando edge-tts no tiene internet.
+- **Sordera por dispositivo muerto (2026-11)**: el "micrófono por defecto" de Windows puede ser un endpoint SIN canales de entrada (los altavoces expuestos como entrada) — abrir ahí deja a Aura sorda en silencio. Ahora `aura/audio_input.py` elige el micrófono REAL (default si graba de verdad, si no el primero con nombre de micro; `mic_device` en settings.json fuerza uno por nombre), la escucha local prueba 16k→44.1→48k con re-muestreo a 16k para Vosk (WO Mic rechaza 16k), y una vigilancia del núcleo queda en el log si el micrófono entrega silencio absoluto (nivel ~0) en vez de quedarse muda sin dar razones. El STT de la hotkey usa el mismo resolutor.
+- **Palabra de activación flexible + trato de mayordomo (2026-11-01)**: la escucha local acepta las variantes del Vosk small («aurora», «laura», «aula», «ahora», «hora») como «Aura». Si «ahora» llega sola, espera hasta cinco segundos la frase siguiente para admitir una llamada partida; «hora» y «aula» solas no activan nada. Cada frase oída queda en el log (`vosk texto reconocido`) y el comando recibido también (`wake-word command`). El modo manos libres responde «Dígame, señor» al oír «Aura» sola; las acciones y respuestas se dirigen al usuario con cortesía. Nuevo `scripts\escucha_probe.py`: muestra en pantalla lo que Aura escucha EN TIEMPO REAL, con el nivel del micrófono —-diagnóstico honesto sin abrir log.
 - **Animación de la aura (overlay)**: con cualquier motor la animación aparece cuando Aura habla. **edge y Kokoro mandan niveles FFT reales por UDP** (las 7 barras reaccionan a la voz de verdad — Kokoro ahora alimenta el analizador, antes no mandaba nada y el overlay no se veía); **SAPI/páginas sin PCM pulsan un halo idle honesto**. El overlay queda oculto sin coste cuando no habla. Con `overlay_position: "taskbar"` la animación se clava **en el hueco entre los botones de la barra y la bandeja del reloj** (al lado de tus apps, nunca encima de ellas). El orbe (`overlay_style: "orb"`) tiene **degradado circular real**: el halo muere con alfa 0 en el borde de la ventana, sin la línea rectangular que antes cortaba el brillo arriba y abajo.
+- **Posición POR VOZ y esquinas (2026-10-31)**: «Aura, coloca tu voz a la izquierda», «pon tu animación en la esquina de arriba derecha», «colocala abajo», «pon tu voz a la barra» — la posición ahora acepta `center`, `taskbar`, `left`, `right` y las 4 esquinas (`top-left`, `top-right`, `bottom-left`, `bottom-right`), elegible también en **Ajustes** (posicion del halo). El overlay relee `settings.json` al empezar cada frase: cambia SIN reiniciar. Respete siempre el área disponible (jamás tapa la barra de tareas, esté donde esté) y se clasifica deterministicamente en `router.overlay_position_from_text` (sin lado claro no se adivina: sigue al cerebro).
+- **Bug 2026-10-31 corregido: el overlay NUNCA aparecía en la copia instalada** — el hijo se lanzaba con el Python BASE (el de boot_aura) sin PYTHONPATH: no importaba ni `aura` ni PySide6 y moría al nacer en silencio. Ahora `_start_overlay` repica la ruta de `boot_aura.py` en el entorno del hijo y además hace un chequeo de vida a los 4 s que deja la causa en el log si alguna vez muere.
 - **Una sola voz, sin vaiven**: los cortes de red de edge-tts (TCP/TLS titubea a ratos) NO degradan al instante a la voz de Windows: cada frase se reintenta 2 veces más (0.5 s y 1.2 s de espera) y solo si el corte persiste habla SAPI como respaldo. El aviso del cambio sale **una vez por corte** (cooldown de 2 min) en vez de en cada frase; en cuanto la voz vuelve, el próximo corte vuelve a avisar. La voz de respaldo también es mujer (Helena es-ES), así que Aura siempre habla como mujer — cambia el timbre solo si el corte es real.
 - **Habla corrido, no a tirones**: el streaming del cerebro entrega frase por frase, pero la voz ya no la dice una por una (Kokoro sintetiza cada frase al tocarle: 2-4 s de silencio entre frases). Ahora `SpeechWorker` **agrupa las frases que ya llegaron en una sola emisión** (ventana de 0.35 s solo si el streaming está vivo): el motor recibe el bloque completo y lo dice corrido — Kokoro sintetiza una vez por bloque, cero huecos internos. Si el cerebro tarda en seguir escribiendo (p. ej. `investiga` mientras navega), la pausa es la del modelo pensando, no la voz.
 
@@ -652,26 +751,64 @@ Motor TTS **neural local** (Kokoro-82M vía `kokoro-onnx`, sin nube, sin PyTorch
 
 ### Entrada de voz
 
-La escucha no arranca al iniciar AURA. En el modo predeterminado de activación
-manual, `Ctrl+Alt+K` (editable como `voice_hotkey` en `settings.json`) o el
-botón de micrófono activa/desactiva la escucha; el indicador visible permanece
-encendido mientras el micrófono está abierto. Cuando AURA termina de hablar,
-mantiene una ventana breve de seguimiento (`followup_window_seconds`, ocho
-segundos por defecto) y luego pausa la escucha. El audio de cada frase solo se envía en
-memoria a la API oficial de transcripción de Groq, con la clave Groq que tú
-guardaste en Credential Manager; AURA no guarda grabaciones. Sin esa clave no
-se sube audio. La cuota y límites son los de tu propia cuenta Groq.
+En el modo predeterminado, puedes hablarle directamente diciendo «Aura»
+seguido de tu pedido. La detección de la palabra y la transcripción se hacen
+localmente con Vosk; no hace falta pulsar un atajo ni activar un botón.
+Después de responder, Aura permite continuar la charla durante unos segundos
+sin repetir su nombre.
 
-`wake_word_enabled` está apagado. La activación local por «Aura» todavía no
-está implementada: no se abre el micrófono ni se procesa audio en ese modo.
-No se instala ni habilita un servicio de escucha continua de forma silenciosa.
+El modo `wake_word` escucha continuamente «Aura» con Vosk y el modelo español
+local. Solo procesa el comando cuando la frase empieza con «Aura» —
+**aceptando las variantes que el Vosk small suele trascribir mal** (coincidencia
+flexible): `aurora`, `laura`, `aula`, `ahora`, `hora`. Las tres primeras
+despiertan incluso solas («Dígame, señor»); las otras tres solo despiertan si
+traen un comando detrás («ahora dime la hora»), para no despertarse con
+cualquier muletilla. Toda la detección y transcripción se queda en el equipo;
+el texto reconocido queda en el log (`vosk texto reconocido: …`) y sigue el
+flujo normal de Aura. El tooltip de la bandeja indica cuándo está activa la
+escucha local. Durante la respuesta hablada, la captura se pausa para evitar
+que Aura se active a sí misma (media dúplex). Para instalar el modelo (≈40 MB),
+instalar el modelo y activar este modo:
+
+```powershell
+python scripts\setup_wake_word.py --enable-wake-word
+```
+
+Para que Aura también arranque al iniciar sesión, añade `--enable-startup`.
+
+Librerías exactas (venv del proyecto):
+
+```powershell
+pip install sounddevice vosk
+```
+
+**Prueba en tiempo real de lo que Aura oye** (consola, frases parciales y
+finales + medidor de nivel del microfono cada 2 s):
+
+```powershell
+python scripts\escucha_probe.py [--device "WO Mic"] [--segundos 30]
+```
+
+La escucha de activación local viene habilitada de forma predeterminada; el
+micrófono se puede desconectar o cambiar a `push_to_talk` en Ajustes. Sin el
+modelo o el micrófono, Aura muestra un error explícito y no envía audio
+ambiente a Groq. La respuesta del cerebro puede seguir usando el proveedor
+configurado.
+
+**Charla manos libres**: di «Aura» una vez y continúa hablando sin repetir su
+nombre. La conversación permanece activa hasta que digas «espera la palabra
+Aura» (o cierres Aura); entonces volverá a exigir la activación. Mientras Aura
+habla, el micrófono queda en pausa (media dúplex), así que no se escucha a sí
+misma. Vosk reconoce el audio localmente; mientras la charla esté activa, las
+frases reconocidas se procesan como turnos hablados y pueden enviarse al
+proveedor de IA configurado.
 
 ### Voz natural y precisión del micrófono
 
 - **Modo voz automático**: cuando el turno entra por el micrófono, el cerebro
   recibe un bloque de estilo hablado. Aura reacciona primero a lo que dijiste,
-  contesta en 2–3 frases, evita markdown/listas y no arranca siempre con
-  «Claro» o «Por supuesto». La transcripción puede traer palabras mal oídas:
+  contesta en una o dos frases, se dirige al usuario como «señor», evita
+  markdown/listas y mantiene un tono refinado. La transcripción puede traer palabras mal oídas:
   el prompt le pide interpretar con tolerancia y pedir repetir **solo** la
   parte que no entendió. Los turnos escritos conservan el estilo normal.
 - **Oído más preciso**: el audio se envía a Groq a **16 kHz mono** (lo que
@@ -710,7 +847,7 @@ Los modos `ttf`/`e2e` pueden conectarse al endpoint de Edge TTS; `e2e`
 transmite la frase capturada a Groq con tu clave. Esas mediciones requieren
 consentimiento, internet, micrófono y proveedores disponibles. El modo
 `process` advierte sobre el presupuesto de 80 MB RAM y 1 % CPU de un núcleo.
-No hay medición de idle para wake word porque ese motor aún no está incluido.
+El uso de CPU/RAM en reposo del modelo local de wake word aún no se ha medido.
 
 ```powershell
 # deps (venv actual) + modelo (~340 MB en %LOCALAPPDATA%\AURA Desktop\models\kokoro)
@@ -768,16 +905,9 @@ estado de permisos          # lista qué tengo activo
 
 ## Verified vs. hecho en fases siguientes
 
-**Verificado en esta máquina (Fase UI - interfaz web local):**
-- 127/127 tests unitarios (17 nuevos: estáticos/state/SSE/token/403/400/orden de
-  acciones del bridge/keepalive de broadcasts, contra un app falso).
-- Servidor verificado en vivo: `GET /` sirve la página con tu diseño (halo,
-  composer, toasts), `/api/state` devuelve historial + token, `/api/stream`
-  entrega eventos en vivo (`msg`, `status`, `speaking`, `action`, `focus`).
-- Boot limpio (`--smoke`) y RAM/CPU idle dentro del presupuesto (mediciones abajo);
-  la barra rápida corre NATIVA con PySide6 en un hilo del propio proceso AURA
-  (números de la comparación arriba); la ventana de chat/respaldo sigue siendo
-  WebView2 y su coste solo existe mientras está abierta.
+**Interfaz anterior retirada:** la UI web local, el servidor loopback y sus
+pruebas se eliminaron al migrar a la aplicación de escritorio Aura. El panel Electron mantiene el
+controlador, la conversación y la persistencia local.
 
 **Verificado en esta máquina (Fase 4 - cerebro IA):**
 - 110/110 tests unitarios (47 nuevos: taxonomía de errores HTTP → categorías, retry
@@ -838,13 +968,19 @@ push-to-talk y PyInstaller .exe.
 
 ## Desinstalar
 - Cerrar Aura desde el ícono de bandeja → **Salir**.
+- Desactivar **Iniciar Aura con Windows** desde Ajustes si se habilitó.
 - Borrar `D:\Proyectos\Aura-Asistente` (carpeta del proyecto con `.venv`).
 - Borrar `%LOCALAPPDATA%\AURA Desktop` (datos y logs).
-- No se instala en registro, ni servicios, ni drivers.
+- No instala servicios ni drivers; el inicio automático usa la clave Run del
+  usuario actual de Windows y se elimina al desactivar el ajuste.
 
 ## Seguridad (Fase 4)
-- Sin teclado global salvo los atajos propios. El micrófono solo se activa
-  manualmente; no hay escucha de wake word ni captura de pantalla automática.
+- Sin teclado global salvo los atajos propios. Por defecto, Vosk mantiene
+  escucha local para detectar «Aura» y transcribir el comando; en
+  `push_to_talk`, el micrófono solo se activa manualmente. El audio ambiente
+  no se envía a la nube; el texto reconocido sí puede enviarse al proveedor IA
+  configurado.
+  No hay captura de pantalla automática.
 - Lanzo solo ejecutables de la allowlist del usuario, **sin shell**.
 - Auditoría local de eventos (`app_launch`, `app_start`, `app_exit`) en `aura.db`.
 - API keys: **solo en Credential Manager** (`SecretStore` con keyring); nunca en
@@ -958,7 +1094,7 @@ que leyó de verdad en esa tarea**. No es una segunda app ni un segundo registro
 de herramientas: usa el bucle acotado de [`aura/agent.py`](aura/agent.py) y las
 skills registradas de Aura (`web_search`, `web_fetch`).
 
-**Cómo se usa** (el comando de chat/voz todavía lo atiende el puente Jarvis
+**Cómo se usa** (el comando de chat/voz lo atiende el puente de compatibilidad
 heredado; la skill y su bucle ya son de Aura):
 
 ```
@@ -1045,7 +1181,7 @@ ajustes), así que sus pruebas reales solo cubren la ruta local + el mensaje
 honesto «solo en Aura: Notion y TickTick no están conectados». La ruta de
 Notion/TickTick está cubierta con dobles de prueba, no contra tus cuentas.
 
-## Comandos de Aura (nombre principal: Aura · alias opcional: Jarvis)
+## Comandos de Aura
 
 ```
 Aura, qué skills tienes            ·  lista el registro de skills de Aura
@@ -1058,7 +1194,11 @@ borra el índice                    ·  pide frase ESCRITA
 usa la skill <id> con {json}       ·  ejecuta una skill registrada (topes + auditoría)
 investiga a fondo <tema>           ·  deep_research con citas verificadas
 agente <tarea>                     ·  bucle acotado sobre skills de solo lectura
-activa / desactiva el modo Jarvis  ·  persona formal de mayordomo
+descansa / ve a descansar          ·  entra en DESCANSO; despierta al llamarla
+calla                              ·  baja un nivel persistente y entra en DESCANSO
+ya vuelvo, trabaja                  ·  registra AUSENTE-TRABAJANDO (sin tareas autónomas aún)
+estoy de vuelta                     ·  vuelve a ACTIVA (sin informe de ausencia aún)
+habla más / habla menos             ·  ajusta un nivel de proactividad (0–4)
 ```
 
 **Reglas de confirmación:** aprobar una carpeta, quitarla o borrar el índice
@@ -1067,9 +1207,64 @@ solo se ejecuta con una **frase escrita exacta** (`CONFIRMO INDEXAR <ruta>`,
 cancelada por cualquier otro mensaje. **Por voz se rechaza siempre**: la voz
 nunca concede un permiso.
 
-**Modo Jarvis:** apagado por defecto (`jarvis_mode: false`). Al activarlo se
-añade al prompt de personalidad una instrucción de mayordomo («señor»,
-español correcto, sin repetir tu frase). No cambia permisos ni herramientas.
+**Identidad de Aura:** es una asistente digital femenina, refinada, serena,
+leal y competente. Su trato elegante forma parte de Aura; responde en español
+o inglés y usa «señor» o «sir» con naturalidad.
+La personalidad solo afecta la comunicación: no concede permisos ni modifica
+herramientas, confirmaciones ni seguridad.
+
+### Perfil personal de Aura
+
+El perfil estructurado se guarda localmente en SQLite (`user_profile`), no en
+`settings.json`. Se puede consultar o cambiar en la sección «Perfil y
+personalidad» de `/settings`, desde el panel nativo de la barra o con comandos
+de chat:
+
+```text
+perfil
+perfil nombre Justin
+perfil trato mixto
+perfil formalidad 4
+perfil humor 0
+perfil proactividad 2
+perfil longitud normal
+perfil silencio 22:30-07:30
+perfil personalidad activada
+olvida mi nombre
+restablece mi perfil
+```
+
+Los campos son validados y estructurados; el perfil no admite instrucciones ni
+credenciales. El nombre configurado y las preferencias pertinentes se incluyen
+en el contexto de la conversación para personalizar respuestas. La proactividad
+del perfil solo ajusta el estilo: los avisos siguen apagados hasta que se
+activen explícitamente en Ajustes. «Olvida mi nombre» elimina ese dato y
+«restablece mi perfil» restaura los valores originales.
+
+### Presencia (Fase 1)
+
+La presencia se guarda en SQLite y cada transición se audita. Los plazos por
+defecto son `presence.attentive_after_seconds = 120` y
+`presence.rest_after_seconds = 600` en `settings.json`; el segundo debe ser
+mayor que el primero. `calla` reduce un nivel persistente de proactividad antes
+de entrar en descanso. En AUSENTE-TRABAJANDO Aura todavía no ejecuta una cola
+autónoma; «estoy de vuelta» tampoco inventa un informe.
+
+Medición aislada del proceso Aura en Windows (umbrales de prueba 60/120 s,
+voz/wake word, overlay y proactividad desactivados; ventanas de 8–9 s):
+
+| Estado | RSS | Memoria privada | CPU de un núcleo |
+|---|---:|---:|---:|
+| ACTIVA | 111.4 MB | 74.8 MB | 0.00 % |
+| ATENTA | 111.2 MB | 74.4 MB | 0.19 % |
+| DESCANSO | 111.2 MB | 74.4 MB | 0.00 % |
+| AUSENTE-TRABAJANDO | 111.2 MB | 74.2 MB | 0.00 % |
+
+Las trazas confirmaron las cuatro transiciones medidas. Esta medición no
+verifica el wake word, la voz ni el modo de ausencia con una cola real; la RAM
+en DESCANSO excede la referencia aproximada de 42 MB y queda como pendiente.
+La suite completa ejecutada reportó 1393 passed, 1 skipped y 2 fallos ajenos
+a presencia (`test_piper_provider` y `test_secrets`).
 
 `usa la skill <id> con {json}`, `investiga a fondo <tema>` y `agente <tarea>`
 usan el **mismo** registro de skills y el mismo `SkillExecutor` de Aura que el

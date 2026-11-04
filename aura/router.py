@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Optional
 
 from aura import prompt as prompt_mod
+from aura import files
 
 
 @dataclass
@@ -46,6 +48,20 @@ _OPEN = re.compile(
     r"^(?:abrem(?:e)?\b|abri?rme?\b|abre\b"
     r"|ejecut(?:a|ame)\b|arranc(?:a|ame)\b|corre(?:me)?\b"
     r"|open\b|run\b|launch\b|start\b)\s+(?P<alias>.+)$")
+
+# WEB POR NOMBRE: "abre la pagina de X" / "entra al sitio web de X".
+# La web NO es una app de la allowlist: cae en open_site (LLM nombra el
+# dominio y la app lo confirma vivo; sin cerebro, busqueda de Google).
+_OPEN_SITE_PHRASE = re.compile(
+    r"^(?:abre|abrime|abri|open|entra(?:\s+a)?)\s+(?:me\s+)?"
+    r"(?:la\s+|el\s+|mi\s+|al\s+|una\s+)?"
+    r"(?:pagina|paginas|web|sitio|portal)"
+    r"(?:\s+web)?(?:\s+oficial)?\s+"
+    r"(?:de\s+(?:la|los|las)|del|de)\s+(?P<name>.+)$")
+
+# Un token con PUNTO y TLD ("youtube.com") es un sitio, nunca un alias de app.
+_DOMAIN_HINT_RE = re.compile(
+    r"^[a-z0-9][a-z0-9._-]*\.[a-z]{2,}$", re.IGNORECASE)
 
 _LIST_STARTS = ("muestra", "muestrame", "ensename", "dime",
                 "ver", "lista", "listame")
@@ -78,6 +94,18 @@ _HOW_GOING = re.compile(
 _DND = re.compile(
     r"^(?:no\s+me\s+molestes|modo\s+no\s+molestar|no\s+molestar)"
     r"(?P<tail>\s+.*)?$")
+# Mover la animacion de audio ("coloca tu voz a la izquierda"): verbo +
+# palabra de la animacion (o pronombre pegado: "colocala abajo"); el lado
+# lo clasifica overlay_position_from().
+_OVERLAY_MOVE_KW = re.compile(
+    r"^(?:pon(?:me|le)?|colocate?|coloca(?:me|le)?|cambiate?|"
+    r"cambia(?:me|le)?|pasate?|pasa(?:me|le)?|muevete?|mueve(?:me|le)?|"
+    r"llevate?|lleva(?:me|le)?|meteme)\b"
+    r"(?:\s+(?:tu|tus|la|el|lo|los|las|mi|me|te))?\s+"
+    r"(?:voz|animacion|visual|onda|orbe|halo)\b(?P<tail>[\s\S]*)$")
+_OVERLAY_MOVE_CLITIC = re.compile(
+    r"^(?:colocal[aeo]|ponl[aeo]|pasal[aeo]|muevel[aeo]|lleva?l[aeo]|"
+    r"cambial[aeo]|metem[aeo])\b(?P<tail>[\s\S]*)$")
 _DND_OFF = re.compile(
     r"^(?:(?:desactiva|quita|apaga|termina|cancela|sal\s+de)\s+"
     r"(?:el\s+|del\s+)?(?:modo\s+)?(?:no\s+molestar|no\s+molestes)"
@@ -90,6 +118,14 @@ _TALK_LESS = re.compile(
 _TALK_MORE = re.compile(
     r"^(?:habla(?:me)?\s+mas|mas\s+charla|sube(?:le)?\s+(?:la\s+)?(?:charla|voz)|"
     r"sigue\s+hablando|comenta(?:me)?\s+mas)$")
+_PRESENCE_REST = re.compile(
+    r"^(?:descansa|ve\s+a\s+descansar|vete\s+a\s+descansar|"
+    r"a\s+descansar)\s*[.?!]*$")
+_PRESENCE_SHUSH = re.compile(r"^(?:calla|callate)\s*[.?!]*$")
+_PRESENCE_AWAY = re.compile(
+    r"^(?:ya\s+vuelvo\s*,?\s*trabaja)\s*[.?!]*$")
+_PRESENCE_RETURN = re.compile(
+    r"^(?:estoy\s+de\s+vuelta|ya\s+volvi|volvi)\s*[.?!]*$")
 _NEVER_THIS = re.compile(
     r"^(?:ya\s+no\s+me\s+avises(?:\s+mas)?(?:\s+de\s+esto)?|"
     r"no\s+me\s+avises(?:\s+mas)?(?:\s+de\s+esto)?|"
@@ -167,6 +203,89 @@ _SCREEN_WATCH = re.compile(
 _SCREEN_STOP = re.compile(
     r"^(?:deja\s+de\s+(?:mira[r]|ver|espiar|vigilar)(?:\s+(?:mi\s+|la\s+)?pantalla)?"
     r"|deten\s+el\s+modo\s+vigia|para\s+el\s+modo\s+vigia)$")
+
+# -- ARCHIVOS Y CARPETAS de TU PC (aura/files.py) -----------------------------
+# Solo raices conocidas (escritorio, documentos, descargas, imagenes,
+# musica, videos); nombres limpios por aura.files.clean_name en la app;
+# borrar SIEMPRE pide frase escrita (la app lo coordina).
+_FILE_FOLDER_NOUN = r"(?:carpetas?|folders?|directorios?)"
+_FILE_NOUN = (r"(?:bloc(?:k)?\s+de\s+notas|archivo[s]?|documento[s]?|"
+              r"documento\s+de\s+texto|texto[s]?|ficher[oos]?)")
+_FILES_ROOTS = (r"(?:escritorio|desktop|mis\s+documentos|documentos?"
+                r"|descargas?|downloads?|imagenes?|fotos|musica|videos?)")
+_FILES_NAME_PREFIX = (r"(?:llamad[oa]s?\s+|con\s+(?:el\s+)?nombre"
+                      r"(?:\s+(?:de|para))?(?:\s+de\s+)?|de\s+)?")
+_FILES_ROOT_TAIL = (r"(?:\s+(?:en|dentro\s+de)\s+(?:el\s+|la\s+|mi\s+)?"
+                    rf"(?P<root>{_FILES_ROOTS}))?")
+# Permisos de los ARCHIVOS: misma familia que "permite abrir todo", pero
+# para el permiso files_full (aura/access.py GRANT_FILES).
+_GRANT_FILES = re.compile(
+    rf"^{_GOOD_PERMIT_VERB}\s+(?:a\s+aura\s+(?:pueda\s+|que\s+)?)?"
+    r"(?:pueda\s+|usar\s+(?:la\s+)?|obtener\s+)?"
+    r"(?:la\s+|el\s+|los\s+|las\s+)?"
+    r"(?:escritura\s+de\s+|edicion\s+de\s+)?"
+    r"(?:crear|escribir|editar|modificar|leer|abrir|borrar|eliminar)?\s*"
+    r"(?:los\s+|las\s+|el\s+|la\s+)?"
+    r"(?:archivos?(?:\s+y\s+carpetas)?|carpetas(?:\s+y\s+archivos)?|"
+    r"documentos?|textos?)$")
+_FILES_FOLDER = re.compile(
+    rf"^(?:crea(?:me)?|haz(?:me)?|hace(?:me)?|monta(?:me)?|nueva)\s+"
+    r"(?:un[as]?\s+|el\s+|la\s+|los\s+|las\s+|mis\s+)?"
+    rf"(?P<kind>{_FILE_FOLDER_NOUN})\s+"
+    rf"{_FILES_NAME_PREFIX}"
+    r"(?P<name>.+?)"
+    rf"{_FILES_ROOT_TAIL}\s*$")
+_FILES_FILE = re.compile(
+    rf"^(?:crea(?:me)?|haz(?:me)?|hace(?:me)?|escribe(?:me)?)\s+"
+    r"(?:un[as]?\s+|el\s+|la\s+|unos\s+|los\s+|las\s+|mis\s+)?"
+    rf"(?P<kind>{_FILE_NOUN})\s+"
+    rf"{_FILES_NAME_PREFIX}"
+    r"(?P<rest>[\s\S]+)$")
+_FILES_FOLDER_FILE_CHAIN = re.compile(
+    r"^(?:crea(?:me)?|haz(?:me)?|hace(?:me)?)\s+"
+    r"(?:un[ao]?\s+)?(?:carpeta|folder|directorio)\s+"
+    r"(?:(?:llamalo|llamala|llamado|llamada|"
+    r"con\s+(?:el\s+)?nombre(?:\s+de)?)\s+)?"
+    r"(?P<folder>.+?)\s+y\s+"
+    r"(?:crea(?:me)?|haz(?:me)?|hace(?:me)?|escribe(?:me)?)\s+"
+    r"(?:un[oa]?\s+)?(?:bloc(?:k)?\s+de\s+notas|archivo|documento)\s*"
+    r"(?:(?:llamado|llamada|llamalo|llamala)\s+)?"
+    r"(?P<file>.*?)\s+dentro\s+de\s+"
+    r"(?:(?:el|ella|la|esa|este|esta|dicha)\s*)?"
+    r"(?:folder|carpeta)?\s*[.!?]*$")
+_FILES_APPEND = re.compile(
+    rf"^(?:agreg(?:a|ame|ale|adle)|anhadel[ae]|anhade|escribel[ae]|"
+    r"metel[ae]|echale|sumale)\s+(?P<text>.+?)\s+"
+    r"(?:en\s+(?:el\s+|la\s+|mi\s+)?|dentro\s+de\s+(?:el\s+|la\s+|mi\s+)?|"
+    r"al\s+|a\s+la\s+|a\s+el\s+|a\s+mi\s+)"
+    rf"(?P<kind>{_FILE_NOUN}|{_FILE_FOLDER_NOUN})\s+"
+    r"(?:llamad[oa]s?\s+)?"
+    r"(?P<name>.+?)"
+    rf"(?:\s+(?:en|dentro\s+de)\s+(?:el\s+|la\s+|mi\s+)?(?P<root>{_FILES_ROOTS}))?"
+    r"\s*$")
+_FILES_READ = re.compile(
+    rf"^(?:lee(?:me)?|leemelo|mostrame|ensename)\s+(?:el\s+|la\s+|mi\s+)?"
+    rf"(?:bloc\s+de\s+notas|archivo|documento|texto|fichero)\s+"
+    rf"{_FILES_NAME_PREFIX}"
+    r"(?P<name>.+?)"
+    rf"(?:\s+(?:en|de|dentro\s+de)\s+(?:el\s+|la\s+|mi\s+)?(?P<root>{_FILES_ROOTS}))?"
+    r"\s*$")
+_FILES_READ_ALT = re.compile(
+    rf"^que\s+dice\s+(?:el\s+|la\s+|mi\s+)?(?:bloc\s+de\s+notas|archivo|"
+    rf"documento|texto|fichero)\s+{_FILES_NAME_PREFIX}"
+    r"(?P<name>.+?)"
+    rf"(?:\s+(?:en|de|dentro\s+de)\s+(?:el\s+|la\s+|mi\s+)?(?P<root>{_FILES_ROOTS}))?"
+    r"\s*$")
+_FILES_DELETE = re.compile(
+    r"^(?:borr[ae]|borrame|borrar|elimin[ae]|eliminame|eliminar|remueve|"
+    r"remueveme|sacame|desaparece(?:me)?)\s+"
+    r"(?:el\s+|la\s+|los\s+|las\s+|mis\s+)?"
+    rf"(?P<kind>(?:bloc\s+de\s+notas|archivo[s]?|documento[s]?|texto[s]?"
+    rf"|ficher[oos]?|{_FILE_FOLDER_NOUN}))\b\s*"
+    r"(?:llamad[oa]s?\s+|de\s+|el\s+)?"
+    r"(?P<name>.+?)"
+    rf"(?:\s+(?:en|de|dentro\s+de)\s+(?:el\s+|la\s+|mi\s+)?(?P<root>{_FILES_ROOTS}))?"
+    r"\s*$")
 
 # Orden compuesta dentro de un "abre ...": el fast path SOLO abre apps
 # sueltas. Si el usuario encadena ("abre spotify y pon la playlist x",
@@ -337,6 +456,19 @@ _HOW_ARE_YOU = re.compile(
 _WHO_ARE_YOU = re.compile(
     r"^(?:quien(?:es)?\s+eres\??|que\s+eres\??|eres\s+(?:una?\s+)?(?:ia|ai)\??"
     r"|what\s+are\s+you\??|who\s+are\s+you\??)$")
+_JARVIS_QUESTION = re.compile(
+    r"^(?:"
+    r"(?:quien(?:\s+es)?|que\s+es|que\s+opinas\s+de|que\s+piensas\s+de|"
+    r"hablame\s+de|dime\s+(?:quien\s+es|algo\s+sobre)|conoces\s+a)\s+jarvis"
+    r"|jarvis\s+(?:es|seria|sera)\s+(?:mejor|superior|mas\s+inteligente)"
+    r"(?:\s+(?:que|a)\s+(?:tu|ti|usted))?"
+    r"|(?:eres|soy)\s+(?:mejor|superior)\s+(?:que|a)\s+jarvis"
+    r"|(?:who\s+is|what\s+is|what\s+do\s+you\s+think\s+(?:of|about)|"
+    r"tell\s+me\s+about)\s+jarvis"
+    r"|are\s+you\s+(?:better|smarter|superior)\s+than\s+jarvis"
+    r"|is\s+jarvis\s+(?:better|smarter|superior)\s+than\s+you"
+    r"|jarvis\s+is\s+(?:better|smarter|superior)\s+than\s+you"
+    r")\??$")
 
 # -- sesion de trabajo / cierre de jornada ----------------------------------
 # Frases COMPLETAS, en minusculas y sin acentos (vista). Van antes de
@@ -372,9 +504,12 @@ _WRAP_UP = re.compile(
 # El apagado/reinicio pide confirmacion y tiene una cuenta regresiva fija:
 # 'cancela el apagado' lo aborta (shutdown /a). audit quedan en el log.
 _POWER_OFF = re.compile(
-    r"^(?:apag(?:a|ue|ar|ame)\s+(?:mi\s+|el\s+|la\s+)?|shut\s?down\s+(?:my\s+|the\s+)?"
-    r"|turn\s+off\s+(?:my\s+|the\s+)?)"
-    r"(?:pc|computador[ao]?|equipo|ordenador|computer)"
+    r"^(?:(?:apag(?:a|ue|ar|ame)\s+(?:(?:mi|el|la)\s+)?"
+    r"(?:pc|computador[ao]?|equipo|ordenador|computer))|"
+    r"apag[aá]la|(?:shut\s?down|turn\s+off)\s+"
+    r"(?:(?:my|the)\s+)?(?:pc|computer))"
+    r"(?:\s+(?P<when>en\s+\d+\s+(?:segundos?|minutos?|horas?)|"
+    r"a\s+las?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?))?"
     r"(?:\s+(?:ya|ahora|ahorita|al\s+tiro))?\s*\??$")
 _POWER_RESTART = re.compile(
     r"^(?:reinicia(?:r|me)?|restart)\s+(?:mi\s+|el\s+|la\s+)?"
@@ -384,6 +519,13 @@ _POWER_SLEEP = re.compile(
     r"(?:pc|computador[ao]?|equipo|ordenador|computer)"
     r"|pon(?:me)?\s+(?:mi\s+)?(?:pc|equipo)\s+en\s+suspension"
     r"|sleep\s+(?:my\s+|the\s+)?(?:pc|computer))\s*\??$")
+_POWER_HIBERNATE = re.compile(
+    r"^(?:hiberna(?:r|me)?\s+(?:(?:mi|la)\s+)?"
+    r"(?:pc|computador[ao]?|equipo|ordenador)|"
+    r"pon(?:me)?\s+(?:mi\s+)?(?:pc|equipo)\s+en\s+hibernacion)\s*\??$")
+_POWER_LOGOFF = re.compile(
+    r"^(?:cierra(?:r)?\s+(?:la\s+)?sesion|"
+    r"cierra(?:r)?\s+sesion\s+de\s+windows|log\s?off)\s*\??$")
 _POWER_CONFIRM = re.compile(
     r"^(?:confirmo(?:\s+el)?\s+apagado|confir(?:ma|me)\s+(?:el\s+)?apagado"
     r"|apagado\s+confirmado)$")
@@ -394,6 +536,59 @@ _POWER_LOCK = re.compile(
     r"^(?:bloque(?:a|ame|ar|ue)\s+(?:mi\s+|el\s+|la\s+)?"
     r"(?:pc|pantalla|equipo|computador[ao]?|ordenador|windows|computer)"
     r"|lock\s+(?:my\s+|the\s+)?(?:pc|screen|computer|workstation))\s*\??$")
+_BRIGHTNESS = re.compile(
+    r"^(?P<verb>pon|ajusta|cambia|sube|baja)\s+(?:el\s+)?brillo"
+    r"(?:\s+(?:a|al)\s+(?P<percent>\d{1,3})\s*%?)?\s*\??$")
+_VOLUME_SET = re.compile(
+    r"^(?:pon|ajusta|sube|baja)\s+(?:el\s+)?volumen"
+    r"\s+(?:a|al)\s+(?P<percent>\d{1,3})\s*%?\s*\??$")
+_SCREENSHOT = re.compile(
+    r"^(?:toma(?:me)?\s+)?(?:una\s+)?(?:captura|screenshot)"
+    r"(?:\s+de\s+(?:la\s+)?pantalla)?\s*\??$")
+_FOCUS_APP = re.compile(
+    r"^(?:cambia(?:r)?\s+a|ve\s+a|trae\s+(?:al\s+frente\s+)?|"
+    r"bring\s+up\s+|switch\s+to\s+)(?:la\s+ventana\s+de\s+)?"
+    r"(?P<name>.+?)\s*\??$")
+_TIMER = re.compile(
+    r"^(?:(?:pon(?:me)?\s+)?(?:un\s+)?temporizador|"
+    r"recu[eé]rdame|av[ií]same)"
+    r"\s+(?:de\s+|en\s+)?(?P<amount>\d{1,5})\s*"
+    r"(?P<unit>segundos?|mins?|minutos?|hrs?|horas?)"
+    r"(?:\s+(?:(?:para|que)\s+)?(?P<title>.+))?\s*\??$")
+_TIMER_CANCEL = re.compile(
+    r"^(?:cancela(?:r)?\s+(?:el\s+)?(?:temporizador|timer|alarma)|"
+    r"cancela(?:r)?\s+(?:mi\s+)?temporizador)\s*\??$")
+_ALARM = re.compile(
+    r"^(?:pon(?:me)?\s+)?(?:una\s+)?alarma\s+(?:a\s+las?\s+)?"
+    r"(?P<time>\d{1,2}(?::\d{2})?\s*(?:am|pm)?)"
+    r"(?:\s+(?:para|que)\s+(?P<title>.+))?\s*\??$")
+
+
+def _duration_seconds(amount: str, unit: str) -> int:
+    value = int(amount)
+    if unit.startswith(("seg", "sec")):
+        return value
+    if unit.startswith(("hora", "hr")):
+        return value * 3600
+    return value * 60
+
+
+def _clock_delay(text: str) -> int:
+    match = re.search(
+        r"a\s+las?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", text)
+    if not match:
+        return 30
+    hour, minute = int(match.group(1)), int(match.group(2) or 0)
+    suffix = match.group(3)
+    if suffix:
+        hour = hour % 12 + (12 if suffix == "pm" else 0)
+    if hour > 23 or minute > 59:
+        return 30
+    now = datetime.now().astimezone()
+    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return max(30, int((target - now).total_seconds()))
 
 # -- investigar (cerebro con busqueda web si el modelo la trae) ---------------
 _RESEARCH = re.compile(
@@ -557,6 +752,44 @@ def _clean_app_target(text: str) -> str:
     return _OPEN_CONTEXT.sub("", _clean_target(text), count=1).strip()
 
 
+def overlay_position_from_text(tail: str) -> str | None:
+    """Lado/esquina que pide la frase («a la izquierda», «en una esquina»).
+
+    Devuelve una clave de `overlay_visualizer.POSITIONS` o None si no hay
+    un lado claro (la frase entonces sigue al cerebro, no se adivina).
+    «una esquina» sin lado claro = abajo a la derecha (la mas discreta si
+    la barra de tareas ya vive abajo... se respecta via availableGeometry).
+    """
+    view = " ".join(ascii_light(tail).split())
+    if not view:
+        return None
+    view = re.sub(r"[¡!¿?,;:.]+", " ", view)
+    if re.search(r"\b(?:barra|taskbar)\b", view):
+        return "taskbar"
+    if re.search(r"\b(?:centro|center|medio|media)\b", view):
+        return "center"
+    left = bool(re.search(r"\bi[sz]q(?:uierda)?\b|\bleft\b", view))
+    right = bool(re.search(r"\bderecha\b|\bright\b|\bder\b(?![a-z])", view))
+    top = bool(re.search(r"\barriba\b|\btop\b|\balto\b|\bsuperior\b", view))
+    bottom = bool(re.search(r"\babajo\b|\bbottom\b|\bpi[e]s\b|\binferior\b",
+                            view))
+    if left and top:
+        return "top-left"
+    if left and bottom:
+        return "bottom-left"
+    if right and top:
+        return "top-right"
+    if right and bottom:
+        return "bottom-right"
+    if left:
+        return "left"
+    if right:
+        return "right"
+    if re.search(r"\besquina[s]?\b", view):
+        return "bottom-right"
+    return None
+
+
 def parse_dnd_tail(tail: str) -> tuple[int, bool]:
     """Parse 'por una hora' / 'hoy' / '30 minutos'; default 60 minutes."""
     text = ascii_light(tail or "")
@@ -583,6 +816,122 @@ def _is_list_intent(view: str) -> bool:
         rest = _LIST_ARTICLE.sub("", rest)
         return any(keyword in rest for keyword in _LIST_KEYWORDS)
     return view in _LIST_SOLO
+
+
+def _files_extract(match: re.Match, raw: str, view: str) -> dict:
+    """Campos de nombre/contenido/raiz de un match de ARCHIVOS (raw)."""
+    out: dict = {}
+    for key in ("kind", "name", "content", "content2", "text"):
+        if key in match.groupdict():
+            out[key] = _extract(match, raw, view, key)
+    out["root"] = next(
+        (match.group(g) or "" for g in match.groupdict()
+         if g.startswith("root") and match.group(g)), "")
+    out["raw"] = match.group("name") if "name" in match.groupdict() else ""
+    return out
+
+
+_FILES_CONTENT_MARKER = re.compile(
+    r"(?:^|\s)(?:y\s+)?"
+    r"(?:que\s+(?:diga|ponga|arma|dice|tenga)|contenga)\s+(.+)$")
+_FILES_CONTENT_MARKER2 = re.compile(
+    r"(?:^|\s)con\s+(?:el\s+)?(?:texto|contenido|mensaje)\s+(.+)$")
+_FILES_AUTO_NAME_MARKER = re.compile(
+    r"\s+(?:(?:y\s+)?(?:ll[aá]malo|n[oó]mbralo|ponle)\s+)?"
+    r"(?:como\s+quieras|el\s+nombre\s+que\s+quieras|"
+    r"cualquier\s+nombre)\s*$",
+    re.IGNORECASE)
+_FILES_ROOT_MARKER = re.compile(
+    r"(?:^|\s)(?:en|dentro\s+de)\s+(?:el\s+|la\s+|mi\s+)?"
+    rf"({_FILES_ROOTS})\s*$")
+_FILES_APPEND_RECENT = re.compile(
+    r"^(?:ahora\s+)?(?:agrega(?:me|le)?|a[nñ]ade(?:me|le)?|"
+    r"escribe(?:me|le)?|pon(?:me|le)?|mete(?:me|le)?)\s+"
+    r"(?:un\s+)?(?:texto|mensaje|contenido)\s+"
+    r"(?:que\s+(?:diga|ponga|tenga)|con\s+(?:el\s+)?texto)\s+"
+    r"(?P<text>.+?)"
+    r"(?:\s+(?:al|en\s+el|a\s+el)\s+"
+    r"(?:archivo|bloc(?:k)?\s+de\s+notas|documento|nota))?\s*$",
+    re.IGNORECASE)
+_FILES_UNRESOLVED_FOLDER_REFERENCE = re.compile(
+    r"^dentro\s+de\s+(?:el|ella|la|esa|este|esta|dicha)"
+    r"(?:\s+(?:carpeta|folder))?[.!?]*$")
+
+
+def _files_rest_parse(rest: str) -> dict:
+    """Cola de 'crea un bloc de notas <rest>' -> name/content/root.
+
+    El nombre absorbía «que diga...» en el regex: ahora la cola se parte
+    en tres pasos deterministas (contenido -> raiz -> nombre).
+    """
+    rest = (rest or "").strip(" ?!,.")
+    content = ""
+    root = ""
+    rm = _FILES_ROOT_MARKER.search(rest)
+    if rm:
+        root = (rm.group(1) or "").strip()
+        rest = rest[:rm.start()].strip()
+    auto_name = _FILES_AUTO_NAME_MARKER.search(rest)
+    if auto_name:
+        rest = rest[:auto_name.start()].strip()
+    rm = _FILES_ROOT_MARKER.search(rest)
+    if rm:
+        root = (rm.group(1) or "").strip()
+        rest = rest[:rm.start()].strip()
+
+    m = _FILES_CONTENT_MARKER.search(rest)
+    if m:
+        content = (m.group(1) or "").strip()
+    else:
+        m2 = _FILES_CONTENT_MARKER2.search(rest)
+        if m2:
+            content = (m2.group(1) or "").strip()
+    front = rest[:m.start()].strip() if m else rest[:m2.start()].strip() \
+        if m2 else rest
+    rm = _FILES_ROOT_MARKER.search(front)
+    if rm:
+        root = (rm.group(1) or "").strip()
+        front = front[:rm.start()].strip()
+    if not front and auto_name:
+        front = "Notas"
+    return {"name": front, "content": content, "root": root}
+
+
+_FILES_CREATE_IN_RECENT_FOLDER = re.compile(
+    r"^(?:ahora\s+)?(?:crea(?:me)?|haz(?:me)?|hace(?:me)?|"
+    r"escribe(?:me)?)\s+(?:un[oa]?\s+)?"
+    r"(?:bloc(?:k)?\s+de\s+notas|archivo|documento|fichero)"
+    r"(?:\s+(?:(?:llamado|llamada|llamalo|llamala)\s+)?"
+    r"(?P<name>.+?))?\s+dentro\s+de\s+"
+    r"(?:(?:el|ella|la|esa|este|esta|dicha)\s*)?"
+    r"(?:folder|carpeta)?\s*[.!?]*$",
+    re.IGNORECASE)
+
+
+def route_file_followup(text: str, recent_file_name: str = "",
+                        recent_folder_name: str = "") \
+        -> Optional[Command]:
+    """Route clear file follow-ups to the recent, specific target."""
+    raw = prompt_mod.strip_wake_prefix(text or "").strip()
+    raw = raw.lstrip("¡¿").strip()
+    if recent_folder_name:
+        match = _FILES_CREATE_IN_RECENT_FOLDER.match(ascii_light(raw))
+        if match is not None:
+            name = _extract(match, raw, ascii_light(raw), "name").strip()
+            return Command(
+                "create_file", arg=name or "Notas",
+                slots={"root": "", "content": "", "recent_folder": True})
+    if not recent_file_name:
+        return None
+    match = _FILES_APPEND_RECENT.match(raw)
+    if match is None:
+        return None
+    content = (match.group("text") or "").strip()
+    if not content:
+        return None
+    return Command(
+        "append_file", arg=recent_file_name,
+        slots={"text": content, "root": "", "recent_file": True})
 
 
 def route(text: str) -> Optional[Command]:
@@ -624,10 +973,32 @@ def route(text: str) -> Optional[Command]:
                                    else str(minutes)),
                        slots={"minutes": minutes,
                               "until_midnight": until_midnight})
+    if _PRESENCE_SHUSH.match(view):
+        return Command("presence_rest", arg="shush")
+    if _PRESENCE_REST.match(view):
+        return Command("presence_rest")
+    if _PRESENCE_AWAY.match(view):
+        return Command("presence_away")
+    if _PRESENCE_RETURN.match(view):
+        return Command("presence_return")
     if _TALK_LESS.match(view):
         return Command("talk_less")
     if _TALK_MORE.match(view):
         return Command("talk_more")
+    overlay_view = None
+    overlay_m = _OVERLAY_MOVE_KW.match(view)
+    if overlay_m:
+        overlay_view = _extract(overlay_m, raw, view, "tail")
+    else:
+        clitic_m = _OVERLAY_MOVE_CLITIC.match(view)
+        if clitic_m:
+            # "colocala estaba abajo": el objeto ya viene en el verbo
+            overlay_view = view
+    if overlay_view is not None:
+        pos = overlay_position_from_text(overlay_view)
+        if pos is not None:
+            # "pon tu voz a la izquierda": la animacion cambia de sitio
+            return Command("overlay_position", arg=pos)
     if _NEVER_THIS.match(view):
         return Command("never_notify_this")
     watch_m = _WATCH_WHEN.match(view)
@@ -646,6 +1017,10 @@ def route(text: str) -> Optional[Command]:
     # -- chat rapido: identica a hola, responde siempre aunque no haya clave --
     if _HOW_ARE_YOU.match(view):
         return Command("how_are_you")
+    if _JARVIS_QUESTION.match(view):
+        language = "en" if re.search(
+            r"\b(?:who|what|tell|are|better|smarter|than)\b", view) else "es"
+        return Command("jarvis_opinion", arg=language)
     if _WHO_ARE_YOU.match(view):
         return Command("who_are_you")
 
@@ -670,9 +1045,63 @@ def route(text: str) -> Optional[Command]:
         return Command("power_restart")
     if _POWER_SLEEP.match(view):
         return Command("power_sleep")
+    if _POWER_HIBERNATE.match(view):
+        return Command("power_hibernate")
+    if _POWER_LOGOFF.match(view):
+        return Command("power_logoff")
     off_m = _POWER_OFF.match(view)
     if off_m:
-        return Command("power_off")
+        when = off_m.group("when") or ""
+        if when.startswith("en "):
+            duration = re.search(
+                r"en\s+(\d+)\s+(segundos?|minutos?|horas?)", when)
+            delay = (_duration_seconds(duration.group(1), duration.group(2))
+                     if duration else 30)
+        else:
+            delay = _clock_delay(when)
+        return Command("power_off", slots={"delay_seconds":
+                                           max(30, min(delay, 2_592_000))})
+
+    timer_cancel = _TIMER_CANCEL.match(view)
+    if timer_cancel:
+        return Command("timer_cancel")
+    alarm_match = _ALARM.match(view)
+    if alarm_match:
+        when = "a las " + alarm_match.group("time")
+        title = _extract(alarm_match, raw, view, "title").strip(" ?.!,")
+        return Command("timer_set", arg=title,
+                       slots={"delay_seconds": _clock_delay(when),
+                              "title": title})
+    timer_match = _TIMER.match(view)
+    if timer_match:
+        delay = _duration_seconds(timer_match.group("amount"),
+                                  timer_match.group("unit"))
+        title = _extract(timer_match, raw, view, "title").strip(" ?.!,")
+        return Command(
+            "timer_set", arg=title,
+            slots={"delay_seconds": max(1, min(delay, 2_592_000)),
+                   "title": title})
+    brightness_match = _BRIGHTNESS.match(view)
+    if brightness_match:
+        percent = brightness_match.group("percent")
+        if percent and int(percent) <= 100:
+            return Command("brightness_set", arg=percent)
+        if brightness_match.group("verb") in {"sube", "baja"}:
+            return Command("brightness_adjust",
+                           arg="10" if brightness_match.group("verb") == "sube"
+                           else "-10")
+    volume_match = _VOLUME_SET.match(view)
+    if volume_match:
+        percent = int(volume_match.group("percent"))
+        if percent <= 100:
+            return Command("volume_set", arg=str(percent))
+    if _SCREENSHOT.match(view):
+        return Command("screenshot")
+    focus_match = _FOCUS_APP.match(view)
+    if focus_match:
+        name = _extract(focus_match, raw, view, "name").strip(" ?.!,")
+        if name:
+            return Command("focus_window", arg=name)
 
     # -- multimedia y volumen: teclas del sistema, si permiso extra ---------
     for media_action, pattern in _MEDIA_PATTERNS:
@@ -760,6 +1189,9 @@ def route(text: str) -> Optional[Command]:
         return Command("grant", arg="screen_watch")   # incluye ver a peticion
     if _GRANT_SCREEN.match(view):
         return Command("grant", arg="screen_vision")
+    if _GRANT_FILES.match(view):
+        # "permiteme escribir archivos": permiso files_full (aura/access.py)
+        return Command("grant", arg="files_full")
     permit_app = _GRANT_APP.match(view)
     if permit_app:
         target = _clean_target(_extract(permit_app, raw, view, "target"))
@@ -783,6 +1215,71 @@ def route(text: str) -> Optional[Command]:
         return Command("screen_look")
     if _SCREEN_STOP.match(view):
         return Command("screen_stop")
+
+    # -- archivos y carpetas de TU PC (aura/files.py): la app limpia el
+    # nombre, checa el permiso files_full y, para borrar, pide la frase
+    # ESCRITA. "abre descargas" y las carpetas conocidas siguen arriba.
+    folder_file_chain = _FILES_FOLDER_FILE_CHAIN.match(view)
+    if folder_file_chain:
+        folder_name = _extract(
+            folder_file_chain, raw, view, "folder").strip(" ?!.,;:")
+        folder_view = folder_file_chain.group("folder").strip()
+        root_match = _FILES_ROOT_MARKER.search(folder_view)
+        root = ""
+        if root_match:
+            folder_name = folder_name[:root_match.start()].strip(" ?!.,;:")
+            root = root_match.group(1)
+        file_name = _extract(
+            folder_file_chain, raw, view, "file").strip(" ?!.,;:")
+        if ascii_light(file_name).strip() in (
+                "", "como quieras", "el nombre que quieras",
+                "cualquier nombre"):
+            file_name = "Notas"
+        if files.clean_name(folder_name) and files.clean_name(file_name):
+            return Command("create_folder_file", arg=file_name, slots={
+                "folder_name": folder_name, "root": root})
+    if _FILES_CREATE_IN_RECENT_FOLDER.match(view):
+        return Command("clarify_file_destination")
+    files_folder = _FILES_FOLDER.match(view)
+    if files_folder:
+        parts = _files_extract(files_folder, raw, view)
+        if files.clean_name(parts.get("name", "")):
+            return Command("create_folder", arg=parts["raw"] or "",
+                           slots={"root": parts.get("root", "")})
+    files_file = _FILES_FILE.match(view)
+    if files_file:
+        rest = _extract(files_file, raw, view, "rest")
+        if _FILES_UNRESOLVED_FOLDER_REFERENCE.match(ascii_light(rest)):
+            return Command("clarify_file_destination")
+        parts = _files_rest_parse(rest)
+        if files.clean_name(parts.get("name", "")):
+            return Command("create_file", arg=parts["name"], slots={
+                "root": parts.get("root", ""),
+                "content": parts.get("content", "")})
+    files_read_m = _FILES_READ.match(view) or _FILES_READ_ALT.match(view)
+    if files_read_m:
+        parts = _files_extract(files_read_m, raw, view)
+        if files.clean_name(parts.get("name", "")):
+            return Command("read_file", arg=parts["raw"] or "",
+                           slots={"root": parts.get("root", "")})
+    files_append = _FILES_APPEND.match(view)
+    if files_append:
+        parts = _files_extract(files_append, raw, view)
+        if files.clean_name(parts.get("name", "")) and \
+                (parts.get("text") or "").strip():
+            return Command("append_file", arg=parts["raw"] or "",
+                           slots={"text": parts.get("text") or "",
+                                  "root": parts.get("root", "")})
+    files_delete = _FILES_DELETE.match(view)
+    if files_delete:
+        parts = _files_extract(files_delete, raw, view)
+        if files.clean_name(parts.get("name", "")):
+            kind = "folder" if re.search(r"carpeta|folder|directorios?",
+                                         parts.get("kind", "")) else "file"
+            return Command("delete_file", arg=parts["raw"] or "",
+                           slots={"kind": kind,
+                                  "root": parts.get("root", "")})
+
     if _is_list_intent(view):
         return Command("list_tasks")
 
@@ -804,13 +1301,25 @@ def route(text: str) -> Optional[Command]:
                 return Command("power_lock")
             return Command("close_app", arg=target)
 
+    site_phrase_m = _OPEN_SITE_PHRASE.match(view)
+    if site_phrase_m:
+        name = _extract(site_phrase_m, raw, view, "name").strip(" ?!,.")
+        if name:
+            # "abre la pagina de X" / "entra al sitio web de X": WEB por
+            # NOMBRE, nunca una app de la allowlist
+            return Command("open_site", arg=name)
+
     open_m = _OPEN.match(view)
     if open_m:
         alias = _clean_app_target(_extract(open_m, raw, view, "alias"))
-        if alias and not _is_composite_open(alias):
-            return Command("open_app", arg=alias)
-        # alias compuesto: SIGUE al cerebro (launch_app/open_url), suelta
-        # aqui y los regex de abajo tampoco amarran una frase como esa.
+        if alias:
+            # Un DOMINIO tal cual ("abre youtube.com") es la web, no app
+            if _DOMAIN_HINT_RE.match(alias):
+                return Command("open_site", arg=alias)
+            if not _is_composite_open(alias):
+                return Command("open_app", arg=alias)
+        # sin alias / compuesto: SIGUE al cerebro (launch_app, open_url,
+        # open_site); los regex de abajo tampoco amarran una frase asi.
 
     # -- captura rapida: notas en Notion y destino de esas notas ------------
     notion_page_m = _NOTION_PAGE.match(view)

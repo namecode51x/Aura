@@ -106,10 +106,13 @@ class _SpyExecutor:
         self._inner = inner
         self.requested = []
 
-    def request(self, skill_id, arguments, *, untrusted_content=False):
+    def request(self, skill_id, arguments, *, untrusted_content=False,
+                context_data=None, request_text=""):
         self.requested.append(skill_id)
         return self._inner.request(skill_id, arguments,
-                                   untrusted_content=untrusted_content)
+                                   untrusted_content=untrusted_content,
+                                   context_data=context_data,
+                                   request_text=request_text)
 
     @property
     def _stop_event(self):

@@ -98,7 +98,7 @@ class RemoteTask:
     has_time: bool | None = None
 
 
-def _task_due(value: Any, timezone_name: str = "America/Santo_Domingo",
+def _task_due(value: Any, timezone_name: str = "America/Santiago",
               date_only: bool = False) -> str | None:
     if not value:
         return None
@@ -149,7 +149,7 @@ def _request(session: requests.Session, service: str, method: str, url: str,
 class NotionAdapter:
     def __init__(self, token: str, data_source_id: str,
                  session: requests.Session | None = None,
-                 timezone_name: str = "America/Santo_Domingo") -> None:
+                 timezone_name: str = "America/Santiago") -> None:
         self.data_source_id = data_source_id.strip()
         self.timezone_name = timezone_name
         self.session = session or requests.Session()
@@ -422,7 +422,7 @@ class NotionAdapter:
 class TickTickAdapter:
     def __init__(self, token: str, project_id: str = "",
                  session: requests.Session | None = None,
-                 timezone_name: str = "America/Santo_Domingo") -> None:
+                 timezone_name: str = "America/Santiago") -> None:
         self.project_id = project_id.strip()
         self.timezone_name = timezone_name
         self.session = session or requests.Session()
@@ -599,7 +599,7 @@ class IntegrationSync:
         notion_id = str(integration_settings.get("notion_data_source_id") or "")
         notion_token = self.secret_store.get_integration_secret("notion")
         timezone_name = str(self.settings.get(
-            "timezone", "America/Santo_Domingo"))
+            "timezone", "America/Santiago"))
         if integration_settings.get("notion") and notion_token and notion_id:
             adapters.append((
                 "notion",
@@ -894,7 +894,7 @@ class IntegrationSync:
         if not due_utc:
             return ""
         due = datetime.fromisoformat(due_utc).astimezone(get_zone(
-            str(self.settings.get("timezone", "America/Santo_Domingo"))))
+            str(self.settings.get("timezone", "America/Santiago"))))
         return due.strftime("%d/%m/%Y %H:%M" if has_time else "%d/%m/%Y")
 
     @staticmethod
@@ -990,42 +990,56 @@ def _notion_plain_text(value: Any) -> str:
 
 
 def list_notion_data_sources(token: str) -> list[dict[str, str]]:
-    """Fuentes de datos de las bases where el usuario dio acceso.
+    """Data sources accesibles para la integracion segun la API actual.
 
-    Usa POST /v1/search: solo devuelve bases donde concediste acceso en
-    la ventana de autorizacion (paso "Seleccion de paginas"), asi el
-    catalogo que AURA te muestra en el chat es exactamente lo jugable.
-    Una pagina de 100 basa sobra para una cuenta personal.
+    Desde la version 2025-09-03, Search filtra y devuelve data_sources, no
+    bases de datos. Cada resultado identifica su base contenedora en parent.
     """
     session = requests.Session()
     session.headers.update({
         "Authorization": f"Bearer {token}",
         "Notion-Version": NOTION_VERSION,
     })
-    payload = {"filter": {"property": "object", "value": "database"},
+    payload = {"filter": {"property": "object", "value": "data_source"},
                "page_size": 100}
     data = _request(session, "Notion", "POST", NOTION_API + "/search",
                     json=payload)
     results = data.get("results") or []
     sources: list[dict[str, str]] = []
     for item in results:
-        if not isinstance(item, dict) or item.get("object") != "database":
+        if not isinstance(item, dict) or item.get("object") not in {
+                "data_source", "database"}:
             continue
         name = _notion_plain_text(item.get("title")) or "(sin nombre)"
-        declared = item.get("data_sources")
-        if isinstance(declared, list) and declared:
-            for src in declared:
-                if isinstance(src, dict) and src.get("id"):
-                    sources.append({"id": str(src["id"]),
-                                    "name": name,
-                                    "data_source_id": str(src["id"]),
-                                    "database_id": str(item.get("id") or "")})
-        elif item.get("id"):
-            # modelo antiguo de API: la propia base es la fuente de datos
-            sources.append({"id": str(item["id"]),
-                            "name": name,
-                            "data_source_id": str(item["id"]),
-                            "database_id": str(item["id"])})
+        source_id = str(item.get("id") or "")
+        parent = item.get("parent")
+        database_id = (
+            str(parent.get("database_id") or "")
+            if isinstance(parent, dict) else "")
+        if item.get("object") == "database":
+            # Compatibilidad con respuestas anteriores a la separacion de
+            # databases y data_sources.
+            declared = item.get("data_sources")
+            if isinstance(declared, list) and declared:
+                for source in declared:
+                    if not isinstance(source, dict) or not source.get("id"):
+                        continue
+                    source_id = str(source["id"])
+                    sources.append({
+                        "id": source_id,
+                        "name": name,
+                        "data_source_id": source_id,
+                        "database_id": str(item.get("id") or ""),
+                    })
+                continue
+            database_id = str(item.get("id") or "")
+        if source_id:
+            sources.append({
+                "id": source_id,
+                "name": name,
+                "data_source_id": source_id,
+                "database_id": database_id,
+            })
     return sources
 
 

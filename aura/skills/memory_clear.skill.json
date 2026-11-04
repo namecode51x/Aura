@@ -1,0 +1,27 @@
+{
+  "name": "Borrar memoria local",
+  "description": "Borra el historial de conversaciones o la memoria completa local según el alcance elegido. Requiere frase escrita exacta.",
+  "aliases": {
+    "es": ["borra mi historial", "borra toda mi memoria"],
+    "en": ["clear my history", "clear all memory"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "scope": {
+        "type": "string",
+        "description": "Alcance exacto del borrado.",
+        "enum": ["historial", "memoria completa"]
+      }
+    },
+    "required": ["scope"],
+    "additionalProperties": false
+  },
+  "risk_level": 3,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "confirmation_locked": true,
+  "confirmation_phrase_template": "CONFIRMO BORRAR {scope}",
+  "timeout_seconds": 5,
+  "network_domains": []
+}

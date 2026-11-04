@@ -63,11 +63,13 @@ class FakeTransport:
         self.table = table
         self.calls = []
         self.authed = []
+        self.authorization_headers = []
 
     def __call__(self, url, timeout=None, headers=None):
         self.calls.append(url)
         if headers and "Authorization" in headers:
             self.authed.append(url)
+            self.authorization_headers.append(headers["Authorization"])
         value = self.table.get(url, (404, "", b""))
         if isinstance(value, dict):          # {"status": n, "json": {...}}
             return FakeResponse(value.get("status", 200), "", b"",
@@ -118,11 +120,11 @@ class PrivateGitHubTests(unittest.TestCase):
     """Repo PRIVADO: alias de github.com responde 404 sin sesion; con
     token en Credential Manager el updater baja igual por la API."""
 
-    GH_MANIFEST = ("https://github.com/nvx51x/Aura/releases/latest"
+    GH_MANIFEST = ("https://github.com/namecode51x/Aura/releases/latest"
                    "/download/manifest.json")
-    GH_ZIP = ("https://github.com/nvx51x/Aura/releases/latest"
+    GH_ZIP = ("https://github.com/namecode51x/Aura/releases/latest"
               "/download/aura-update.zip")
-    GH_REPO = "nvx51x/Aura"
+    GH_REPO = "namecode51x/Aura"
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="aura-gh-private-"))
@@ -160,13 +162,17 @@ class PrivateGitHubTests(unittest.TestCase):
         return table
 
     def test_repo_privado_con_token_baja_y_etapa(self):
+        transport = FakeTransport(self._table())
         up = updater_mod.Updater(
             FakeApp(FakeSettings({"url": self.GH_MANIFEST,
                                   "auto_download": True})),
-            FakeTransport(self._table()), self.tmp)
+            transport, self.tmp)
         reply = up.check_now()
         self.assertIn("9.9.9", reply.message)
         self.assertTrue((self.tmp / updater_mod.MARKER_NAME).exists())
+        self.assertTrue(transport.authorization_headers)
+        self.assertEqual(set(transport.authorization_headers),
+                         {"Bearer gh-token"})
 
     def test_sin_token_el_fallo_es_honesto(self):
         import unittest.mock as mock
@@ -179,6 +185,21 @@ class PrivateGitHubTests(unittest.TestCase):
                 self.tmp)
             reply = up.check_now()
         self.assertIn("HTTP 404", reply.message)
+
+    def test_sin_token_explica_el_acceso_requerido_para_repo_privado(self):
+        import unittest.mock as mock
+
+        with mock.patch.object(updater_mod.Updater, "_github_token",
+                               return_value=None):
+            up = updater_mod.Updater(
+                FakeApp(FakeSettings({"url": self.GH_MANIFEST})),
+                FakeTransport({self.GH_MANIFEST: (404, "", b"")}),
+                self.tmp)
+            reply = up.check_now()
+        self.assertIn("no tiene una clave de GitHub", reply.message)
+        self.assertIn("guarda la clave de github", reply.message)
+        self.assertEqual(reply.toast,
+                         "AURA: falta acceso al release de GitHub")
 
 
 
@@ -202,6 +223,15 @@ class CheckTests(BaseTempTests):
         reply = make_updater({}, self.tmp).check_now()
         self.assertTrue(reply.handled)
         self.assertIn("No hay fuente", reply.message)
+
+    def test_explicitly_disabled_updates_do_not_contact_the_server(self):
+        transport = FakeTransport({MANIFEST_URL: (200, "{}", b"")})
+        updater = updater_mod.Updater(
+            FakeApp(FakeSettings({"url": MANIFEST_URL, "enabled": False})),
+            transport, self.tmp)
+        reply = updater.check_now()
+        self.assertIn("No hay fuente", reply.message)
+        self.assertEqual(transport.calls, [])
 
     def test_transport_failure_is_honest(self):
         reply = make_updater({"url": MANIFEST_URL}, self.tmp).check_now()

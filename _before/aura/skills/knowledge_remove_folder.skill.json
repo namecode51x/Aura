@@ -1,0 +1,26 @@
+{
+  "name": "Quitar una carpeta del índice",
+  "description": "Saca una carpeta de tu índice local y borra del índice sus archivos. Tus archivos reales no se tocan: solo sus copias indexadas. Requiere tu confirmación por escrito.",
+  "aliases": {
+    "es": ["quita la carpeta del índice", "deja de indexar la carpeta"],
+    "en": ["remove folder from index", "unapprove folder"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Ruta completa de la carpeta aprobada, tal cual aparece en «carpetas indexadas».",
+        "minLength": 2,
+        "maxLength": 300
+      }
+    },
+    "required": ["path"],
+    "additionalProperties": false
+  },
+  "risk_level": 1,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "timeout_seconds": 10,
+  "network_domains": []
+}

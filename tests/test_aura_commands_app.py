@@ -124,14 +124,82 @@ class AuraCommandTests(unittest.TestCase):
         self.assertIn("CONFIRMO BORRAR EL INDICE", text)
         self.assertIsNotNone(self.app._pending_aura_confirm)
 
-    def test_jarvis_mode_toggles_and_persists(self):
-        on_text, _s = self.app._run_aura_command(
-            commands.AuraCommand(commands.JARVIS_MODE_ON), False)
-        self.assertTrue(self.app.settings.get("jarvis_mode"))
-        self.assertIn("señor", on_text)
-        self.app._run_aura_command(
-            commands.AuraCommand(commands.JARVIS_MODE_OFF), False)
-        self.assertFalse(self.app.settings.get("jarvis_mode"))
+    def test_open_app_confirmation_is_always_aura_style(self):
+        self.assertEqual(
+            self.app._open_confirmation("Visual Studio Code"),
+            "Por supuesto, señor, abriendo Visual Studio Code.")
+        self.assertNotIn("jarvis_mode", self.app.settings.data)
+
+    def test_presence_commands_use_controller_without_claiming_away_work(self):
+        from unittest.mock import Mock
+        from aura import router
+
+        controller = Mock()
+        self.app.presence_controller = controller
+        self.app._chat_message = Mock()
+
+        self.assertTrue(self.app._handle_assist_command(
+            router.route("descansa")))
+        controller.rest.assert_called_once_with(shush=False)
+        self.app._chat_message.assert_called_with(
+            "aura",
+            "Entendido. Paso a descanso; llámame cuando me necesites.",
+            speak=False)
+
+        self.app._chat_message.reset_mock()
+        self.assertTrue(self.app._handle_assist_command(
+            router.route("ya vuelvo, trabaja")))
+        controller.work_while_away.assert_called_once_with()
+        self.assertIn(
+            "aún no está implementada",
+            self.app._chat_message.call_args.args[1])
+
+        self.app._chat_message.reset_mock()
+        self.assertTrue(self.app._handle_assist_command(
+            router.route("estoy de vuelta")))
+        controller.return_to_user.assert_called_once_with()
+        self.assertIn(
+            "Fase 6", self.app._chat_message.call_args.args[1])
+
+    def test_entering_rest_stops_background_senses_and_releases_voice(self):
+        from unittest.mock import Mock
+        from aura.presence import PresenceMode
+
+        app = AuraApp.__new__(AuraApp)
+        app.proactive = Mock()
+        app._screen_stop = Mock()
+        app.tts = Mock()
+        app.presence_controller = Mock()
+        app.presence_controller.next_farewell.return_value = "Hasta luego."
+        app.set_status = Mock()
+
+        AuraApp._apply_presence_state(
+            app, SimpleNamespace(mode=PresenceMode.RESTING),
+            reason="command_rest")
+
+        app.proactive.stop.assert_called_once_with(clear_queue=True)
+        app._screen_stop.assert_called_once_with(quiet=True)
+        app.tts.stop.assert_called_once_with()
+        app.tts.say.assert_called_once_with("Hasta luego.")
+        app.tts.release_when_idle.assert_called_once_with()
+
+    def test_jarvis_question_returns_aura_comparison_without_llm(self):
+        from unittest.mock import Mock, patch
+        from aura import router
+
+        self.app._chat_message = Mock()
+        with patch.object(AuraApp, "_handle_assist_command",
+                          return_value=False):
+            for prompt, expected in (
+                    ("quien es jarvis", "no está a mi altura"),
+                    ("who is jarvis", "not in my league")):
+                command = router.route(prompt)
+                self.assertEqual(command.intent, "jarvis_opinion")
+                self.app._chat_message.reset_mock()
+                self.app._execute(command)
+                reply = self.app._chat_message.call_args.args[1]
+                self.assertIn("Jarvis", reply)
+                self.assertIn(expected, reply)
 
 
 class NativeSkillCommandTests(unittest.TestCase):
@@ -191,7 +259,7 @@ class NativeSkillCommandTests(unittest.TestCase):
 
 
 class SkillConfirmationVoiceTests(unittest.TestCase):
-    """La voz nunca confirma una skill que escribe."""
+    """Las confirmaciones de skills requieren texto escrito."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -215,14 +283,20 @@ class SkillConfirmationVoiceTests(unittest.TestCase):
             pass
         self._tmp.cleanup()
 
-    def test_voice_cannot_confirm_a_skill(self):
-        self.app.handle_user_text("sí", voice=True)
-        self.assertIn("confirmación escrita", self.app._messages[-1][1])
+    def test_voice_yes_does_not_resolve_the_pending_skill_confirmation(self):
+        from unittest.mock import patch
+
+        with patch("aura.app.threading.Thread") as thread:
+            self.app.handle_user_text("sí", voice=True)
         self.assertIsNotNone(self.app._pending_skill_confirm)
+        thread.assert_not_called()
+        self.assertTrue(any(
+            "por escrito" in text.casefold()
+            for _role, text, _options in self.app._messages))
 
 
 class PendingConfirmationTests(unittest.TestCase):
-    """handle_user_text: la voz nunca cierra una confirmación escrita."""
+    """Explicit folder approval still requires its exact typed phrase."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

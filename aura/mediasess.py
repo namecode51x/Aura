@@ -13,6 +13,10 @@ Si winsdk no esta instalado o Windows no entrega sesiones devuelve
 None: app.py interpreta None como "no puedo confirmar".
 """
 import asyncio
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from datetime import timedelta
+import math
+import threading
 
 try:      # pragma: no cover — pip install winsdk
     from winsdk.windows.media.control import (
@@ -22,6 +26,215 @@ except ImportError:
 
 _PLAYING = "PLAYING"
 _TIMEOUT = 3.0
+_background_loop: asyncio.AbstractEventLoop | None = None
+_background_loop_lock = threading.Lock()
+_pending_current_snapshots: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
+_pending_spotify_snapshots: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
+
+
+def _get_background_loop() -> asyncio.AbstractEventLoop | None:
+    global _background_loop
+    with _background_loop_lock:
+        if _background_loop is not None and _background_loop.is_running():
+            return _background_loop
+
+        ready = threading.Event()
+
+        def run_loop() -> None:
+            global _background_loop
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            _background_loop = loop
+            ready.set()
+            loop.run_forever()
+
+        threading.Thread(
+            target=run_loop,
+            name="aura-media-winrt",
+            daemon=True,
+        ).start()
+        if not ready.wait(5):
+            return None
+        return _background_loop
+
+
+def _run_sync(awaitable, timeout: float, fallback):
+    loop = _get_background_loop()
+    if loop is None:
+        return fallback
+    future = asyncio.run_coroutine_threadsafe(awaitable, loop)
+    try:
+        return future.result(timeout)
+    except FutureTimeoutError:
+        return fallback
+    except Exception:
+        return fallback
+
+
+async def _await_without_cancelling(awaitable, timeout: float):
+    task = asyncio.create_task(awaitable)
+    done, _ = await asyncio.wait({task}, timeout=timeout)
+    if not done:
+        def consume_late_error(completed: asyncio.Task) -> None:
+            if not completed.cancelled():
+                completed.exception()
+
+        task.add_done_callback(consume_late_error)
+        raise asyncio.TimeoutError
+    return task.result()
+
+
+async def _shared_snapshot(
+    pending: dict[asyncio.AbstractEventLoop, asyncio.Task],
+    operation,
+    timeout: float,
+):
+    loop = asyncio.get_running_loop()
+    task = pending.get(loop)
+    if task is None or task.done():
+        task = loop.create_task(operation())
+        pending[loop] = task
+
+        def cleanup(completed: asyncio.Task) -> None:
+            if pending.get(loop) is completed:
+                pending.pop(loop, None)
+            if not completed.cancelled():
+                completed.exception()
+
+        task.add_done_callback(cleanup)
+
+    done, _ = await asyncio.wait({task}, timeout=timeout)
+    return task.result() if done else None
+
+
+def _playback_name(session) -> str:
+    try:
+        return getattr(
+            session.get_playback_info().playback_status, "name", "")
+    except Exception:
+        return ""
+
+
+def _sessions(manager) -> list:
+    sessions = list(manager.get_sessions())
+    current_getter = getattr(manager, "get_current_session", None)
+    try:
+        current = current_getter() if current_getter else None
+    except Exception:
+        current = None
+    ordered = []
+    if current is not None and _playback_name(current) == _PLAYING:
+        ordered.append(current)
+    ordered.extend(session for session in sessions
+                   if _playback_name(session) == _PLAYING
+                   and all(session is not item for item in ordered))
+    if current is not None and all(current is not item for item in ordered):
+        ordered.append(current)
+    ordered.extend(session for session in sessions
+                   if all(session is not item for item in ordered))
+    return ordered
+
+
+def _app_name(source: str) -> str:
+    source = source or ""
+    normalized = source.lower()
+    known = (
+        ("spotify", "Spotify"),
+        ("microsoftedge", "Microsoft Edge"),
+        ("msedge", "Microsoft Edge"),
+        ("chrome", "Google Chrome"),
+        ("firefox", "Firefox"),
+        ("vlc", "VLC"),
+        ("foobar", "foobar2000"),
+        ("iTunes", "iTunes"),
+    )
+    for token, name in known:
+        if token.lower() in normalized:
+            return name
+    if "!" in source:
+        source = source.split("!", 1)[0]
+    if "_" in source:
+        source = source.split("_", 1)[0]
+    return source.rsplit("\\", 1)[-1].rsplit("/", 1)[-1][:80] or "Reproductor"
+
+
+def _seconds(value) -> float | None:
+    if value is None:
+        return None
+    try:
+        result = value.total_seconds() if isinstance(value, timedelta) else float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return max(0.0, result) if math.isfinite(result) else None
+
+
+async def snapshot_current_async(timeout: float = _TIMEOUT) -> dict | None:
+    """Obtiene metadatos de la sesión multimedia activa de Windows."""
+    if _Manager is None:
+        return None
+
+    async def _grab() -> dict | None:
+        manager = await _Manager.request_async()
+        for session in _sessions(manager):
+            try:
+                info = await session.try_get_media_properties_async()
+            except Exception:
+                continue
+            title = str(info.title or "").strip()[:300]
+            artist = str(info.artist or "").strip()[:300]
+            if not title and not artist:
+                continue
+            source = str(session.source_app_user_model_id or "")[:200]
+            try:
+                timeline = session.get_timeline_properties()
+            except Exception:
+                timeline = None
+            return {
+                "title": title or "Reproducción multimedia",
+                "artist": artist,
+                "appName": _app_name(source),
+                "sourceAppUserModelId": source,
+                "playing": _playback_name(session) == _PLAYING,
+                "positionSeconds": _seconds(getattr(timeline, "position", None)),
+                "durationSeconds": _seconds(getattr(timeline, "end_time", None)),
+            }
+        return None
+
+    try:
+        return await _shared_snapshot(_pending_current_snapshots, _grab, timeout)
+    except Exception:
+        return None
+
+
+async def control_current_async(action: str, timeout: float = _TIMEOUT) -> bool:
+    """Controla solo la sesión multimedia actual con métodos nativos WinRT."""
+    methods = {
+        "play": "try_play_async",
+        "pause": "try_pause_async",
+        "next": "try_skip_next_async",
+        "previous": "try_skip_previous_async",
+    }
+    if _Manager is None or action not in {*methods, "toggle"}:
+        return False
+
+    async def _run() -> bool:
+        manager = await _Manager.request_async()
+        for session in _sessions(manager):
+            method = methods.get(action)
+            if action == "toggle":
+                method = ("try_pause_async" if _playback_name(session) == _PLAYING
+                          else "try_play_async")
+            command = getattr(session, method or "", None)
+            if command is None:
+                continue
+            result = await command()
+            return result is not False
+        return False
+
+    try:
+        return await _await_without_cancelling(_run(), timeout)
+    except Exception:
+        return False
 
 
 def _spotify_session():
@@ -37,10 +250,7 @@ def _spotify_session():
                 return session
         return None
 
-    try:
-        return asyncio.run(asyncio.wait_for(_grab(), _TIMEOUT))
-    except Exception:
-        return None
+    return _run_sync(_grab(), _TIMEOUT, None)
 
 
 def snapshot(timeout: float = 3.0) -> dict | None:
@@ -68,10 +278,11 @@ def snapshot(timeout: float = 3.0) -> dict | None:
                     "playing": getattr(status, "name", "") == _PLAYING}
         return None
 
-    try:
-        return asyncio.run(asyncio.wait_for(_grab(), timeout))
-    except Exception:
-        return None
+    return _run_sync(
+        _shared_snapshot(_pending_spotify_snapshots, _grab, timeout),
+        timeout,
+        None,
+    )
 
 
 def _command(method: str, timeout: float = 3.0) -> bool:
@@ -95,10 +306,7 @@ def _command(method: str, timeout: float = 3.0) -> bool:
             return True
         return False
 
-    try:
-        return asyncio.run(asyncio.wait_for(_run(), timeout))
-    except Exception:
-        return False
+    return _run_sync(_run(), timeout, False)
 
 
 def play() -> bool:

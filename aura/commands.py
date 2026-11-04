@@ -1,12 +1,11 @@
 """Comandos propios de Aura (chat y voz): skills e índice de conocimiento.
 
 Reglas del módulo:
-    - El nombre principal es **Aura**; "Jarvis" es solo un alias opcional que
-      se reconoce al principio de la frase ("jarvis, qué skills tienes").
+    - El nombre de la asistente es **Aura**.
     - Los comandos que dan un permiso o tocan el índice (aprobar carpeta,
       quitar carpeta, borrar índice) NO se ejecutan por voz: la app pide una
       frase escrita exacta. Este módulo solo los clasifica.
-    - El modo Jarvis (persona formal de mayordomo) está APAGADO por defecto.
+    - La identidad y el trato propio de Aura son permanentes.
 """
 
 from __future__ import annotations
@@ -26,20 +25,8 @@ KNOWLEDGE_FOLDERS = "knowledge_folders"
 KNOWLEDGE_REMOVE = "knowledge_remove"
 KNOWLEDGE_CLEAR = "knowledge_clear"
 KNOWLEDGE_REINDEX = "knowledge_reindex"
-JARVIS_MODE_ON = "jarvis_mode_on"
-JARVIS_MODE_OFF = "jarvis_mode_off"
-JARVIS_MODE_STATUS = "jarvis_mode_status"
-
 #: Comandos que conceden/cambian algo: exigen frase escrita, nunca solo voz.
 TYPED_ONLY = frozenset({KNOWLEDGE_ADD, KNOWLEDGE_REMOVE, KNOWLEDGE_CLEAR})
-
-JARVIS_MODE_PROMPT = (
-    "Modo mayordomo ACTIVADO: trátame de «señor» con educación impecable y "
-    "un tono formal y sereno, como un mayordomo de confianza. Español "
-    "correcto y natural: nada de imitar acentos ni de repetir mi propia "
-    "frase. Sigue siendo breve y directo; la formalidad no quita claridad. "
-    "Nunca afirmes que algo está hecho sin haberlo verificado."
-)
 
 
 @dataclass(frozen=True)
@@ -72,7 +59,7 @@ def _plain(text: str) -> str:
                             if not combining(ch)).split())
 
 
-_ALIAS = re.compile(r"^\s*(?:hey\s+|oye\s+)?(?:aura|jarvis)\b[\s,;:!.]*",
+_ALIAS = re.compile(r"^\s*(?:hey\s+|oye\s+)?aura\b[\s,;:!.]*",
                     re.IGNORECASE)
 
 _SKILLS = re.compile(
@@ -138,14 +125,6 @@ _CLEAR = re.compile(
 _REINDEX = re.compile(
     r"^(?:re-?indexa|reindexa|indexa\s+de\s+nuevo|actualiza\s+el\s+indice)\b")
 
-_JARVIS_OFF = re.compile(
-    r"^(?:desactiva|apaga|quita|desconecta)\s+(?:el\s+)?modo\s+jarvis\b")
-_JARVIS_ON = re.compile(
-    r"^(?:activa|enciende|pon|prende)\s+(?:el\s+)?modo\s+jarvis\b")
-_JARVIS_STATUS = re.compile(
-    r"^(?:estado\s+del\s+modo\s+jarvis|modo\s+jarvis|estas\s+en\s+modo\s+jarvis)\b")
-
-
 def _strip_quotes(value: str) -> str:
     return value.strip().strip("\"'«»").strip()
 
@@ -160,12 +139,6 @@ def parse(text: str) -> AuraCommand | None:
     if not flat:
         return None
 
-    if _JARVIS_OFF.search(flat):
-        return AuraCommand(JARVIS_MODE_OFF, "", raw)
-    if _JARVIS_ON.search(flat):
-        return AuraCommand(JARVIS_MODE_ON, "", raw)
-    if _JARVIS_STATUS.search(flat):
-        return AuraCommand(JARVIS_MODE_STATUS, "", raw)
     if _SKILLS.search(flat):
         return AuraCommand(SKILLS, "", raw)
     if _HELP.match(flat):
@@ -200,11 +173,3 @@ def parse(text: str) -> AuraCommand | None:
         value = original.group(1) if original is not None else ""
         return AuraCommand(kind, _strip_quotes(value), raw)
     return None
-
-
-def persona_for(base_prompt: str | None, jarvis_mode: bool) -> str | None:
-    """System prompt final: el del usuario + modo mayordomo si está activo."""
-    base = (base_prompt or "").strip()
-    if not jarvis_mode:
-        return base_prompt
-    return (base + " " + JARVIS_MODE_PROMPT).strip()

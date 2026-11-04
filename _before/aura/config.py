@@ -1,0 +1,309 @@
+"""Application paths and persistent settings (JSON file, no secrets here)."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from pathlib import Path
+from typing import Any, Dict
+
+from aura import launcher_defaults, stt as stt_mod, workmode
+from aura.persona import DEFAULT_PERSONA_PROMPT
+
+APP_DIR_NAME = "AURA Desktop"
+
+# Data directory: %LOCALAPPDATA%\AURA Desktop (fallback: ./aura_data for dev/tests)
+_test_data_dir: Path | None = None
+
+
+def data_dir() -> Path:
+    if _test_data_dir is not None:
+        return _test_data_dir
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        return Path(local_appdata) / APP_DIR_NAME
+    return Path.cwd() / "aura_data"
+
+
+def set_data_dir_for_tests(path: Path | None) -> None:
+    """Point the whole app (settings, db, logs) at a temporary directory."""
+    global _test_data_dir
+    _test_data_dir = path
+
+
+def db_path() -> Path:
+    return data_dir() / "aura.db"
+
+
+def settings_path() -> Path:
+    return data_dir() / "settings.json"
+
+
+def log_path() -> Path:
+    return data_dir() / "logs" / "aura.log"
+
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    # ---- general -----------------------------------------------------------
+    "ui_language": "es",                # es | en   (later phases)
+    "timezone": "America/Santo_Domingo",
+    "ui_mode": "window",                # window | fullscreen | taskbar
+    "theme": "night",                   # night | amber | ocean | forest | rose
+    "voice_color": "#f2b36b",           # color del halo / animación de voz
+    # ---- hotkey -----------------------------------------------------------
+    # Format: "Ctrl+Alt+J". Parts: Ctrl/Alt/Shift/Win + key (letter, digit, F1..F24).
+    "hotkey": "Ctrl+Alt+J",
+    # Freno de emergencia global: corta voz, narración y cola proactiva.
+    "stop_hotkey": "Ctrl+Alt+Shift+J",
+    # ---- web UI (pagina en el navegador del usuario: SIN WebView2) --------
+    "web_port": 8737,                   # 127.0.0.1 only, token-guarded POSTs
+    # ---- barra nativa tipo "spotlight" (PySide6, la que abre el atajo) ----
+    # La barra es NATIVA (aura.qbar, pintada con QPainter): compacta por
+    # defecto y el usuario la ajusta desde el panel de ajustes (/settings)
+    # o aqui; bar_height ya no existe (es fija, una sola linea).
+    "bar_width": 440,                   # ancho de la barra en px logicos
+    # ---- Spotify (playlists del usuario) ----------------------------------
+    # La integracion se puede apagar; la automatizacion de la interfaz
+    # (boton "Play" del cliente) va APAGADA por defecto: es el paso que
+    # mueve el mouse/invoke en la ventana de Spotify.
+    "spotify_integration_enabled": True,
+    "spotify_ui_automation": False,
+    "spotify_uri_variant": "simple",     # simple | play | user
+    "spotify_user": "",                  # usuario de Spotify (sesgo)
+    # ---- startup ----------------------------------------------------------
+    "autostart": False,                 # implemented in a later phase
+    "start_hidden": False,
+    # ---- startup connection wave ------------------------------------------
+    "connection_wave_enabled": True,
+    "connection_wave_play_on": "every_start",  # every_start | windows_sign_in | reconnection | never
+    "connection_wave_duration": "normal",      # short (1.8 s) | normal (2.5 s)
+    "connection_wave_origin": "bar_position",  # bar_position | center
+    "connection_wave_monitors": "all",         # all | cursor
+    "connection_wave_sound": False,
+    "connection_wave_status_text": False,
+    "connection_wave_last_played_at": 0.0,
+    "connection_wave_last_connection_ok": None,
+    # ---- voice (later phases; stored now so settings survive upgrades) -----
+    "voice_enabled": False,
+    "voice_rate": 1.0,
+    "voice_volume": 1.0,
+    "voice_id": None,                   # never hardcode voice names
+    "tts_engine": "edge",               # edge | sapi | kokoro (edge = voz neuronal por defecto)
+    "edge_voice": "",                   # vacio: detectar voz es-* dinamicamente
+    "edge_speed": 1.0,                  # 0.5 .. 2.0
+    "edge_pitch": 0.0,                  # Hz sobre la voz base, -50 .. 50
+    "tts_volume": 1.0,                  # 0 .. 1
+    "tts_warmup": False,  # Precarga del motor de voz: costaba ~170 MB privados SIEMPRE residente; off arranca ligero (la 1ra frase tarda ~5 s una vez por sesion). Kokoro se libera en idle igualmente (tts_idle_release_seconds)                 # carga el motor al arrancar: la primera frase no espera
+    "tts_idle_release_seconds": 240.0,  # 4 min sin hablar antes de soltar el motor (recrear Kokoro cuesta ~5 s); antes 600 — retenia el modelo pesado en RAM 10 min
+    # ---- voz natural (suena y conversa mejor; fase actual) ------------------
+    # Texto hablado: normalizacion + diccionario de pronunciacion (SQLite).
+# Solo el camino del oido usa esto: la charla escrita queda intacta.
+    "voice_reply_style": "short",       # short | chatty (modo charla)
+    "persona_sociability": "normal",    # reserved | normal | expressive
+    "persona_humor": "light",           # off | light | normal
+    # Preset "habla clara": un pelin mas lento y separado a proposito.
+    "tts_slow_for_clarity": False,
+    # ---- provedores de voz extra (activos con su clave/modelo) --------------
+    "elevenlabs_voice": "21m00Tcm4TlvDq8ikWAM",   # Rachel, voz publica de ElevenLabs
+    "elevenlabs_model": "eleven_multilingual_v2",
+    "openai_voice": "nova",             # voices: nova, alloy, echo, fable, onyx, shimmer
+    "piper_voice": "",                  # ej: es_ES-fetherston-low; vacio = usar el unico modelo descargado
+    # ---- permisos de acceso (aura/access.py) --------------------------------
+    "grants": {                         # nada abierto de antemano: tu firms
+        "open_apps_full": False,
+        "screen_vision": False,
+        "screen_watch": False,
+        # Modo Jarvis (OpenJarvis): terminal/escritura apagadas por defecto.
+        "jarvis_shell": False,
+        "jarvis_files": False,
+    },
+    "screen_watch_seconds": 8.0,        # cada cuanto mira el modo vigia
+
+    # ---- cerebros de agente (OpenJarvis dentro de Aura) --------------------
+    # Vacio: se elige solo segun el proveedor con clave (Groq u OpenRouter).
+    # Formatos: "openai/gpt-oss-120b" o "openrouter:openai/gpt-4o-mini".
+    "jarvis_model": "",
+    "jarvis_max_turns": 8,              # pasos maximos del agente (1..20)
+    # ---- cerebro ------------------------------------------------------------
+    "llm_streaming": True,              # hablar la primera frase mientras el cerebro escribe
+    # ---- animacion de audio (overlay sin ventana) ---------------------------
+    "overlay_enabled": True,
+    "overlay_style": "waveform",        # waveform | orb
+    "overlay_position": "center",       # center | taskbar (compacto, a la izquierda)
+    "overlay_color": "#FFB25B",
+    "overlay_screen": "primary",        # primary | cursor (monitor donde esta el mouse)
+    "kokoro_voice": "ef_dora",          # es voices: ef_dora (f), em_alex (m), em_santa (m)
+    "kokoro_speed": 1.0,                # 0.5 .. 2.0
+    "push_to_talk_enabled": True,
+    "wake_word_enabled": False,         # opt-in, OFF by default
+    "wake_word_sensitivity": 0.5,
+    "followup_window_seconds": 8,
+    "voice_input_mode": "push_to_talk", # off | push_to_talk | wake_word
+    "voice_hotkey": "Ctrl+Alt+K",
+    # ---- oído (STT) -------------------------------------------------------
+    # Prompt corto de vocabulario: Whisper lo usa como texto previo y acierta
+    # más con nombres propios. Vacío = sin sesgo. Para máxima precisión con
+    # acentos fuertes o ruido, `stt_model` acepta "whisper-large-v3" (algo
+    # más lento y caro que turbo, pero con menor tasa de error).
+    "stt_model": stt_mod.GROQ_MODEL,
+    "stt_language": "es",
+    "stt_context_prompt": stt_mod.DEFAULT_CONTEXT_PROMPT,
+    "stt_pause_threshold": 0.7,        # segundos de silencio que cierran frase
+    "power_commands_enabled": True,
+    # ---- sesión de trabajo ("es hora de trabajar" / "finalizar tarea") ----
+    # Abre el entorno y cierra lo que distrae; editable aquí sin tocar código.
+    # El cierre es SUAVE (WM_CLOSE): una app con cambios sin guardar puede
+    # preguntar antes de cerrarse.
+    "work_session": dict(workmode.DEFAULT_WORK_SESSION),
+    "user_name": "",
+    # Modo Jarvis: persona formal de mayordomo («señor»). APAGADO por defecto.
+    "jarvis_mode": False,
+    "persona_prompt": DEFAULT_PERSONA_PROMPT,
+    "acknowledgements": ["Dale", "Listo", "Va, ya lo hago", "Un segundo"],
+    # ---- memoria de conversaciones (permanente y LOCAL) ---------------------
+    # La tabla `messages` guarda toda la charla; `messages_fts` la indexa para
+    # recuperar fragmentos cuando vengan al caso (presupuesto acotado).
+    "memory": {
+        "enabled": True,        # recuperar charlas pasadas en cada mensaje
+        "recall_items": 4,      # fragmentos maximos por mensaje
+        "recall_chars": 1200,   # presupuesto de caracteres para esos fragmentos
+        "auto_facts": True,     # aprender hechos duraderos (usa el cerebro)
+        "fact_batch": 6,        # cada cuantos turnos revisa la charla
+    },
+    # ---- narracion del trabajo en curso (Parte A) ---------------------------
+    # silent = nada | minimal = inicio de trabajos largos + resultado final |
+    # normal = hallazgos importantes + pasos clave | chatty = mas comentario.
+    # Las frases salen de plantillas (cero llamadas al LLM).
+    "narration": {
+        "verbosity": "normal",
+        "min_gap_seconds": 7.0,      # separacion minima entre lineas de un trabajo
+        "max_midtask_lines": 4,      # tope de lineas a mitad de tarea
+        "start_expected_seconds": 3.0,   # no narro arranques instantaneos
+        "stale_after_seconds": 55.0,     # "sigo en eso" si el trabajo calla
+        "stale_max": 1,
+        "speak_trivial_finals": False,
+    },
+    # ---- voz proactiva (Parte B): APAGADA hasta que el usuario la active ----
+    # Ningun disparador corre con esto en false. Ver aura/proactive.py.
+    "proactive": {
+        "enabled": False,               # first-run notice explains; never auto-on
+        "onboarded": False,             # one-time, privacy-first explanation
+        "talkativeness": "normal",       # less | normal | more
+        "daily_cap": 6,
+        "min_gap_seconds": 900.0,
+        "quiet_hours": {"enabled": True, "start": "22:30", "end": "07:30"},
+        "dnd_until": 0.0,
+        "away_threshold_seconds": 600.0,
+        "followup_seconds": 10.0,
+        "fullscreen_suppression": True,
+        "sound_cue": False,
+        "voice_volume": 1.0,
+        "gmail_interval_minutes": 15,
+        "gmail_vip_rules": [],
+        "muted_triggers": [],
+        "delivered": {},
+        "watches": [],
+        "triggers": {
+            "reminders": {"enabled": True, "speak": True},
+            "background_results": {"enabled": True, "speak": True},
+            "integration_signals": {"enabled": True, "speak": True},
+            "gmail_vip": {"enabled": False, "speak": False},
+            "daily_briefing": {"enabled": True, "speak": True,
+                               "time": "08:00", "llm_summary": False},
+            "return_away": {"enabled": True, "speak": True},
+            "wellness": {"enabled": False, "speak": True,
+                         "interval_minutes": 90, "max_per_day": 3},
+        },
+    },
+    "search_provider": "groq",
+    # ---- integrations (all OFF until the user connects them) ---------------
+    "integrations": {
+        "notion": False,
+        "ticktick": False,
+        "gmail": False,
+        "notion_data_source_id": "",
+        # pagina (no base de datos) donde caen las notas de "apunta en notion"
+        "notion_notes_page_id": "",
+        "ticktick_project_id": "",
+    },
+    # ---- sync --------------------------------------------------------------
+    "sync_interval_seconds": 300,       # low frequency polling default 5 min
+    "sync_paused": False,
+    # ---- LLM (model IDs are config, never hardcoded truths; phase 6) -------
+    "llm": {
+        "provider": "groq",             # groq | openrouter
+        "groq_model": None,
+        "openrouter_model": None,
+        # No keys in this file. Keys go to Windows Credential Manager (keyring).
+    },
+    # ---- apps allowlist (built by launcher_defaults.on_first_run) ----------
+    "apps": [],
+    "brave_allowlist_migrated": False,
+    # ---- updates (the installer fills the URL; empty = feature off) --------
+    "update": {
+        "url": "",                      # manifest JSON URL; empty = disabled
+        "auto_download": True,          # stage on check; swap on next boot
+        "check_seconds": 21600,         # 6 h between automatic checks
+        "last_check": 0.0,
+        "last_seen_version": "",
+    },
+}
+
+
+class Settings:
+    """Thread-safe JSON settings persisted under the data directory."""
+
+    def __init__(self, path: Path | None = None):
+        self._path = path or settings_path()
+        self._lock = threading.RLock()
+        self._values = json.loads(json.dumps(DEFAULT_SETTINGS))  # deep copy
+        self.load()
+
+    # -- persistence ---------------------------------------------------------
+    def load(self) -> None:
+        with self._lock:
+            if self._path.exists():
+                try:
+                    data = json.loads(self._path.read_text(encoding="utf-8"))
+                except (ValueError, OSError):
+                    # Corrupted settings: keep defaults, leave the file for inspection.
+                    data = {}
+                for key, value in data.items():
+                    if key in DEFAULT_SETTINGS and isinstance(value, dict):
+                        self._values[key].update(value)
+                    else:
+                        self._values[key] = value
+
+    def save(self) -> None:
+        with self._lock:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_suffix(".tmp")
+            tmp.write_text(
+                json.dumps(self._values, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.replace(tmp, self._path)
+
+    # -- access --------------------------------------------------------------
+    def get(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            return self._values.get(key, default)
+
+    def set(self, key: str, value: Any) -> None:
+        with self._lock:
+            self._values[key] = value
+        self.save()
+
+    def all_values(self) -> Dict[str, Any]:
+        with self._lock:
+            return dict(self._values)
+
+    def ensure_first_run_defaults(self) -> None:
+        """Build the apps allowlist on first run (user-editable in settings.json)."""
+        with self._lock:
+            if not self._values.get("apps"):
+                self._values["apps"] = launcher_defaults.discover()
+                first = self._path  # mark first-run flag for future migrations
+                _ = first
+            self.save()

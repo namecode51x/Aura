@@ -19,14 +19,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-# La barra es NATIVA (PySide6, aura/qbar.py): la rama de la ventana
-# WebView2 (`--bar-window`) fue eliminada — aviso honesto y fuera.
-if "--bar-window" in sys.argv:
-    print("AURA: la ventana WebView2 fue eliminada; la barra ahora es "
-          "nativa (PySide6) y la web vive en tu navegador.",
-          file=sys.stderr)
-    raise SystemExit(2)
-
 from aura import updater  # noqa: E402  (before the swap, on purpose)
 
 NOTICE = updater.apply_pending_update(ROOT)

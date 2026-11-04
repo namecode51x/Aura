@@ -27,7 +27,7 @@ tomaron de OpenJarvis se reimplementaron como módulos y skills propios.
 run_aura.py
 └── aura/app.py            controlador: arranque, voz, atajos, bandeja, comandos
     ├── aura/qbar.py       barra flotante nativa (Qt), foco y guard de clic
-    ├── aura/webserver.py  UI local (panel de ajustes)
+    ├── aura/window.py     puente UI no web para el controlador
     ├── aura/brain.py      prompt, personalidad, memoria de conversación
     ├── aura/llm.py        cliente Groq/OpenRouter (chat, streaming, tools)
     ├── aura/secrets.py    claves en el Credential Manager de Windows
@@ -40,7 +40,8 @@ run_aura.py
     ├── aura/knowledge.py  índice local SQLite FTS5 de carpetas aprobadas
     ├── aura/skill_runtime.py  puente a tareas/notas/Notion reales
     ├── aura/integrations.py  Notion, TickTick y sincronización
-    ├── aura/tasks.py / memory.py / db.py  datos locales
+    ├── aura/tasks.py / memory.py / db.py  datos locales y presencia persistente
+    ├── aura/presence.py  estados ACTIVA/ATENTA/DESCANSO/AUSENTE-TRABAJANDO
     ├── aura/narration.py / events.py / proactive.py  narración y proactividad
     └── aura/tts.py / stt.py / audio.py  voz
 ```
@@ -70,11 +71,42 @@ principio de la frase. El **modo Jarvis** (persona formal de mayordomo,
 | `quita la carpeta <ruta>` | la saca del índice (pide frase escrita) |
 | `borra el índice` | vacía el índice (pide frase escrita) |
 | `activa / desactiva el modo Jarvis` | persona formal, apagada por defecto |
+| `descansa` / `ve a descansar` | entra en DESCANSO |
+| `calla` | reduce un nivel de proactividad persistente y entra en DESCANSO |
+| `habla más` / `habla menos` | ajusta proactividad y narración |
+| `ya vuelvo, trabaja` | registra AUSENTE-TRABAJANDO; aún no ejecuta tareas |
+| `estoy de vuelta` | vuelve a ACTIVA; aún no hay informe de ausencia |
 | `ayuda` | lista de comandos |
 
 Las acciones que conceden permisos o tocan el índice exigen una **frase escrita
 exacta** (`CONFIRMO INDEXAR <ruta>`, `CONFIRMO QUITAR <ruta>`,
 `CONFIRMO BORRAR EL INDICE`), válida un minuto. **Por voz se rechazan siempre.**
+
+### 3.1 Estados de presencia — Fase 1
+
+La máquina de presencia guarda el estado y las transiciones en SQLite y en la
+auditoría local. Los valores iniciales son ACTIVA → ATENTA a los 120 s de
+inactividad y DESCANSO a los 600 s (`presence.attentive_after_seconds` y
+`presence.rest_after_seconds` en `settings.json`; el descanso debe ocurrir
+después de ATENTA). Usa un único temporizador de siguiente transición, no un
+bucle de sondeo. Descanso y ausencia detienen la proactividad y el vigía de
+pantalla; al descansar también se libera el motor de voz cuando queda inactivo.
+
+Comandos de estado: `descansa`, `ve a descansar`, `calla`, `ya vuelvo, trabaja`
+y `estoy de vuelta`. `calla` reduce y persiste un nivel de proactividad
+(rango 0–4; predeterminado 2). AUSENTE-TRABAJANDO por ahora es solo un estado:
+no hay cola autónoma ni informe al regresar. Las pruebas focalizadas de
+presencia, router, perfil, TTS y app pasan (180 tests). La suite completa
+reportó 1393 passed, 1 skipped y 2 fallos ajenos a presencia
+(`test_piper_provider` y `test_secrets`).
+
+Medición en ejecución aislada de Aura en Windows con umbrales de prueba
+60/120 s, voz/wake word, overlay y proactividad desactivados (muestras de
+8–9 s): ACTIVA 111.4 MB RSS / 74.8 MB privada / 0.00 % CPU; ATENTA 111.2 /
+74.4 / 0.19 %; DESCANSO 111.2 / 74.4 / 0.00 %; AUSENTE-TRABAJANDO 111.2 /
+74.2 / 0.00 %. La secuencia de trazas se verificó. El RSS en DESCANSO no
+cumple la referencia aproximada de 42 MB. No se verificaron en vivo el wake
+word, la voz ni la ejecución de trabajo autónomo.
 
 ---
 
@@ -89,7 +121,9 @@ declara nombre, descripción, parámetros (JSON Schema estricto), nivel de riesg
 1. Esquema de argumentos (claves exactas, tipos, límites).
 2. Skill habilitada y permisos disponibles.
 3. Riesgo ≥ 2 o `confirmation_required` → confirmación **escrita**
-   («sí»/«no»); riesgo 3 exige además la frase `CONFIRMO <skill>`.
+   («sí»/«no») con el resumen exacto de argumentos; riesgo 3 exige además la
+   frase escrita exacta configurada para la acción. La confirmación por voz se
+   rechaza.
 4. Ejecución en un hilo con timeout y evento de cancelación.
 5. Auditoría en SQLite y eventos para la narración.
 6. `SkillResult` con evidencia; sin evidencia no se considera éxito.
@@ -98,7 +132,81 @@ Skills actuales: `web_search`, `web_fetch`, `web_summarize`, `topic_research`,
 `deep_research`, `translate_doc`, `daily_digest`, `email_draft`,
 `meeting_notes`, `todo_from_notes`, `knowledge_search`, `knowledge_folders`,
 `knowledge_add_folder`, `knowledge_remove_folder`, `knowledge_reindex`,
-`knowledge_clear_index`, `system_info`.
+`knowledge_clear_index`, `system_info`, `memory_lookup`, `memory_manage`,
+`memory_forget`, `memory_clear`, `game_library`, `web_task`,
+`install_software`, `uninstall_software`, `discord_bot`.
+
+### Cliente MCP (Fase 2, en curso)
+
+Aura incluye un cliente nativo en `aura/mcp/` con soporte para servidores MCP
+sobre stdio y HTTP. La configuración vive en `settings.json` bajo
+`mcp_servers`, cada entrada tiene `id`, `enabled`, `transport`, `command` o
+`url`, `args`, `cwd`, `timeout_seconds` y `headers` opcionales. El cliente no
+instala servidores ni ejecuta shell arbitraria: solo descubre herramientas y las
+envuelve como skills generadas, con nombres del tipo `mcp.<servidor>.<tool>` y
+riesgo 2 por defecto; si el nombre o la descripción implican envío, borrado,
+públicación o pago, el riesgo sube a 3 y la confirmación se bloquea con frase.
+
+### Navegador seguro y compras (Fase 4, en curso)
+
+Aura también incluye la skill `web_task`, que usa Playwright con perfil dedicado
+local en `~/.aura/playwright_profile`, abre un sitio público, busca un producto o
+tema y compara hasta 6 resultados con precio, vendedor, envío y reseñas. La
+skill nunca paga, confirma pedidos ni escribe datos de pago; si aparece captcha,
+login o verificación no resuelta, se detiene y dice exactamente lo que ocurrió.
+La navegación es un riesgo 2: modifica el estado del navegador y requiere
+confirmación escrita antes de ejecutarse si el flujo lo exige.
+
+### Instalación y desinstalación con winget (Fase 5)
+
+Aura incluye la skill `install_software` y `uninstall_software`, ambas basadas en
+`winget` como único gestor autorizando software. La búsqueda devuelve paquetes
+exactos del mismo comando `winget search`, se muestra `name`, `id`, `version` y
+`source`, y la instalación solo acepta IDs exactos vistos en esa misma tarea.
+Las acciones son riesgo 3 y exigen la frase escrita exacta `CONFIRMO INSTALAR
+<id>` o `CONFIRMO DESINSTALAR <id>`. No se ejecutan `.exe` ni URLs directas:
+solo paquetes que winget haya resuelto y verificado.
+
+### Alertas de directos (Fase 9)
+
+Aura incluye un monitor de streamers en `aura/proactive.py` con deduplicación
+live/offline por plataformas. La configuración vive en `settings.json` bajo
+`streamer_alerts` con `watchers`, `enabled` y `last_alerted`, y los secretos
+(las claves API y tokens) siguen siendo guardados en Credential Manager y no en
+archivos locales. El monitor cubre Twitch, Kick y YouTube con comprobación
+oficial/API y convierte cada cambio de estado a una notificación en bandeja y
+respuesta hablada; TikTok queda explícitamente marcado como no soportado
+oficialmente y requiere proveedor externo si el usuario lo acepta.
+
+### Memoria local (Fase 1)
+
+El historial reciente se rehidrata desde SQLite al iniciar Aura; las
+conversaciones se buscan por FTS5 y, si `memory.embeddings_enabled` está activo,
+por vectores hash locales con fusión de rankings. Esta opción es liviana y no
+usa un modelo neuronal preentrenado: su comprensión de paráfrasis es limitada.
+Resúmenes extractivos se guardan por sesión/día, y hechos aprobados o inferidos
+incluyen origen y fecha. Los hechos comparten con resúmenes un presupuesto
+conservador (`memory.context_tokens`) al inyectarse; no se envía el historial
+completo. Los valores reemplazados se guardan en `memory_history`.
+
+El diagnóstico confirmó que `messages` sobrevivía al reinicio, pero la memoria
+corta del objeto `Brain` solo vivía en RAM. La recuperación anterior era léxica
+(FTS5, máximo 6 intercambios/2400 caracteres); aprender hechos dependía de un
+cerebro conectado y tenía un tope de 300. `memory.enabled=false` desactivaba la
+recuperación, y los errores se convertían en contexto vacío con solo un warning
+en el log. El recall fallido ahora se registra como error y se notifica en el
+chat; el límite fijo de hechos automáticos se eliminó.
+
+Las skills de consulta, guardado/corrección y borrado son la única vía para
+gestionar los recuerdos. Riesgo 2 requiere confirmación escrita con argumentos;
+riesgo 3 requiere además frase exacta `CONFIRMO ...`. Las confirmaciones por
+voz se rechazan. Fallos de recuperación se registran y notifican en el chat.
+La recuperación de reinicio, paráfrasis y la inyección de contenido se probaron
+con SQLite local; no se probó en vivo con credenciales o una cuenta de Groq/
+OpenRouter. La suite `tests/` tiene un fallo actual ajeno a esta fase en
+`test_piper_provider.py::SanitizeConfigTests::test_old_enum_string_gets_fixed_with_backup`,
+en un archivo que no se modificó; excluyéndolo: 1357 pruebas pasan,
+1 queda omitida y 169 subtests pasan.
 
 ---
 

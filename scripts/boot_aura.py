@@ -15,11 +15,25 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SITE_PACKAGES = ROOT / ".venv" / "Lib" / "site-packages"
+SITE_PACKAGES = ROOT.parent / ".venv" / "Lib" / "site-packages"
 
 for candidate in (str(SITE_PACKAGES), str(ROOT)):
     if candidate not in sys.path:
         sys.path.append(candidate)
+
+# pywin32 (SAPI -> pyttsx3 -> win32com) se activa con un .pth en
+# site-packages que SOLO corre si este interprete procesa ese
+# site-packages en el arranque. Arrancando con el python BASE la ruta se
+# inyecta a mano y el .pth NUNCA corre: sin esto pythoncom muere con
+# "No module named 'pywintypes'" y el fallback de voz queda mudo. Se
+# replican aqui las mismas rutas que declara pywin32.pth.
+import os  # noqa: E402  (despues de fijar sys.path)
+
+for _sub in ("win32", os.path.join("win32", "lib"), "pythonwin",
+             "pywin32_system32"):
+    _p = os.path.join(str(SITE_PACKAGES), _sub)
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.append(_p)
 
 import runpy  # noqa: E402  (despues de fijar sys.path)
 

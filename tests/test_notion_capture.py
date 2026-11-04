@@ -53,7 +53,8 @@ class NotionTokenTests(unittest.TestCase):
     def test_valid_token_is_stored_and_notes_page_autoselected(self, _pages,
                                                               _sources):
         app = make_app({"notion": False})
-        app._connect_notion_token("ntn_valid_token_123456789")
+        self.assertTrue(app._connect_notion_token(
+            "ntn_valid_token_123456789"))
         app.secrets.set_integration_oauth_tokens.assert_called_once_with(
             "notion", "ntn_valid_token_123456789", "", None)
         cfg = app.settings.get("integrations")
@@ -70,7 +71,8 @@ class NotionTokenTests(unittest.TestCase):
            side_effect=IntegrationError("Notion: credencial invalida."))
     def test_invalid_token_is_not_saved(self, _pages, _sources):
         app = make_app({"notion": False})
-        app._connect_notion_token("ntn_bad_token_1234567890")
+        self.assertFalse(app._connect_notion_token(
+            "ntn_bad_token_1234567890"))
         app.secrets.set_integration_oauth_tokens.assert_not_called()
         self.assertFalse(app.settings.get("integrations").get("notion"))
         self.assertIn("rechaz", " ".join(messages(app)))

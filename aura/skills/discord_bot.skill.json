@@ -1,0 +1,50 @@
+{
+  "name": "Discord bot oficial",
+  "description": "Revisa canales permitidos y envía mensajes usando un bot oficial de Discord con token guardado en Credential Manager. Nunca usa un token de usuario personal ni accede a servidores ajenos sin autorización explícita.",
+  "aliases": {
+    "es": ["discord", "bot de discord", "canales de discord", "envía al discord"],
+    "en": ["discord bot", "discord channel", "send to discord"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "description": "Qué hacer: status, open_app, list_channels, read_messages o send_message.",
+        "enum": ["status", "open_app", "list_channels", "read_messages", "send_message"]
+      },
+      "server_id": {
+        "type": "string",
+        "description": "Identificador del servidor de Discord para listar canales.",
+        "minLength": 1,
+        "maxLength": 50
+      },
+      "channel_id": {
+        "type": "string",
+        "description": "Identificador del canal del servidor para leer o enviar mensajes.",
+        "minLength": 1,
+        "maxLength": 50
+      },
+      "message": {
+        "type": "string",
+        "description": "Texto a publicar en un canal de Discord; se limita a 2000 caracteres.",
+        "minLength": 1,
+        "maxLength": 2000
+      },
+      "limit": {
+        "type": "integer",
+        "description": "Número máximo de mensajes a leer desde un canal.",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 10
+      }
+    },
+    "required": ["action"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 30,
+  "network_domains": ["discord.com"]
+}

@@ -12,8 +12,12 @@ keyring is somehow unavailable, so the app never hard-fails over secrets.
 from __future__ import annotations
 
 SERVICE = "AURA Desktop"
-PROVIDER_IDS = ("groq", "openrouter", "elevenlabs", "openai", "github")
-INTEGRATION_IDS = ("notion", "ticktick", "spotify")
+PROVIDER_IDS = ("groq", "openrouter", "elevenlabs", "openai", "github",
+                "youtube", "discord")
+INTEGRATION_IDS = (
+    "notion", "ticktick", "spotify", "youtube",
+    "gmail", "google_calendar", "google_drive",
+)
 
 
 class SecretStore:
@@ -165,6 +169,32 @@ class SecretStore:
                 removed = True
         return removed
 
+    def get_oauth_broker_key(self, broker: str) -> str | None:
+        if broker != "ticktick":
+            raise ValueError("oauth broker desconocido")
+        value = self._keyring().get_password(
+            self._service, f"oauth-broker:{broker}:api-key")
+        return (value or "").strip() or None
+
+    def set_oauth_broker_key(self, broker: str, api_key: str) -> None:
+        if broker != "ticktick":
+            raise ValueError("oauth broker desconocido")
+        api_key = (api_key or "").strip()
+        if len(api_key) < 32 or len(api_key) > 256:
+            raise ValueError("la clave del servicio debe tener entre 32 y 256 caracteres")
+        self._keyring().set_password(
+            self._service, f"oauth-broker:{broker}:api-key", api_key)
+
+    def delete_oauth_broker_key(self, broker: str) -> bool:
+        if broker != "ticktick":
+            raise ValueError("oauth broker desconocido")
+        keyring = self._keyring()
+        key = f"oauth-broker:{broker}:api-key"
+        if keyring.get_password(self._service, key) is None:
+            return False
+        keyring.delete_password(self._service, key)
+        return True
+
     def get_spotify_app_client(self) -> tuple[str, str]:
         """Client ID y Client Secret de la app de Spotify.
 
@@ -193,6 +223,68 @@ class SecretStore:
         keyring = self._keyring()
         removed = False
         for key in ("spotify:client_id", "spotify:client_secret"):
+            if keyring.get_password(self._service, key) is not None:
+                keyring.delete_password(self._service, key)
+                removed = True
+        return removed
+
+    def get_twitch_app_client(self) -> tuple[str, str] | None:
+        keyring = self._keyring()
+        client_id = (keyring.get_password(
+            self._service, "twitch:client_id") or "").strip()
+        client_secret = (keyring.get_password(
+            self._service, "twitch:client_secret") or "").strip()
+        if not client_id or not client_secret:
+            return None
+        return client_id, client_secret
+
+    def set_twitch_app_client(self, client_id: str,
+                              client_secret: str) -> None:
+        client_id = (client_id or "").strip()
+        client_secret = (client_secret or "").strip()
+        if not client_id or not client_secret:
+            raise ValueError("Client ID y Client Secret son requeridos")
+        keyring = self._keyring()
+        keyring.set_password(self._service, "twitch:client_id", client_id)
+        keyring.set_password(
+            self._service, "twitch:client_secret", client_secret)
+
+    def delete_twitch_app_client(self) -> bool:
+        keyring = self._keyring()
+        removed = False
+        for key in ("twitch:client_id", "twitch:client_secret"):
+            if keyring.get_password(self._service, key) is not None:
+                keyring.delete_password(self._service, key)
+                removed = True
+        return removed
+
+    def get_kick_app_client(self) -> tuple[str, str] | None:
+        keyring = self._keyring()
+        client_id = (keyring.get_password(
+            self._service, "kick:client_id") or "").strip()
+        client_secret = (keyring.get_password(
+            self._service, "kick:client_secret") or "").strip()
+        if not client_id or not client_secret:
+            return None
+        return client_id, client_secret
+
+    def set_kick_app_client(self, client_id: str,
+                            client_secret: str) -> None:
+        client_id = (client_id or "").strip()
+        client_secret = (client_secret or "").strip()
+        if (len(client_id) < 3 or len(client_id) > 256
+                or len(client_secret) < 8 or len(client_secret) > 512
+                or any(char in client_id + client_secret for char in "\r\n\0")):
+            raise ValueError("Client ID o Client Secret de Kick inválidos")
+        keyring = self._keyring()
+        keyring.set_password(self._service, "kick:client_id", client_id)
+        keyring.set_password(
+            self._service, "kick:client_secret", client_secret)
+
+    def delete_kick_app_client(self) -> bool:
+        keyring = self._keyring()
+        removed = False
+        for key in ("kick:client_id", "kick:client_secret"):
             if keyring.get_password(self._service, key) is not None:
                 keyring.delete_password(self._service, key)
                 removed = True

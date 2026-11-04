@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import requests
 
@@ -18,6 +18,8 @@ TICKTICK_AUTHORIZE_URL = "https://ticktick.com/oauth/authorize"
 TICKTICK_TOKEN_URL = "https://ticktick.com/oauth/token"
 SPOTIFY_AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
+YOUTUBE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+YOUTUBE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 # Lo justo para que AURA toque TU biblioteca: buscar en el catalogo,
 # guardar/quitar cosas de tus favoritos y leer tus playlists privadas.
 # (El control del REPRODUCTOR por API exige Premium: eso lo hace AURA
@@ -27,6 +29,13 @@ SPOTIFY_SCOPES = (
     "playlist-modify-public playlist-modify-private "
     "user-read-playback-state"
 )
+YOUTUBE_SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.force-ssl"
+GOOGLE_SCOPES = {
+    "gmail": "https://www.googleapis.com/auth/gmail.readonly",
+    "google_calendar": "https://www.googleapis.com/auth/calendar.readonly",
+    "google_drive": "https://www.googleapis.com/auth/drive.readonly",
+    "youtube": YOUTUBE_SCOPES,
+}
 
 
 class OAuthError(IntegrationError):
@@ -35,6 +44,7 @@ class OAuthError(IntegrationError):
 
 def authorization_url(service: str, client_id: str,
                       redirect_uri: str, state: str) -> str:
+    service = str(service or "").strip().lower()
     if service == "notion":
         endpoint = NOTION_AUTHORIZE_URL
         params = {
@@ -62,12 +72,25 @@ def authorization_url(service: str, client_id: str,
             "scope": SPOTIFY_SCOPES,
             "state": state,
         }
+    elif service in {"gmail", "google_calendar", "google_drive", "youtube"}:
+        endpoint = YOUTUBE_AUTHORIZE_URL
+        params = {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": GOOGLE_SCOPES.get(service, YOUTUBE_SCOPES),
+            "access_type": "offline",
+            "prompt": "consent",
+            "include_granted_scopes": "true",
+            "state": state,
+        }
     else:
         raise ValueError("integracion desconocida")
     return f"{endpoint}?{urlencode(params)}"
 
 def exchange_code(service: str, client_id: str, client_secret: str,
                   code: str, redirect_uri: str) -> dict[str, Any]:
+    service = str(service or "").strip().lower()
     if service == "notion":
         response = _post_token(
             NOTION_TOKEN_URL, service, client_id, client_secret,
@@ -84,9 +107,77 @@ def exchange_code(service: str, client_id: str, client_secret: str,
             SPOTIFY_TOKEN_URL, service, client_id, client_secret,
             data={"grant_type": "authorization_code", "code": code,
                   "redirect_uri": redirect_uri})
+    elif service in {"gmail", "google_calendar", "google_drive", "youtube"}:
+        response = _post_token(
+            YOUTUBE_TOKEN_URL, service, client_id, client_secret,
+            data={"grant_type": "authorization_code", "code": code,
+                  "redirect_uri": redirect_uri})
     else:
         raise ValueError("integracion desconocida")
     return _validate_tokens(response, service)
+
+
+def start_broker_flow(broker_url: str, broker_key: str, flow_id: str,
+                      local_state: str, redirect_uri: str) -> str:
+    """Ask Aura's hosted broker to build a TickTick authorization URL."""
+    if len((broker_key or "").strip()) < 32:
+        raise OAuthError("La clave del servicio de Aura no es válida.")
+    endpoint = _broker_endpoint(broker_url, "v1/start")
+    try:
+        response = requests.post(
+            endpoint,
+            json={"flow_id": flow_id, "local_state": local_state,
+                  "redirect_uri": redirect_uri},
+            headers={"Authorization": f"Bearer {broker_key}"},
+            timeout=REQUEST_TIMEOUT)
+    except requests.RequestException as exc:
+        raise OAuthError(
+            "No se pudo contactar el servicio seguro de autorización de Aura."
+        ) from exc
+    data = _broker_json(response, "iniciar la autorización")
+    authorize_url = data.get("authorize_url")
+    if not isinstance(authorize_url, str):
+        raise OAuthError("El servicio de Aura devolvió una respuesta inválida.")
+    parsed = urlsplit(authorize_url)
+    if (parsed.scheme != "https" or parsed.hostname != "ticktick.com"
+            or parsed.path != "/oauth/authorize"):
+        raise OAuthError("El servicio de Aura devolvió un enlace inválido.")
+    return authorize_url
+
+
+def _broker_endpoint(base_url: str, path: str) -> str:
+    from urllib.parse import urlsplit
+
+    value = (base_url or "").strip().rstrip("/")
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as exc:
+        raise OAuthError("La dirección del servicio de Aura no es válida.") \
+            from exc
+    if (parsed.scheme != "https" or not parsed.hostname
+            or parsed.username or parsed.password or parsed.query
+            or parsed.fragment or (port is not None
+                                  and not 1 <= port <= 65535)):
+        raise OAuthError("La dirección del servicio de Aura no es válida.")
+    return f"{value}/{path}"
+
+
+def _broker_json(response, action: str) -> dict[str, Any]:
+    if not response.ok:
+        if response.status_code == 503:
+            raise OAuthError(
+                "El servicio seguro de Aura aún no está configurado.")
+        raise OAuthError(
+            f"No se pudo {action} (HTTP {response.status_code}).")
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise OAuthError(
+            "El servicio de Aura devolvió una respuesta inválida.") from exc
+    if not isinstance(data, dict):
+        raise OAuthError("El servicio de Aura devolvió una respuesta inválida.")
+    return data
 
 
 def refresh_access_token(service: str, client_id: str, client_secret: str,
@@ -103,6 +194,10 @@ def refresh_access_token(service: str, client_id: str, client_secret: str,
     elif service == "spotify":
         response = _post_token(
             SPOTIFY_TOKEN_URL, service, client_id, client_secret,
+            data=payload)
+    elif service == "youtube":
+        response = _post_token(
+            YOUTUBE_TOKEN_URL, service, client_id, client_secret,
             data=payload)
     else:
         raise ValueError("integracion desconocida")
@@ -176,4 +271,4 @@ def _validate_tokens(data: dict[str, Any], service: str) -> dict[str, Any]:
 
 def _service_name(service: str) -> str:
     return {"notion": "Notion", "ticktick": "TickTick",
-            "spotify": "Spotify"}.get(service, service)
+            "spotify": "Spotify", "youtube": "YouTube"}.get(service, service)

@@ -2,8 +2,8 @@
 
 Categories: preference, project, task_rule, summary, decision, followup.
 Approved facts vs inferred facts are distinguished; items can be edited,
-deactivated, and deleted; nothing is stored verbatim for every message
-(summaries are added by future LLM phases). Never keys/tokens.
+deactivated, and deleted; raw conversation evidence and bounded extractive
+summaries are stored separately. Never keys/tokens.
 """
 
 from __future__ import annotations
@@ -13,8 +13,6 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from typing import Optional
-
-from aura.db import MAX_INFERRED_ITEMS
 
 BUILTIN_TASK_RULE = (
     "Cuando el usuario pida crear, organizar, programar, actualizar o "
@@ -37,12 +35,20 @@ _STOP_WORDS = {
 }
 _SECRET_VALUE_RE = re.compile(
     r"(?i)\b(?:gsk_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|"
-    r"gh[pousr]_[A-Za-z0-9_]{8,}|Bearer\s+\S+)\b"
+    r"sk_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9_]{8,}|"
+    r"AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z_-]{20,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|Bearer\s+\S+)\b"
 )
 _SECRET_LABEL_RE = re.compile(
     r"(?i)\b(?:contrase(?:n|ñ)a|password|token|api[\s_-]*key|"
     r"clave\s+de\s+(?:groq|openrouter|openai|elevenlabs)|"
     r"(?:mi\s+)?clave\s+(?:es|:))\b"
+)
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b(?P<label>contrase(?:n|ñ)a|password|token|"
+    r"api[\s_-]*key|client[_ ]?secret|authorization|secret|"
+    r"clave(?:\s+de\s+\w+)?)\b"
+    r"\s*(?:(?:es|is)\s+|[:=]\s*)(?P<value>[^,;\r\n.!?]+)"
 )
 _SAVE_RE = re.compile(
     r"^\s*(?:guarda(?:me)?|anota(?:me)?|recuerda)\s+"
@@ -75,6 +81,12 @@ _FORGET_RE = re.compile(
     r"^\s*(?:olvida|borra|elimina)\s+(?:que\s+)?(?P<content>.+?)\s+"
     r"(?:de|en)\s+(?:(?:tu|mi)\s+)?memoria(?:\s+bro)?\s*[.!?]*\s*$"
 )
+_FORGET_ID_RE = re.compile(
+    r"^\s*(?:olvida|borra|elimina)\s+(?:el\s+)?recuerdo\s+#?"
+    r"(?P<item_id>\d+)\s*[.!?]*\s*$")
+_CORRECT_RE = re.compile(
+    r"^\s*corrige\s+(?:el\s+)?recuerdo\s+#?(?P<item_id>\d+)\s+"
+    r"(?:por|a|como)\s*[:=]?\s*(?P<content>.+?)\s*[.!?]*\s*$")
 # Buscar en lo que YA hablamos (memoria episodica, no solo hechos).
 _CONVERSATION_SEARCH_RE = re.compile(
     r"^\s*(?:que\s+)?(?:hablamos|hemos\s+hablado)\s+(?:de|sobre)\s+"
@@ -111,6 +123,11 @@ _PROJECT_RE = re.compile(
     r"\b(?:mi\s+proyecto|su\s+proyecto|estoy\s+trabajando\s+en|"
     r"trabaja\s+en|proyecto\s+actual)\b"
 )
+_STORE_RE = re.compile(
+    r"\b(?:tienda\s+(?:habitual|favorita|preferida)|"
+    r"(?:compro|compras|comprar|adquiero|adquirir)\s+"
+    r"(?:habitualmente|normalmente|siempre))\b")
+_BRAND_RE = re.compile(r"\b(?:marca\s+(?:habitual|favorita|preferida))\b")
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
 
 
@@ -119,6 +136,7 @@ class MemoryCommand:
     action: str
     content: str = ""
     remaining_text: str = ""
+    item_id: int | None = None
 
 
 def _normalized_with_offsets(text: str) -> tuple[str, list[int]]:
@@ -145,6 +163,17 @@ def parse_memory_command(text: str) -> MemoryCommand | None:
     if not raw:
         return None
     normalized, offsets = _normalized_with_offsets(raw)
+
+    match = _CORRECT_RE.fullmatch(normalized)
+    if match:
+        content = _original_capture(raw, offsets, *match.span("content"))
+        return MemoryCommand(
+            "correct", content, item_id=int(match.group("item_id")))
+
+    match = _FORGET_ID_RE.fullmatch(normalized)
+    if match:
+        return MemoryCommand(
+            "forget_id", item_id=int(match.group("item_id")))
 
     for pattern, action in ((_SAVE_RE, "save"), (_FORGET_RE, "forget")):
         match = pattern.fullmatch(normalized)
@@ -194,6 +223,15 @@ def is_sensitive_content(content: str) -> bool:
                 or _SECRET_LABEL_RE.search(content or ""))
 
 
+def redact_sensitive_content(content: str) -> tuple[str, bool]:
+    """Redact recognized credentials before a message can be stored or sent."""
+    original = content or ""
+    redacted = _SECRET_VALUE_RE.sub("[REDACTED]", original)
+    redacted = _SECRET_ASSIGNMENT_RE.sub(
+        lambda match: f"{match.group('label')} [REDACTED]", redacted)
+    return redacted, redacted != original
+
+
 def _tokens(text: str) -> set[str]:
     normalized, _ = _normalized_with_offsets(text)
     return {word for word in _TOKEN_RE.findall(normalized)
@@ -202,7 +240,8 @@ def _tokens(text: str) -> set[str]:
 
 def infer_kind(content: str) -> str:
     normalized, _ = _normalized_with_offsets(content)
-    if _PREFERENCE_RE.search(normalized):
+    if (_PREFERENCE_RE.search(normalized) or _STORE_RE.search(normalized)
+            or _BRAND_RE.search(normalized)):
         return "preference"
     if _PROJECT_RE.search(normalized):
         return "project"
@@ -253,19 +292,59 @@ class MemoryStore:
             raise ValueError(f"kind invalido: {kind}")
         content = self._validate_content(content)
         now = time.time()
+        fact_key = self._fact_key(kind, content)
+        if fact_key:
+            for item in self.items(kind=kind, active_only=True):
+                if self._fact_key(item.kind, item.content) != fact_key:
+                    continue
+                if self._normalized_content(item.content) == \
+                        self._normalized_content(content):
+                    return item.id
+                self._archive(item.id, item.content, item.source, None, now)
+                self.db.execute(
+                    "UPDATE preferences SET active=0, updated_at=? WHERE id=?",
+                    (now, item.id))
         return self.db.execute(
             "INSERT INTO preferences (kind, content, status, active, "
             "created_at, updated_at, source) VALUES (?, ?, ?, 1, ?, ?, ?)",
             (kind, content, "approved" if approved else "inferred", now, now,
              (source or "").strip()[:80]))
 
+    @staticmethod
+    def _fact_key(kind: str, content: str) -> str:
+        normalized, _ = _normalized_with_offsets(content)
+        if kind == "preference" and _STORE_RE.search(normalized):
+            return "habitual_store"
+        if kind == "preference" and _BRAND_RE.search(normalized):
+            return "habitual_brand"
+        if kind == "project" and _PROJECT_RE.search(normalized):
+            return "current_project"
+        if kind == "preference" and re.search(
+                r"\b(?:mi\s+nombre\s+es|llamame|quiero\s+que\s+me\s+llames)\b",
+                normalized):
+            return "user_name"
+        return ""
+
+    def _archive(self, item_id: int, content: str, source: str,
+                 replaced_by: int | None, changed_at: float) -> None:
+        self.db.execute(
+            "INSERT INTO memory_history "
+            "(memory_id, previous_content, replaced_by, source, changed_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (item_id, content, replaced_by, source[:80], changed_at))
+
     # -- memoria semantica automatica ---------------------------------------
     def add_inferred_facts(self, facts: list[str],
                            source: str = "charla") -> int:
         """Guarda hechos aprendidos de la charla, sin duplicar ni crecer sin tope."""
         saved = 0
+        active_items = self.items(active_only=True)
         existing = [self._normalized_content(item.content)
-                    for item in self.items(active_only=True)]
+                    for item in active_items]
+        approved_fact_keys = {
+            self._fact_key(item.kind, item.content)
+            for item in active_items if item.approved
+        }
         for fact in facts or []:
             try:
                 content = self._validate_content(fact)
@@ -274,12 +353,14 @@ class MemoryStore:
             normalized = self._normalized_content(content)
             if any(self._same_fact(normalized, other) for other in existing):
                 continue
-            self.add(infer_kind(content), content, approved=False,
+            kind = infer_kind(content)
+            fact_key = self._fact_key(kind, content)
+            if fact_key and fact_key in approved_fact_keys:
+                continue
+            self.add(kind, content, approved=False,
                      source=source)
             existing.append(normalized)
             saved += 1
-        if saved:
-            self._trim_inferred()
         return saved
 
     @staticmethod
@@ -300,13 +381,6 @@ class MemoryStore:
                    / len(left_tokens | right_tokens))
         return overlap >= 0.70
 
-    def _trim_inferred(self) -> None:
-        rows = self.db.query(
-            "SELECT id FROM preferences WHERE status='inferred' "
-            "ORDER BY updated_at DESC")
-        for row in rows[MAX_INFERRED_ITEMS:]:
-            self.db.execute("DELETE FROM preferences WHERE id=?", (row["id"],))
-
     def wipe(self) -> int:
         """Borra TODO lo aprendido (hechos aprobados e inferidos + acciones)."""
         rows = self.db.query(
@@ -314,6 +388,7 @@ class MemoryStore:
         total = rows[0]["n"] if rows else 0
         self.db.execute("DELETE FROM preferences")
         self.db.execute("DELETE FROM memory_actions")
+        self.db.execute("DELETE FROM memory_history")
         self.seed_builtin_rules()
         return total
 
@@ -324,7 +399,46 @@ class MemoryStore:
         for item in self.items(active_only=True):
             if self._normalized_content(item.content) == norm:
                 return item.id, False
-        return self.add(infer_kind(content), content, approved=True), True
+        item_id = self.add(infer_kind(content), content, approved=True,
+                           source="user")
+        return item_id, True
+
+    def context_items(self, *, limit: int = 8,
+                      budget_chars: int = 1000) -> list[MemoryItem]:
+        """Return durable facts under a fixed prompt budget, independent of query."""
+        limit = max(0, min(int(limit), 20))
+        budget_chars = max(0, min(int(budget_chars), 3000))
+        if not limit or not budget_chars:
+            return []
+        items = self.items(active_only=True)
+        def priority(item: MemoryItem) -> tuple[int, bool, float]:
+            if item.kind == "task_rule":
+                rank = 0
+            elif self._fact_key(item.kind, item.content):
+                rank = 1
+            elif item.kind == "preference":
+                rank = 2
+            elif item.kind == "project":
+                rank = 3
+            else:
+                rank = 4
+            return rank, not item.approved, -item.updated_at
+
+        items.sort(key=priority)
+        selected: list[MemoryItem] = []
+        used = 0
+        for item in items:
+            line_size = min(len(item.content), 300) + 32
+            if used + line_size > budget_chars:
+                continue
+            selected.append(item)
+            used += line_size
+            if len(selected) >= limit:
+                break
+        return selected
+
+    def recent_summaries(self, limit: int = 2) -> list:
+        return self.db.recent_conversation_summaries(limit=limit)
 
     def relevant_items(self, query: str, limit: int = 4,
                        include_inferred: bool = False) -> list[MemoryItem]:
@@ -382,6 +496,25 @@ class MemoryStore:
                 matches.append((len(overlap), item.updated_at, item))
         matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return [item for _score, _updated_at, item in matches[:limit]]
+
+    def matching_items(self, query: str, *,
+                       include_inferred: bool = True) -> list[MemoryItem]:
+        query_tokens = _tokens(query)
+        normalized_query = self._normalized_content(query)
+        if not normalized_query:
+            return []
+        matches = []
+        for item in self.items(active_only=True):
+            if not include_inferred and not item.approved:
+                continue
+            item_text = self._normalized_content(item.content)
+            overlap = len(query_tokens & _tokens(item.content))
+            if normalized_query in item_text or (
+                    query_tokens and query_tokens <= _tokens(item.content)):
+                matches.append((overlap, item.updated_at, item))
+        matches.sort(key=lambda result: (
+            result[0], result[1]), reverse=True)
+        return [item for _score, _updated_at, item in matches]
 
     def forget_matching(self, query: str) -> int:
         """Delete explicitly requested active memories containing the query."""
@@ -512,12 +645,30 @@ class MemoryStore:
             raise ValueError("No guardo contraseñas, claves ni tokens en memoria.")
         return content
 
-    def edit(self, item_id: int, content: str) -> bool:
-        cur = self.db.query_one("SELECT id FROM preferences WHERE id=?", (item_id,))
+    def edit(self, item_id: int, content: str, *,
+             source: str = "user") -> bool:
+        content = self._validate_content(content)
+        cur = self.db.query_one(
+            "SELECT id, kind, content, source FROM preferences WHERE id=?",
+            (item_id,))
         if cur is None:
             return False
-        self.db.execute("UPDATE preferences SET content=?, updated_at=? "
-                        "WHERE id=?", (content, time.time(), item_id))
+        now = time.time()
+        self._archive(item_id, cur["content"], cur["source"], item_id, now)
+        new_key = self._fact_key(cur["kind"], content)
+        if new_key:
+            for item in self.items(kind=cur["kind"], active_only=True):
+                if item.id == item_id or self._fact_key(
+                        item.kind, item.content) != new_key:
+                    continue
+                self._archive(item.id, item.content, item.source, item_id, now)
+                self.db.execute(
+                    "UPDATE preferences SET active=0, updated_at=? WHERE id=?",
+                    (now, item.id))
+        self.db.execute(
+            "UPDATE preferences SET content=?, status='approved', active=1, "
+            "source=?, updated_at=? WHERE id=?",
+            (content, source[:80], now, item_id))
         return True
 
     def approve(self, item_id: int, approved: bool) -> bool:
@@ -533,4 +684,6 @@ class MemoryStore:
         if self.db.query_one("SELECT id FROM preferences WHERE id=?", (item_id,)) is None:
             return False
         self.db.execute("DELETE FROM preferences WHERE id=?", (item_id,))
+        self.db.execute(
+            "DELETE FROM memory_history WHERE memory_id=?", (item_id,))
         return True

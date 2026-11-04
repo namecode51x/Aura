@@ -29,6 +29,7 @@ class VoiceTurnTests(unittest.TestCase):
         app._mic_resume_timer = None
         app.stt = Mock()
         app.window = Mock()
+        app.tray = Mock()
         app.set_status = Mock()
         return app
 
@@ -41,6 +42,19 @@ class VoiceTurnTests(unittest.TestCase):
         # secretos); antes se duplicaba con un append extra.
         app._chat_message.assert_not_called()
         app._arm_followup_window.assert_called_once()
+
+    def test_canned_replies_address_user_in_chat_and_speech(self):
+        from aura.app import AuraApp
+
+        app = AuraApp.__new__(AuraApp)
+        app.db = Mock()
+        app.window = Mock()
+        app.window.post.side_effect = lambda action: action()
+        app.tts = Mock()
+        app._spoken = Mock(return_value="listo.")
+        AuraApp._chat_message(app, "aura", "Listo.", speak=True)
+        app.window.append.assert_called_once_with("aura", "Señor, listo.")
+        app.tts.say.assert_called_once_with("Señor, listo.")
 
     def test_aura_own_voice_is_ignored_while_she_speaks(self):
         app = self._app()
@@ -123,6 +137,92 @@ class VoiceTurnTests(unittest.TestCase):
         app._resume_mic_after_speech()
         app.stt.resume.assert_not_called()
         app._arm_followup_window.assert_not_called()
+
+    def test_wake_word_command_is_handled_as_a_voice_turn(self):
+        app = self._app()
+        app.tts = Mock()
+        app.handle_user_text = Mock()
+        AuraApp._on_wake_word_command(app, "abre spotify")
+        app.handle_user_text.assert_called_once_with("abre spotify", voice=True)
+        app.tts.say.assert_not_called()
+
+    def test_bare_wake_word_prompts_for_a_command(self):
+        app = self._app()
+        app.tts = Mock()
+        AuraApp._on_wake_word_command(app, "")
+        app.tts.say.assert_called_once_with(
+            "Dígame, señor. ¿En qué puedo servirle?")
+
+    def test_resume_keeps_hands_free_conversation_active(self):
+        app = self._app()
+        app.settings = {"voice_input_mode": "wake_word"}
+        listener = Mock()
+        app.wake_word_listener = listener
+        app._wake_conversation = True
+        app._resume_wake_word()
+        listener.resume.assert_called_once()
+        listener.set_followup.assert_called_once_with(True)
+
+    def test_resume_does_not_enable_conversation_without_prior_command(self):
+        app = self._app()
+        app.settings = {"voice_input_mode": "wake_word"}
+        listener = Mock()
+        app.wake_word_listener = listener
+        app._wake_conversation = False
+        app._resume_wake_word()
+        listener.resume.assert_called_once()
+        listener.set_followup.assert_not_called()
+
+    def test_resume_skips_conversation_enable_in_push_to_talk_mode(self):
+        app = self._app()
+        app.settings = {"voice_input_mode": "push_to_talk"}
+        listener = Mock()
+        app.wake_word_listener = listener
+        app._wake_conversation = True
+        app._resume_wake_word()
+        listener.set_followup.assert_not_called()
+
+    def test_wake_command_keeps_conversation_active(self):
+        app = self._app()
+        app.settings = {}
+        app.tts = Mock()
+        app.handle_user_text = Mock()
+        listener = Mock()
+        app.wake_word_listener = listener
+        AuraApp._on_wake_word_command(app, "que hora es")
+        self.assertTrue(app._wake_conversation)
+        listener.set_followup.assert_called_once_with(True)
+
+    def test_speech_start_pauses_without_closing_conversation(self):
+        app = self._app()
+        listener = Mock()
+        app.wake_word_listener = listener
+        app._wake_conversation = True
+        app._on_speaking_status(True)
+        listener.pause.assert_called_once()
+        listener.close_followup.assert_not_called()
+        self.assertTrue(app._wake_conversation)
+
+    def test_explicit_close_returns_to_wake_word_standby(self):
+        app = self._app()
+        listener = Mock()
+        app.wake_word_listener = listener
+        app._wake_conversation = True
+        AuraApp._close_wake_conversation(app)
+        self.assertFalse(app._wake_conversation)
+        listener.set_followup.assert_called_once_with(False)
+
+    def test_voice_command_can_return_to_standby(self):
+        app = self._app()
+        listener = Mock()
+        app.wake_word_listener = listener
+        app.tts = Mock()
+        AuraApp._on_wake_word_command(app, "espera la palabra Aura")
+        self.assertFalse(app._wake_conversation)
+        app.handle_user_text.assert_not_called()
+        listener.set_followup.assert_called_once_with(False)
+        app.tts.say.assert_called_once_with(
+            "Como ordene, señor. Esperaré a que vuelva a llamarme.")
 
 
 if __name__ == "__main__":

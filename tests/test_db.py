@@ -23,6 +23,13 @@ class DbTests(unittest.TestCase):
         rows = self.db.recent_messages()
         self.assertEqual([r["role"] for r in rows], ["user", "aura"])
 
+    def test_message_context_returns_adjacent_user_and_aura_turns(self):
+        self.db.add_message("user", "qué pasó con el proyecto Vyncs")
+        self.db.add_message("system", "evento interno")
+        self.db.add_message("aura", "Hablamos del proyecto Vyncs.")
+        rows = self.db.message_context(1)
+        self.assertEqual([row["role"] for row in rows], ["user", "aura"])
+
     def test_audit_persists(self):
         self.db.audit("app_tile", "detail=hello")
         row = self.db._conn.execute(

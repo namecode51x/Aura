@@ -113,6 +113,8 @@ class Updater:
 
     @property
     def _url(self) -> str:
+        if not bool(self._cfg("enabled", True)):
+            return ""
         return str(self._cfg("url", "") or "").strip()
 
     def interval_seconds(self) -> int:
@@ -138,7 +140,9 @@ class Updater:
 
             self._transport = requests.get
             self._real_transport = True
-        token = self._github_token() if _GH_ALIAS_RE.match(url) else None
+        token = (self._github_token()
+                 if url.lower().startswith("https://")
+                 and _GH_ALIAS_RE.match(url) else None)
         if token:
             try:
                 auth = self._transport(
@@ -265,9 +269,28 @@ class Updater:
             manifest = self._manifest()
         except Exception as exc:
             log.warning("update check failed: %s", exc)
+            error = str(exc)
+            github_feed = bool(_GH_ALIAS_RE.match(self._url))
+            token = self._github_token() if github_feed else None
+            if github_feed and "HTTP 404" in error and not token:
+                message = (
+                    "GitHub respondió HTTP 404. Esta instalación no tiene "
+                    "una clave de GitHub; si el repositorio es privado, "
+                    "escribe «guarda la clave de github <token>» para "
+                    "guardarla en Credential Manager. Si no, verifica que "
+                    "exista un release público con manifest.json.")
+                toast = "AURA: falta acceso al release de GitHub"
+            elif github_feed and "HTTP 404" in error:
+                message = (
+                    "GitHub respondió HTTP 404 incluso con una clave "
+                    "configurada. Revisa que el repositorio y el release "
+                    "latest existan y que incluyan manifest.json.")
+                toast = "AURA: release de GitHub no accesible"
+            else:
+                message = "No pude revisar las actualizaciones: " + error
+                toast = "AURA: revision de actualizaciones fallo"
             return UpdateReply(
-                True, "No pude revisar las actualizaciones: " + str(exc),
-                toast="AURA: revision de actualizaciones fallo")
+                True, message, toast=toast)
         version = manifest["version"]
         newer = is_newer(version, current_version())
         self._set_cfg("last_check", time.time())
