@@ -9,6 +9,9 @@
   --cyan-soft: rgba(84, 217, 255, .54);
   --panel: rgba(9, 21, 33, .85);
   --muted: #7792a5;
+  --violet: #8f7cff;
+  --magenta: #ff6de0;
+  --aqua: #3ff0b8;
 }
 
 * { box-sizing: border-box; }
@@ -750,4 +753,170 @@ button { color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
   .reactor-orbit, .reactor-core-halo { animation: none !important; }
+  .holo-figure, .holo-entrance, .holo-particles, .holo-halo { animation: none !important; opacity: .9 !important; }
 }
+
+/* ============================================================
+   PALETA EXTRA + PRESETS DE ACENTO (Ajustes > Personalización)
+   ============================================================ */
+.settings-presets { display: inline-flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+.settings-swatch { width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .16); cursor: pointer; transition: transform .15s ease; }
+.settings-swatch:hover { transform: scale(1.18); }
+.settings-swatch--active { border-color: #fff; outline: 2px solid rgba(255, 255, 255, .35); }
+.settings-swatch:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+
+/* Vista previa del estilo Holograma en el selector */
+.visualizer-style-preview--hologram { overflow: hidden; }
+.visualizer-style-preview--hologram::before {
+  content: ""; position: absolute; bottom: 7px; left: 50%; width: 13px; height: 17px;
+  transform: translateX(-50%); border-radius: 6px 6px 2px 2px;
+  background: linear-gradient(to top, color-mix(in srgb, var(--cyan) 75%, white), transparent);
+  filter: drop-shadow(0 0 3px var(--cyan));
+}
+.visualizer-style-preview--hologram::after {
+  content: ""; position: absolute; inset: 0;
+  background: repeating-linear-gradient(to bottom, transparent 0 2px, rgba(84, 217, 255, .16) 2px 3px);
+}
+
+/* ============================================================
+   HOLOGRAMA DE AURA — proyección estilo asistente de IA
+   Fases: materialize (entrada) => steady (presente/persona) =>
+   dematerialize (salida). Todo via transform/opacity/filter
+   para mantener el render en la GPU.
+   ============================================================ */
+.reactor-stage { contain: layout paint; }
+.reactor-canvas--hologram .holo-svg { will-change: transform, opacity; }
+
+.holo-svg { position: absolute; inset: 0; width: 100%; height: 100%; animation: holo-float 6.4s ease-in-out infinite alternate; }
+.holo-scene { opacity: 1; }
+.holo-scene--off .holo-figure { opacity: 0; }
+
+.holo-figure { transform-origin: 160px 250px; will-change: opacity, filter; }
+
+/* Presente en modo estable: brillo suave transicionado por fase */
+.holo-scene--steady .holo-figure {
+  opacity: 1; filter: brightness(1.1);
+  transition: opacity .7s ease, filter .7s ease;
+}
+.reactor-canvas--idle .holo-scene--steady .holo-figure { opacity: .8; filter: brightness(.92); }
+.reactor-canvas--listening .holo-scene--steady .holo-figure { filter: brightness(1.22); }
+.reactor-canvas--thinking .holo-scene--steady .holo-figure { animation: holo-hue 3.6s linear infinite; }
+.reactor-canvas--speaking .holo-scene--steady .holo-figure { filter: brightness(1.3); }
+
+/* ENTRADA (materialización): barrido ascendente + encendido con parpadeo */
+.holo-scene--materialize .holo-figure {
+  animation: holo-materialize 1.55s cubic-bezier(.2, .8, .25, 1) forwards;
+}
+.holo-scene--materialize .holo-entrance { opacity: 1; }
+.holo-scene--materialize .holo-scan-beam { animation: holo-scan-beam 1.2s ease-in-out forwards; }
+.holo-scene--materialize .holo-scan-trail { animation: holo-scan-trail 1.2s ease-in-out forwards; }
+.holo-entrance { opacity: 0; }
+
+@keyframes holo-materialize {
+  0% { opacity: 0; transform: scaleY(.92); filter: brightness(3); clip-path: inset(0 0 100% 0); }
+  10% { opacity: .28; }
+  16% { opacity: .06; }
+  30% { opacity: .85; clip-path: inset(0 0 52% 0); }
+  38% { opacity: .3; }
+  54% { opacity: 1; filter: brightness(2.1); clip-path: inset(0 0 14% 0); }
+  68% { opacity: .8; filter: brightness(1.3); }
+  82% { opacity: .95; }
+  100% { opacity: 1; transform: scaleY(1); filter: brightness(1.1); clip-path: inset(0 0 0 0); }
+}
+@keyframes holo-scan-beam {
+  0% { transform: translateY(0); opacity: 0; }
+  8% { opacity: .95; }
+  100% { transform: translateY(-206px); opacity: .1; }
+}
+@keyframes holo-scan-trail {
+  0% { transform: translateY(0); opacity: .08; }
+  15% { opacity: .5; }
+  100% { transform: translateY(-206px); opacity: 0; }
+}
+
+/* SALIDA (desmaterialización): flicker descendente hacia el modo de espera */
+.holo-scene--dematerialize .holo-figure {
+  animation: holo-dematerialize 1.35s ease-in forwards;
+}
+@keyframes holo-dematerialize {
+  0% { opacity: 1; transform: translateY(0); filter: brightness(1.1); }
+  18% { opacity: .55; }
+  30% { opacity: .9; filter: brightness(1.7); }
+  46% { opacity: .4; transform: translateY(-4px); }
+  64% { opacity: .7; filter: brightness(.9); }
+  100% { opacity: .3; transform: translateY(-10px) scaleY(.96); filter: brightness(.7); }
+}
+
+/* Onda flotante general (compositada, no repinta el layout) */
+@keyframes holo-float {
+  0% { transform: translateY(-2.5px); }
+  100% { transform: translateY(2.5px); }
+}
+/* Pensando: el holograma cambia de tinte suavemente */
+@keyframes holo-hue {
+  0% { filter: brightness(1.1) hue-rotate(-8deg); }
+  50% { filter: brightness(1.28) hue-rotate(26deg); }
+  100% { filter: brightness(1.1) hue-rotate(-8deg); }
+}
+
+/* Halo, base y scanlines respirando */
+.holo-halo { animation: holo-breathe 3.8s ease-in-out infinite; will-change: opacity; }
+@keyframes holo-breathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+.holo-base ellipse:last-child { animation: holo-base-pulse 2.6s ease-in-out infinite; }
+@keyframes holo-base-pulse { 0%, 100% { opacity: .22; } 50% { opacity: .42; } }
+.reactor-canvas--speaking .holo-base ellipse:last-child { animation-duration: 1.3s; }
+.holo-scanlines line { animation: holo-band 4.2s ease-in-out infinite alternate; }
+.holo-scanlines line:nth-child(2n) { animation-delay: -1.4s; }
+.holo-scanlines line:nth-child(3n) { animation-delay: -2.6s; }
+@keyframes holo-band { 0% { stroke-opacity: .06; } 100% { stroke-opacity: .18; } }
+
+/* Partículas de datos ascendiendo por el cono */
+.holo-particle { transform-origin: center; animation: holo-particle-rise 4.6s linear infinite; will-change: transform, opacity; }
+.holo-particle--2, .holo-particle--5 { animation-duration: 6.1s; }
+.holo-particle--3 { animation-delay: -1.2s; }
+.holo-particle--4 { animation-delay: -2.4s; }
+.holo-particle--6 { animation-delay: -3.1s; }
+.holo-particle--7 { animation-delay: -4s; }
+.holo-particle--8 { animation-delay: -.7s; }
+.reactor-canvas--speaking .holo-particle { animation-duration: 2.7s; }
+@keyframes holo-particle-rise {
+  0% { transform: translateY(0); opacity: 0; }
+  12% { opacity: .85; }
+  82% { opacity: .4; }
+  100% { transform: translateY(-150px); opacity: 0; }
+}
+
+/* Melenas con vaivén orgánico */
+.holo-hair-back, .holo-strand { transform-origin: 160px 96px; transform-box: fill-box; animation: holo-sway 8s ease-in-out infinite alternate; will-change: transform; }
+.holo-strand--right { animation-delay: -2.2s; }
+@keyframes holo-sway {
+  0% { transform: rotate(-.6deg) translateX(-1px); }
+  100% { transform: rotate(.6deg) translateX(1px); }
+}
+
+/* Ojos: respiración ténue y alerta al escuchar */
+.holo-eye { transition: opacity .4s ease; }
+.reactor-canvas--listening .holo-eye { animation: holo-eye-alert 1.6s ease-in-out infinite; }
+@keyframes holo-eye-alert { 0%, 100% { opacity: .72; } 50% { opacity: 1; } }
+
+/* Anillos de voz: solo emanando mientras habla */
+.holo-ring { opacity: 0; transform-origin: 160px 212px; }
+.reactor-canvas--speaking .holo-ring { animation: holo-ring-ripple 1.15s ease-out infinite; }
+.holo-ring--2 { animation-delay: -.38s; }
+.holo-ring--3 { animation-delay: -.76s; }
+@keyframes holo-ring-ripple {
+  0% { opacity: 0; transform: scale(.82); }
+  28% { opacity: .55; }
+  100% { opacity: 0; transform: scale(1.28) translateY(-7px); }
+}
+
+/* Modo de bajo consumo: silueta estática y honesta */
+.reactor-canvas--low-power .holo-svg,
+.reactor-canvas--low-power .holo-halo,
+.reactor-canvas--low-power .holo-scanlines line,
+.reactor-canvas--low-power .holo-particle,
+.reactor-canvas--low-power .holo-hair-back,
+.reactor-canvas--low-power .holo-strand,
+.reactor-canvas--low-power .holo-ring { animation: none; }
+.reactor-canvas--low-power .holo-figure { opacity: .8; filter: none; }
+

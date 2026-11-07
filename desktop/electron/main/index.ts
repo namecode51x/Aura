@@ -56,7 +56,7 @@ const defaultSettings: UserSettings = {
   microphoneDevice: '',
   accentColor: '#54d9ff',
   animationIntensity: 70,
-  animationStyle: 'reactor',
+  animationStyle: 'hologram',
   lowPowerMode: false,
   wakeHotkey: 'CommandOrControl+Alt+J',
   closeToTray: true,
@@ -2128,7 +2128,7 @@ function validatePreferences(value: unknown): DesktopPreferences {
   }
   if (value.animationStyle !== 'reactor' && value.animationStyle !== 'rings'
     && value.animationStyle !== 'waveform' && value.animationStyle !== 'waves'
-    && value.animationStyle !== 'orb') {
+    && value.animationStyle !== 'orb' && value.animationStyle !== 'hologram') {
     throw new TypeError('El estilo de animación seleccionado no es válido.');
   }
   if (typeof value.lowPowerMode !== 'boolean'

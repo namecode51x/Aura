@@ -61,7 +61,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONUTF8: "1"
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q --tb=short -rf
 
       - name: Paquete de actualizacion (aura-update.zip)
         shell: pwsh

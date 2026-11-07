@@ -49,7 +49,7 @@ const initialPreferences: DesktopPreferences = {
   microphoneDevice: '',
   accentColor: '#54d9ff',
   animationIntensity: 70,
-  animationStyle: 'reactor',
+  animationStyle: 'hologram',
   lowPowerMode: false,
   wakeHotkey: 'CommandOrControl+Alt+J',
   closeToTray: true,

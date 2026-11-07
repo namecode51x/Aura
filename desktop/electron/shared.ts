@@ -67,7 +67,7 @@ export interface DesktopPreferences {
   microphoneDevice: string;
   accentColor: string;
   animationIntensity: number;
-  animationStyle: 'reactor' | 'rings' | 'waveform' | 'waves' | 'orb';
+  animationStyle: 'reactor' | 'rings' | 'waveform' | 'waves' | 'orb' | 'hologram';
   lowPowerMode: boolean;
   wakeHotkey: string;
   closeToTray: boolean;

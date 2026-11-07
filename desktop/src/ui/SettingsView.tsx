@@ -21,6 +21,17 @@ const voiceChoices: Record<DesktopPreferences['voiceEngine'], { id: string; labe
   sapi: [{ id: 'default', label: 'Voz española predeterminada de Windows' }],
 };
 
+// Presets del color de acento: pinta HUD, nucleo y holograma completo.
+const accentPresets: [string, string][] = [
+  ['Cian clásico', '#54d9ff'],
+  ['Violeta nebulosa', '#8f7cff'],
+  ['Magenta aurora', '#ff6de0'],
+  ['Aqua esmeralda', '#3ff0b8'],
+  ['Ámbar solar', '#ffc861'],
+  ['Coral eléctrico', '#ff5f7a'],
+  ['Cielo hielo', '#9ad7ff'],
+];
+
 function Toggle({
   checked,
   label,
@@ -605,6 +616,19 @@ export function SettingsView({
                   <input type="color" value={draft.accentColor} onChange={(event) => setField('accentColor', event.target.value)} />
                   <code>{draft.accentColor.toUpperCase()}</code>
                 </span>
+                <span className="settings-presets" role="group" aria-label="Colores de acento preestablecidos">
+                  {accentPresets.map(([name, hex]) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      className={`settings-swatch${draft.accentColor.toLowerCase() === hex.toLowerCase() ? ' settings-swatch--active' : ''}`}
+                      style={{ background: hex, boxShadow: `0 0 9px ${hex}66` }}
+                      title={name}
+                      aria-label={`Acento ${name}`}
+                      onClick={() => setField('accentColor', hex)}
+                    />
+                  ))}
+                </span>
               </SettingField>
             </div>
             <SettingField label="Prompt del sistema" description="Instrucciones adicionales para el cerebro local. Máximo 4000 caracteres.">
@@ -696,6 +720,7 @@ export function SettingsView({
                   ['waveform', 'Espectro', 'Barras circulares de audio'],
                   ['waves', 'Ondas', 'Onda horizontal al centro'],
                   ['orb', 'Orbe', 'Esfera luminosa reactiva'],
+                  ['hologram', 'Holograma', 'Asistente proyectada que habla'],
                 ] as const).map(([style, label, description]) => (
                   <button
                     className={`visualizer-style-option${draft.animationStyle === style ? ' visualizer-style-option--active' : ''}`}
