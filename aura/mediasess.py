@@ -220,6 +220,14 @@ async def snapshot_current_async(timeout: float = _TIMEOUT) -> dict | None:
         return None
 
 
+def snapshot_current(timeout: float = _TIMEOUT) -> dict | None:
+    """Synchronous bounded view of the current SMTC session, if available."""
+    timeout = max(0.1, float(timeout))
+    if _get_manager() is None:
+        return None
+    return _run_sync(snapshot_current_async(timeout), timeout + 0.1, None)
+
+
 async def control_current_async(action: str, timeout: float = _TIMEOUT) -> bool:
     """Controla solo la sesión multimedia actual con métodos nativos WinRT."""
     manager_type = _get_manager()

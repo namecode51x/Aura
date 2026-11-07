@@ -118,12 +118,35 @@ class ParseIntentTests(unittest.TestCase):
         assert result is not None
         self.assertIsNone(parse_intent('{"action": "play_music"}'))
 
+    def test_notion_note_can_use_a_page_name_without_saying_notion(self):
+        result = parse_intent(
+            '{"action": "notion_write", "page_name": "libro universal", '
+            '"arg": "idea para Aura", "confidence": 0.9}')
+        self.assertIsNotNone(result)
+        assert result is not None and result.task is not None
+        self.assertEqual(result.task.page_name, "libro universal")
+        from aura.brain import Brain
+        command = Brain._command_for(result)
+        self.assertEqual(command.intent, "notion_note")
+        self.assertEqual(command.arg, "idea para Aura")
+        self.assertEqual(command.slots["target"], "libro universal")
+
+    def test_notion_note_without_body_can_still_keep_its_destination(self):
+        result = parse_intent(
+            '{"action": "notion_write", "page_name": "libro universal", '
+            '"confidence": 0.9}')
+        self.assertIsNotNone(result)
+
     def test_prompts_mention_new_actions(self):
         from aura import intents
         self.assertIn("launch_app", intents.SYSTEM_PROMPT)
         self.assertIn("open_url", intents.SYSTEM_PROMPT)
         self.assertIn("launch_app", intents.STREAM_SYSTEM_PROMPT)
         self.assertIn("open_url", intents.STREAM_SYSTEM_PROMPT)
+        self.assertIn("sinónimos", intents.SYSTEM_PROMPT)
+        self.assertIn("coloquialismos", intents.STREAM_SYSTEM_PROMPT)
+        self.assertIn("libro universal", intents.SYSTEM_PROMPT)
+        self.assertIn("page_name", intents.STREAM_SYSTEM_PROMPT)
 
     def test_no_json_returns_none(self):
         self.assertIsNone(parse_intent("lo siento, no entendi"))

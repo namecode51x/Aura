@@ -38,6 +38,7 @@ def make_app(integrations=None):
     app.window = SimpleNamespace(server=Mock(), event=Mock())
     app._pending_integration_pick = None
     app._pending_notion_note = None
+    app._pending_notion_note_target = None
     app._awaiting_notion_page = False
     return app
 
@@ -88,6 +89,42 @@ class NotionTokenTests(unittest.TestCase):
 
 
 class NotionNoteFlowTests(unittest.TestCase):
+    def test_not_connected_note_is_not_claimed_or_left_as_pending(self):
+        app = make_app({"notion": False})
+        app._flow_notion_note("idea para el libro universal",
+                              target="libro universal")
+        text = " ".join(messages(app))
+        self.assertIn("Notion todavía no está conectado", text)
+        self.assertIn("No guardé nada", text)
+        self.assertNotIn("no te entiendo", text.lower())
+        self.assertIsNone(app._pending_notion_note_target)
+
+    @patch("aura.integrations.search_notion_pages", return_value=[
+        {"id": "u" * 32, "name": "Libro Universal", "url": ""}])
+    def test_note_targeted_at_named_page_is_resolved(self, _pages):
+        app = make_app({"notion": True})
+        app._notion_token = Mock(return_value="token")
+        app._create_notion_note_async = Mock()
+        app._flow_notion_note("idea para Aura", target="libro universal")
+        app._create_notion_note_async.assert_called_once_with(
+            "u" * 32, "idea para Aura")
+        self.assertEqual(
+            app.settings.get("integrations")["notion_notes_page_id"],
+            "u" * 32)
+
+    @patch("aura.integrations.search_notion_pages", return_value=[
+        {"id": "u" * 32, "name": "Libro Universal", "url": ""}])
+    def test_missing_note_content_keeps_page_target_for_followup(self, _pages):
+        app = make_app({"notion": True})
+        app._notion_token = Mock(return_value="token")
+        app._create_notion_note_async = Mock()
+        app._flow_notion_note("", target="libro universal")
+        self.assertEqual(app._pending_notion_note_target, "libro universal")
+        self.assertTrue(app._handle_notion_note_content("idea para Aura"))
+        app._create_notion_note_async.assert_called_once_with(
+            "u" * 32, "idea para Aura")
+        self.assertIsNone(app._pending_notion_note_target)
+
     def test_configured_page_starts_note_in_background(self):
         app = make_app({"notion": True, "notion_notes_page_id": "p" * 32})
         app._create_notion_note_async = Mock()

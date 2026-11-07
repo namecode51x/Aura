@@ -623,10 +623,25 @@ _RESEARCH = re.compile(
 _NOTE_NOTION = re.compile(
     r"^(?:me\s+gustaria\s+que\s+|quiero\s+que\s+|puedes\s+|podrias\s+)?"
     r"(?:apunta(?:me|s)?|apuntes|anota(?:me|s)?|anotes|"
-    r"guarda(?:me|s)?|guardes|agrega(?:me|s)?|agregues|nota(?:me|s)?)"
+    r"guarda(?:me|s)?|guardes|agrega(?:me|s)?|agregues|agreges|"
+    r"nota(?:me|s)?)"
     r"(?:\s+(?:esto|una\s+nota|esa\s+idea|lo\s+siguiente))?"
     r"\s+(?:en|a|para)\s+(?:mi\s+|el\s+|la\s+)?notion\s*[:=,]?\s*"
     r"(?P<body>.*)$")
+# Una nota puede ir a una página de Notion llamada por el usuario, sin que
+# conozca el nombre del servicio: "agrega una nueva nota en mi libro universal".
+_NOTE_TO_PAGE = re.compile(
+    r"^(?:(?:quiero|necesito)(?:\s+que)?\s+|"
+    r"me\s+gustaria(?:\s+que)?\s+|quisiera(?:\s+que)?\s+|"
+    r"puedes\s+|podrias\s+|por\s+favor\s+)?"
+    r"(?:agreg\w*|cre\w*|anad\w*|escrib\w*|apunt\w*|anot\w*|"
+    r"guard\w*)\s+(?:me\s+)?(?:una\s+)?(?:nueva\s+)?"
+    r"(?:nota|apunte|anotacion|entrada)\s+"
+    r"(?:en|a|para)\s+(?:mi\s+|el\s+|la\s+)?"
+    r"(?P<target>notion|libro\s+universal|libro|"
+    r"cuaderno\s+de\s+notas|cuaderno)"
+    r"(?:\s*(?:[:=,]\s*|\s+)"
+    r"(?:que\s+(?:diga|incluya|ponga)\s+)?(?P<body>.+))?$")
 # atajo corto: "nota: X" / "notame: X" / "nota = X". EXIGE dos puntos (o un
 # igual) para no comerse frases ajenas como "nota 3" o "la nota es 90",
 # que se quedan como tareas en el camino de siempre.
@@ -1389,6 +1404,12 @@ def route(text: str) -> Optional[Command]:
         target = _extract(notion_page_m, raw, view, "target").strip(" ?!,.")
         if target:
             return Command("notion_page", arg=target)
+    page_note_m = _NOTE_TO_PAGE.match(view)
+    if page_note_m:
+        target = _extract(page_note_m, raw, view, "target").strip(" ?!,.")
+        body = _extract(page_note_m, raw, view, "body").strip(" ?!,.")
+        return Command("notion_note", arg=body,
+                       slots={"target": target})
     note_m = _NOTE_NOTION.match(view)
     if note_m:
         body = _extract(note_m, raw, view, "body").strip(" ?!,.")

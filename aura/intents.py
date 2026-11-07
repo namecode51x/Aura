@@ -37,6 +37,9 @@ ACTION_RE = re.compile(r"[a-z_]+")
 SYSTEM_PROMPT = (
     "Eres el parser de intenciones de Aura, una asistente personal mujer. "
     "Interpreta y responde en el idioma del usuario, español o inglés. "
+    "Entiende la intención, no exijas una frase exacta: acepta sinónimos, "
+    "coloquialismos, errores menores de escritura y peticiones formuladas "
+    "como 'quiero que', 'necesito', 'puedes' o 'me gustaría'. "
     "Responde EXCLUSIVAMENTE un JSON, sin texto fuera del JSON, con "
     "esta forma:\n"
     '{"action": "create_task|complete_task|reschedule_task|list_tasks|chat|'
@@ -50,7 +53,8 @@ SYSTEM_PROMPT = (
     'volume_up|volume_down|mute, si action=media>", "arg": "<abre un enlace '
     'http/https tal cual lo escribio el usuario, si action=open_url; el '
     'NOMBRE del sitio web que el usuario pidio, si action=open_site; texto '
-    'de la busqueda en web_search>", "reply": "<tu respuesta conversacional, '
+    'de la busqueda en web_search>", "page_name": "<destino de la nota en '
+    'Notion si el usuario lo nombró>", "reply": "<tu respuesta conversacional, '
     'si action=chat>", "confidence": <0-1>}\n'
     "Reglas:\n"
     "- Si el usuario quiere guardar/programar/algo pendiente -> create_task "
@@ -103,9 +107,14 @@ SYSTEM_PROMPT = (
     "'busca en mi notion X') -> notion_lookup con arg = lo que buscar ("
     "vacio si no especifica). Nunca uses notion_lookup para web ni "
     "conversacion.\n"
-    "- Solo si pide ESCRIBIR una nota en SU Notion ('apunta en notion: X', "
-    "'nota: X') -> notion_write con arg = el texto de la nota tal cual. "
-    "Guardar algo sin mencionar Notion es create_task, no notion_write.\n"
+    "- Si pide guardar o agregar una NOTA en su espacio de notas, clasifica "
+    "notion_write aunque no diga la palabra Notion: nombres como 'mi libro "
+    "universal', 'mi cuaderno' o una página nombrada por el usuario pueden "
+    "ser destinos de Notion. Copia el contenido en arg y el nombre del "
+    "destino en page_name; no conviertas esa nota en una tarea. Si solo "
+    "menciona una acción pendiente sin pedir una nota o un destino de "
+    "notas, usa create_task. Si falta el contenido, conserva page_name y "
+    "deja arg vacío para que Aura pregunte.\n"
     "- ARCHIVOS DEL PC de verdad (SOLO si menciona archivo, bloc de notas, "
     "documento, texto o carpeta; crear una PENDIENTE sigue siendo "
     "create_task):\n"
@@ -161,6 +170,9 @@ FEWSHOTS = (
     ("nota: el presupuesto de ana quedo en 500 dolares",
      '{"action": "notion_write", "arg": "el presupuesto de ana quedo en '
      '500 dolares", "confidence": 0.9}'),
+    ("quiero que agregues una nueva nota en mi libro universal sobre Aura",
+     '{"action": "notion_write", "arg": "sobre Aura", '
+     '"page_name": "libro universal", "confidence": 0.92}'),
     ("crea un bloc de notas para la lista del mercado",
      '{"action": "create_file", "arg": "lista del mercado", '
      '"confidence": 0.9}'),
@@ -180,7 +192,9 @@ STREAM_SYSTEM_PROMPT = (
     "reconocibles. Evita saludos repetidos, disculpas largas y frases de "
     "plantilla; responde primero a lo que te preguntaron. Sé proactiva "
     "solo con sugerencias útiles. Si falta un dato, haz una pregunta "
-    "concreta. Nunca afirmes que hiciste algo en "
+    "concreta. Interpreta sinónimos, coloquialismos y errores menores de "
+    "escritura sin exigir una frase de comando exacta. Nunca afirmes que "
+    "hiciste algo en "
     "el PC si no se ejecuto y verifico. Responde en UNO de dos formatos:\n"
     "1) Tareas O acciones en el PC (crear/completar/mover/ver una "
     "pendiente, abrir una app o un enlace): responde SOLO un JSON, sin "
@@ -192,6 +206,7 @@ STREAM_SYSTEM_PROMPT = (
     '"title": "<tarea literal del usuario>", "due_phrase": "<fecha tal '
     'cual>", "target_query": "<como identificar una tarea existente>", '
     '"app_name": "<app permitida en minusculas, si launch_app|close_app>", '
+    '"page_name": "<destino de la nota en Notion si el usuario lo nombró>", '
     '"kind": "<play|pause|next|prev|stop|volume_up|volume_down|mute, si '
     'media>", "arg": "<URL http/https tal cual el usuario la escribio, si '
     'open_url; el NOMBRE del sitio web pedido, si open_site; texto de la '
@@ -231,11 +246,15 @@ STREAM_SYSTEM_PROMPT = (
     "prev, stop, volume_up, volume_down, mute}.\n"
     "- Si pide BUSCAR algo en la web -> web_search con arg = la busqueda "
     "en pocas palabras (NO busques chisme de charla).\n"
-    "- Solo si pide LEER su Notion ('busca en mi notion X', 'que dice mi "
+    "- Si pide LEER su Notion ('busca en mi notion X', 'que dice mi "
     "notion de X') -> notion_lookup con arg = lo que buscar. Si pide "
-    "escribir una NOTA en Notion ('nota: X', 'apunta en notion: X') -> "
-    "notion_write con arg = el texto exacto. Sin mencionar Notion, guardar "
-    "algo es create_task y buscar es web_search.\n"
+    "escribir/agregar una nota en su espacio de notas, usa notion_write "
+    "aunque no diga Notion literalmente (por ejemplo, 'mi libro universal' "
+    "o el nombre de una pagina). Copia el contenido en arg y el destino "
+    "literal en page_name; si el contenido falta, deja arg vacio para que "
+    "Aura pregunte. No lo conviertas en una tarea. Una accion pendiente "
+    "sin peticion de nota sigue siendo create_task; una busqueda web sigue "
+    "siendo web_search.\n"
     "- ARCHIVOS del PC (SOLO si menciona archivo, bloc de notas, documento, "
     "texto o carpeta; 'crea una tarea X' sigue siendo create_task): crear "
     "CARPETA -> create_folder (arg = nombre); crear/escribir ARCHIVO o "
@@ -307,6 +326,7 @@ class TaskIntent:
     app_name: str = ""
     arg: str = ""
     kind: str = ""
+    page_name: str = ""
 
 
 @dataclass
@@ -500,6 +520,7 @@ def parse_intent(model_text: str) -> Optional[IntentResult]:
     target_query = (data.get("target_query") or "").strip()
     reply_text = (data.get("reply") or "").strip()
     app_name = (data.get("app_name") or "").strip().lower()
+    page_name = (data.get("page_name") or "").strip()
     arg = (data.get("arg") or "").strip()
     kind = (data.get("kind") or "").strip().lower()
 
@@ -521,7 +542,7 @@ def parse_intent(model_text: str) -> Optional[IntentResult]:
         return None
     if action == "play_music" and not arg and not title:
         return None
-    if action == "notion_write" and not (arg or title):
+    if action == "notion_write" and not (arg or title or page_name):
         return None
     if action in ("create_folder", "create_file", "read_file", "delete_file") \
             and not (arg or title):
@@ -540,7 +561,7 @@ def parse_intent(model_text: str) -> Optional[IntentResult]:
             target_query=target_query, confidence=confidence,
             needs_confirmation=needs_confirmation,
             extra={"reply": reply_text},
-            app_name=app_name, arg=arg, kind=kind,
+            app_name=app_name, arg=arg, kind=kind, page_name=page_name,
         ),
         reply_text=reply_text if action == "chat" else "",
         confidence=confidence,

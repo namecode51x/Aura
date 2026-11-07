@@ -511,6 +511,27 @@ class NotionCaptureRoutingTests(unittest.TestCase):
             self.assertEqual(cmd.intent, "notion_note", text)
             self.assertEqual(cmd.arg, expected, text)
 
+    def test_new_note_requests_route_by_notion_page_name(self):
+        cases = {
+            "quiero que agreges una nueva nota en mi libro universal":
+                ("", "libro universal"),
+            "quiero agregar una nota a mi libro universal: idea para Aura":
+                ("idea para Aura", "libro universal"),
+            "necesito que anotes una entrada en mi cuaderno de notas sobre Vyncs":
+                ("sobre Vyncs", "cuaderno de notas"),
+            "agrega una nueva nota en mi libro universal: idea para Aura":
+                ("idea para Aura", "libro universal"),
+            "crea una nueva nota en mi notion que diga revisar el diseño":
+                ("revisar el diseño", "notion"),
+        }
+        for text, (body, target) in cases.items():
+            with self.subTest(text=text):
+                command = router.route(text)
+                self.assertIsNotNone(command)
+                self.assertEqual(command.intent, "notion_note")
+                self.assertEqual(command.arg, body)
+                self.assertEqual(command.slots["target"], target)
+
     def test_bare_note_phrase_still_routes_and_asks_for_text(self):
         cmd = router.route("apunta en notion")
         self.assertIsNotNone(cmd)

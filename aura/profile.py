@@ -24,6 +24,7 @@ PROFILE_DEFAULTS: dict[str, Any] = {
     "quiet_hours_start": "22:30",
     "quiet_hours_end": "07:30",
     "personality_enabled": True,
+    "private_apps": [],
 }
 
 _ADDRESS_STYLES = frozenset({"sir", "sir_name", "mixed", "name"})
@@ -71,6 +72,23 @@ def validate_profile_value(key: str, value: Any) -> Any:
                 "El perfil solo admite un nombre, no credenciales ni "
                 "instrucciones.")
         return name
+    if key == "private_apps":
+        if not isinstance(value, list) or len(value) > 40:
+            raise ValueError("La lista privada admite hasta 40 apps.")
+        apps = []
+        seen = set()
+        for item in value:
+            if not isinstance(item, str):
+                raise ValueError("Cada app privada debe ser texto.")
+            name = unicodedata.normalize("NFC", item).strip()
+            if (not name or len(name) > 80
+                    or any(ord(char) < 32 for char in name)):
+                raise ValueError("Cada app privada debe tener 1–80 caracteres.")
+            key_name = name.casefold()
+            if key_name not in seen:
+                apps.append(name)
+                seen.add(key_name)
+        return apps
     if key == "address_style":
         if not isinstance(value, str) or value not in _ADDRESS_STYLES:
             raise ValueError(
@@ -199,6 +217,21 @@ class ProfileStore:
         }
         self.db.profile_update(validated)
         return self.get()
+
+    def add_private_app(self, app_name: str) -> list[str]:
+        current = self.get()["private_apps"]
+        updated = validate_profile_value(
+            "private_apps", [*current, app_name])
+        self.db.profile_update({"private_apps": updated})
+        return updated
+
+    def remove_private_app(self, app_name: str) -> list[str]:
+        target = str(app_name or "").strip().casefold()
+        current = self.get()["private_apps"]
+        updated = [name for name in current
+                   if name.casefold() != target]
+        self.db.profile_update({"private_apps": updated})
+        return updated
 
     def reset(self) -> dict[str, Any]:
         self.db.profile_replace(PROFILE_DEFAULTS)

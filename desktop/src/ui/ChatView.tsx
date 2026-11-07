@@ -12,9 +12,11 @@ const phaseLabels = {
 
 export function ChatView() {
   const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
   const messages = useConversationStore((store) => store.messages);
   const phase = useConversationStore((store) => store.phase);
   const streamingText = useConversationStore((store) => store.streamingText);
+  const applyConversationEvent = useConversationStore((store) => store.applyEvent);
   const transcriptEnd = useRef<HTMLDivElement>(null);
 
   useEffect(() => transcriptEnd.current?.scrollIntoView({ behavior: 'smooth' }), [messages, streamingText]);
@@ -24,7 +26,17 @@ export function ChatView() {
     const text = draft.trim();
     if (!text) return;
     setDraft('');
-    await window.aura.sendConversation(text, false);
+    setSending(true);
+    try {
+      await window.aura.sendConversation(text, false);
+    } catch (error) {
+      applyConversationEvent({
+        type: 'error',
+        text: error instanceof Error ? error.message : 'No se pudo enviar el mensaje a Aura.',
+      });
+    } finally {
+      setSending(false);
+    }
   }
 
   function onComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -38,7 +50,7 @@ export function ChatView() {
     <section className="chat-view hud-panel" aria-label="Conversación de Aura">
       <header className="chat-toolbar">
         <div><span className="chat-live-dot" /><span>CANAL PRIVADO</span><i>·</i><b>HISTORIAL LOCAL</b></div>
-        <span className={`chat-phase chat-phase--${phase}`}>{phaseLabels[phase]}</span>
+        <span className={`chat-phase chat-phase--${phase}`}>{sending ? 'ENVIANDO' : phaseLabels[phase]}</span>
       </header>
       <div className="chat-messages" aria-live="polite">
         {messages.length === 0 && !streamingText && (
@@ -79,7 +91,7 @@ export function ChatView() {
           maxLength={8000}
         />
         <span className="composer-shortcut">ENTER ↵</span>
-        <button type="submit" disabled={!draft.trim()} aria-label="Enviar mensaje">↑</button>
+        <button type="submit" disabled={!draft.trim() || sending} aria-label="Enviar mensaje">↑</button>
       </form>
     </section>
   );

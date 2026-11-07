@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Circle, CircleMarker, MapContainer, TileLayer, useMap } from 'react-leaflet';
 import type { LocationState, ManualLocation } from '../../electron/shared';
 import 'leaflet/dist/leaflet.css';
@@ -60,6 +60,12 @@ function cleanMetadata(value: unknown): string {
   return typeof value === 'string' ? value.replace(/<[^>]*>/g, '').trim() : '';
 }
 
+const overpassEndpoints = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+];
+
 function PlaceViewport({ place }: { place: MapPlace | null }) {
   const map = useMap();
   useEffect(() => {
@@ -95,8 +101,8 @@ function MapViewport({
 function DarkMapTiles({ onError }: { onError: (failed: boolean) => void }) {
   return (
     <TileLayer
-      url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-      attribution="© OpenStreetMap contributors © CARTO"
+      url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+      attribution="© OpenStreetMap contributors"
       eventHandlers={{
         load: () => onError(false),
         tileerror: () => onError(true),
@@ -137,6 +143,12 @@ export function LocationMap({
   const [photos, setPhotos] = useState<CommonsPhoto[]>([]);
   const [photosStatus, setPhotosStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [photosError, setPhotosError] = useState('');
+  const placesRequestRef = useRef<AbortController | null>(null);
+  const hasCoordinates = location.status === 'ready'
+    && typeof location.latitude === 'number'
+    && typeof location.longitude === 'number';
+  const latitude = location.latitude ?? 0;
+  const longitude = location.longitude ?? 0;
 
   async function toggleLocationOverride() {
     setActionError('');
@@ -165,48 +177,74 @@ export function LocationMap({
     onRetry();
   }
 
-  async function searchNearbyPlaces() {
+  async function searchNearbyPlaces(options: { openPanel?: boolean } = {}) {
     if (!hasCoordinates) return;
-    setPlacesOpen(true);
+    placesRequestRef.current?.abort();
+    const requestController = new AbortController();
+    placesRequestRef.current = requestController;
+    if (options.openPanel !== false) setPlacesOpen(true);
     setPlacesStatus('loading');
     setPlacesError('');
     setSelectedPlace(null);
     const queryLatitude = latitude.toFixed(4);
     const queryLongitude = longitude.toFixed(4);
     const query = `[out:json][timeout:20];(nwr(around:5000,${queryLatitude},${queryLongitude})[name][amenity~"^(restaurant|cafe|bar|fast_food|pub|pharmacy|bank|fuel|hospital|clinic|school|university|cinema|theatre|library|post_office)$"];nwr(around:5000,${queryLatitude},${queryLongitude})[name][shop];nwr(around:5000,${queryLatitude},${queryLongitude})[name][tourism~"^(hotel|guest_house|attraction|museum|gallery)$"];nwr(around:5000,${queryLatitude},${queryLongitude})[name][leisure~"^(park|sports_centre|fitness_centre)$"];);out center tags 150;`;
+    let lastError: unknown = null;
     try {
-      const response = await fetch(`https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`);
-      if (!response.ok) throw new Error(`OpenStreetMap respondió HTTP ${response.status}.`);
-      const payload: unknown = await response.json();
-      if (!isRecord(payload) || !Array.isArray(payload.elements)) {
-        throw new Error('La respuesta de OpenStreetMap no contiene resultados válidos.');
+      for (const endpoint of overpassEndpoints) {
+        try {
+          const timeout = window.setTimeout(() => requestController.abort(), 12_000);
+          const response = await fetch(`${endpoint}?data=${encodeURIComponent(query)}`, {
+            signal: requestController.signal,
+          });
+          window.clearTimeout(timeout);
+          if (!response.ok) throw new Error(`OpenStreetMap respondió HTTP ${response.status}.`);
+          const payload: unknown = await response.json();
+          if (!isRecord(payload) || !Array.isArray(payload.elements)) {
+            throw new Error('La respuesta de OpenStreetMap no contiene resultados válidos.');
+          }
+          const nearby = payload.elements.flatMap((element): MapPlace[] => {
+            if (!isRecord(element) || !isRecord(element.tags)
+              || typeof element.type !== 'string' || typeof element.id !== 'number') return [];
+            const tags = Object.fromEntries(
+              Object.entries(element.tags).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+            );
+            const coordinates = isRecord(element.center) ? element.center : element;
+            if (typeof coordinates.lat !== 'number' || typeof coordinates.lon !== 'number' || !tags.name) return [];
+            const place: MapPlace = {
+              id: `${element.type}/${element.id}`,
+              latitude: coordinates.lat,
+              longitude: coordinates.lon,
+              tags,
+              distance: 0,
+            };
+            place.distance = distanceBetween(latitude, longitude, place);
+            return [place];
+          }).sort((first, second) => first.distance - second.distance);
+          setPlaces(nearby);
+          setPlacesStatus('ready');
+          return;
+        } catch (error) {
+          if (requestController.signal.aborted) return;
+          lastError = error;
+        }
       }
-      const nearby = payload.elements.flatMap((element): MapPlace[] => {
-        if (!isRecord(element) || !isRecord(element.tags)
-          || typeof element.type !== 'string' || typeof element.id !== 'number') return [];
-        const tags = Object.fromEntries(
-          Object.entries(element.tags).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
-        );
-        const coordinates = isRecord(element.center) ? element.center : element;
-        if (typeof coordinates.lat !== 'number' || typeof coordinates.lon !== 'number' || !tags.name) return [];
-        const place: MapPlace = {
-          id: `${element.type}/${element.id}`,
-          latitude: coordinates.lat,
-          longitude: coordinates.lon,
-          tags,
-          distance: 0,
-        };
-        place.distance = distanceBetween(latitude, longitude, place);
-        return [place];
-      }).sort((first, second) => first.distance - second.distance);
-      setPlaces(nearby);
-      setPlacesStatus('ready');
+      throw lastError ?? new Error('No se pudo consultar OpenStreetMap en este momento.');
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
+      if (requestController.signal.aborted) return;
+      const detail = lastError instanceof Error ? lastError.message : String(lastError ?? error);
       setPlacesError(detail);
       setPlacesStatus('error');
+    } finally {
+      if (placesRequestRef.current === requestController) {
+        placesRequestRef.current = null;
+      }
     }
   }
+
+  useEffect(() => () => {
+    placesRequestRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     if (!selectedPlace) {
@@ -268,11 +306,6 @@ export function LocationMap({
     return () => controller.abort();
   }, [selectedPlace]);
 
-  const hasCoordinates = location.status === 'ready'
-    && typeof location.latitude === 'number'
-    && typeof location.longitude === 'number';
-  const latitude = location.latitude ?? 0;
-  const longitude = location.longitude ?? 0;
   const trackingLabel = {
     starting: 'CONECTANDO',
     searching: 'LOCALIZANDO',
@@ -477,7 +510,7 @@ export function LocationMap({
             <span className="location-map-corner location-map-corner--br" />
           </div>
           <footer className="location-attribution">
-            <span>MAPA © OPENFREEMAP · DATOS © OPENSTREETMAP</span>
+            <span>MAPA © OPENSTREETMAP · DATOS ABIERTOS</span>
             <span>{location.source === 'manual'
               ? 'WINDOWS SE REANUDA SI OFRECE UNA POSICIÓN MÁS PRECISA'
               : 'LUGARES: OPENSTREETMAP · FOTOS: WIKIMEDIA COMMONS'}</span>

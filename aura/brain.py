@@ -381,6 +381,19 @@ class StreamReply:
     def _result_for_json(self, raw: str) -> FallbackResult:
         result = intents.parse_intent(raw)
         if result is None:
+            # Reintenta por la ruta clasica: un JSON parcial del proveedor no
+            # debe convertir una orden valida en una respuesta de no entiendo.
+            log.warning("brain stream returned invalid intent JSON; retrying")
+            try:
+                retry = self.brain.handle_fallback(self.user_text,
+                                                   voice=self.voice)
+                if retry.command is not None or retry.source == "llm":
+                    retry.audit = (retry.audit or "") \
+                        + " fallback_from_invalid_stream_json"
+                    return retry
+            except Exception:
+                log.warning("invalid stream JSON fallback failed",
+                            exc_info=True)
             return FallbackResult(
                 message="El cerebro respondió algo que no parseo; tu "
                         "mensaje no se perdió: prímelo otra vez.",
@@ -1089,7 +1102,8 @@ class Brain:
         if task.action == "web_search":
             return Command("web_search", arg=task.arg or task.title)
         if task.action == "notion_write":
-            return Command("notion_note", arg=task.arg or task.title)
+            return Command("notion_note", arg=task.arg or task.title,
+                           slots={"target": task.page_name})
         if task.action == "notion_lookup":
             return Command("notion_lookup", arg=task.arg or task.title)
         # -- archivos y carpetas de TU PC (aura/files.py): la app checa el

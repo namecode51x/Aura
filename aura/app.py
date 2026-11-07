@@ -427,6 +427,7 @@ class AuraApp:
         self._pending_integration_pick: dict | None = None
         # captura de notas en Notion: texto pendiente y espera del enlace
         self._pending_notion_note: str | None = None
+        self._pending_notion_note_target: str | None = None
         self._awaiting_notion_page = False
         # comandos propios de Aura: confirmación escrita y índice local
         self._pending_aura_confirm = None
@@ -2396,6 +2397,9 @@ class AuraApp:
                 return
             cleaned = memory_request.remaining_text
 
+        if self._handle_notion_note_content(cleaned):
+            return
+
         if getattr(self, "_awaiting_notion_page", False) \
                 and self._handle_notion_page_answer(cleaned):
             return
@@ -3700,7 +3704,8 @@ class AuraApp:
             self._note_decision(command, title)
             self._flow_create(title, due)
         elif intent == "notion_note":
-            self._flow_notion_note(command.arg)
+            self._flow_notion_note(
+                command.arg, target=command.slots.get("target", ""))
         elif intent == "notion_page":
             self._flow_notion_page(command.arg)
         elif intent == "notion_lookup":
@@ -5203,25 +5208,30 @@ class AuraApp:
             f"Listo: las notas de Aura irán a tu página de Notion{label}.",
             speak=True)
 
-    def _flow_notion_note(self, text: str) -> None:
-        """'apunta en notion: ...' -> pagina hija en la pagina elegida."""
+    def _flow_notion_note(self, text: str, target: str = "") -> None:
+        """Crea una nota en la página de Notion elegida o indicada."""
         body = (text or "").strip()
-        if not body:
-            self._chat_message(
-                "aura", "Dime qué anoto: «apunta en notion: llamar al "
-                        "banco mañana».", speak=True)
-            return
         token = self._notion_token()
         if not token:
             self.db.audit("integration_capture",
                           "service=notion ok=false reason=not-connected")
             self._chat_message(
                 "system",
-                "Notion no está conectado. Escribe «notion token "
-                "<tu token>» (si usas una integración interna) o "
-                "«conecta notion» para autorizarlo. Lo que quieres anotar "
-                "sigue aquí: «" + body[:160] + "».",
+                "Notion todavía no está conectado. No guardé nada. Conecta "
+                "la integración desde Ajustes o escribe «conecta notion»; "
+                "cuando esté conectada, vuelve a enviarme la nota.",
                 speak=True)
+            return
+        if not body:
+            self._pending_notion_note_target = target or ""
+            destination = (f" en «{target}»" if target else " en Notion")
+            self._chat_message(
+                "aura", f"Claro. ¿Qué quieres que diga la nota{destination}?",
+                speak=True)
+            return
+        self._pending_notion_note_target = None
+        if target and prompt.normalize(target) != "notion":
+            self._flow_notion_note_to_page(token, target, body)
             return
         page_id = self._notion_notes_page()
         if page_id:
@@ -5266,6 +5276,63 @@ class AuraApp:
                else "")
             + "\nResponde con el número o el nombre; la nota queda "
               "guardada mientras eliges.",
+            speak=True)
+
+    def _handle_notion_note_content(self, cleaned: str) -> bool:
+        """Completa una solicitud de nota cuando faltaba su contenido."""
+        target = getattr(self, "_pending_notion_note_target", None)
+        if target is None:
+            return False
+        if prompt.normalize(cleaned) in {
+                "cancela", "cancelar", "no", "nada", "dejalo"}:
+            self._pending_notion_note_target = None
+            self._chat_message("system", "De acuerdo, no creé ninguna nota.",
+                               speak=True)
+            return True
+        self._pending_notion_note_target = None
+        self._flow_notion_note(cleaned, target=target)
+        return True
+
+    def _flow_notion_note_to_page(self, token: str, target: str,
+                                  body: str) -> None:
+        """Resuelve un destino explícito por nombre antes de escribir."""
+        try:
+            pages = integrations_mod.search_notion_pages(token, target)
+        except Exception:
+            self.log.warning("notion target search failed", exc_info=True)
+            self._chat_message(
+                "system", f"No pude buscar la página «{target}» en Notion. "
+                "No guardé la nota; revisa la conexión e inténtalo otra vez.",
+                speak=True)
+            return
+        wanted = prompt.normalize(target)
+        matches = [page for page in pages
+                   if wanted and prompt.normalize(page["name"]) == wanted]
+        if not matches:
+            matches = [page for page in pages
+                       if wanted and wanted in prompt.normalize(page["name"])]
+        if not matches:
+            self._chat_message(
+                "system", f"No encontré la página «{target}» en Notion, "
+                "así que no guardé la nota. Comprueba el nombre o comparte "
+                "el enlace de esa página.",
+                speak=True)
+            return
+        if len(matches) == 1:
+            page = matches[0]
+            self._save_notion_notes_page(page["id"], page["name"])
+            self._create_notion_note_async(page["id"], body)
+            return
+        self._pending_notion_note = body
+        self._pending_integration_pick = {
+            "service": "notion", "key": "notion_notes_page_id",
+            "options": matches}
+        lines = "\n".join(f"{i + 1}. {page['name']}"
+                          for i, page in enumerate(matches[:8]))
+        self._chat_message(
+            "system", f"Encontré varias páginas que coinciden con "
+            f"«{target}»:\n{lines}\nResponde con el número o el nombre; "
+            "la nota queda pendiente mientras eliges.",
             speak=True)
 
     def _handle_notion_page_answer(self, cleaned: str) -> bool:
@@ -8262,7 +8329,9 @@ class AuraApp:
             }), ensure_ascii=False, sort_keys=True),
         )
         try:
-            outcome = self._skill_executor().request(
+            executor = self._skill_executor()
+            executor.reset_stop()
+            outcome = executor.request(
                 skill_id, arguments, context_data=self._skill_context(),
                 request_text=request_text)
         except skill_registry.SkillValidationError as exc:

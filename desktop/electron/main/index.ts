@@ -436,7 +436,7 @@ function focusMainWindow(window: BrowserWindow): void {
   window.focus();
 }
 
-function revealWindow(): void {
+function revealWindow(mode: 'window' | 'control-panel' = 'window'): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const window = mainWindow;
   if (panelHideTimer) {
@@ -444,7 +444,7 @@ function revealWindow(): void {
     panelHideTimer = null;
   }
   if (!mainWindowReady) {
-    pendingWindowOpen = 'window';
+    pendingWindowOpen = mode;
     return;
   }
   pendingWindowOpen = null;
@@ -453,11 +453,15 @@ function revealWindow(): void {
 }
 
 function showWindow(): void {
-  revealWindow();
+  revealWindow('window');
 }
 
 function showControlPanel(): void {
-  revealWindow();
+  revealWindow('control-panel');
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindowReady) return;
+  if (!mainWindow.isFullScreen()) mainWindow.setFullScreen(true);
+  focusMainWindow(mainWindow);
   if (voiceSessionVerified && !panelWelcomedThisLaunch) {
     panelWelcomedThisLaunch = true;
     speakVoicePrompt('Panel de control activo, señor Justin.');
@@ -942,6 +946,10 @@ function sendConversation(text: string, voice: boolean): void {
     });
     return;
   }
+  mainWindow?.webContents.send('aura:conversation-event', {
+    type: 'state',
+    state: 'thinking',
+  });
   if (!conversationWorker || conversationWorker.killed) {
     if (pendingConversationMessages.length < 20) {
       pendingConversationMessages.push({ text, voice });
@@ -3233,7 +3241,7 @@ function createWindow(): void {
     mainWindowReady = true;
     if (accessLocked) showControlPanel();
     else if (pendingWindowOpen === 'control-panel') showControlPanel();
-    else if (pendingWindowOpen === 'window' || !startupHidden) showWindow();
+    else if (pendingWindowOpen === 'window') showWindow();
   });
   mainWindow.on('show', () => {
     if (mainWindow) focusMainWindow(mainWindow);
