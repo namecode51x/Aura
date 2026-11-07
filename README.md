@@ -68,6 +68,7 @@ vivo; otras mediciones de voz siguen pendientes.
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
 | **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling y comandos explícitos. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ WinRT diferido y sombra de Qt sin NumPy; DESCANSO medido en 85.6 MB RSS / 51.5 MB privada / 0 % CPU. El objetivo histórico de ~42 MB sigue pendiente |
 | **Contexto local (Fase 2 de presencia)**: app/título activo, inactividad, bloqueo, pantalla completa, app de llamada + micrófono, sesión multimedia y hora local; no llama al modelo | ✅ probes inyectables y filtros probados; la lectura de sensores se hace al pedir visión o durante el vigía autorizado, no hay sondeo extra en DESCANSO |
+| **Proactividad con límites (Fase 3 de presencia)**: recordatorios y eventos reales; comentarios del vigía solo con permiso, cuotas persistentes por hora/día, horario silencioso, retroceso tras avisos ignorados y variedad de frases | ✅ reglas y gates cubiertos por pruebas; el modo maestro sigue apagado por defecto; no habla en fullscreen, llamadas/reuniones ni con micrófono activo |
 | **Agente y skills nativos**: bucle acotado (`agente`), skills con manifiesto/esquema/riesgo/auditoría (`usa la skill`), investigación con citas verificadas (`investiga a fondo`) e índice local FTS5 | ✅ tests propios del bucle, executor, investigación e índice; sin framework vendorizado (ver «Agente y skills» abajo) |
 | **Instalador + auto-actualizador (Fase Setup)**: `scripts\install.ps1` instala en `%LOCALAPPDATA%\Programs\AURA Desktop` con venv propio y accesos directos; updater revisa un manifest, **avisa en bandeja + chat**, descarga y aplica al reiniciar | ✅ (check/notificación/descarga/staging/swap verificados con tests; la notificación real final depende de que configures `update.url`) |
 | Resumen Gmail de cierre de semana | ❌ aún no implementado |
@@ -1283,9 +1284,33 @@ restablece mi perfil
 Los campos son validados y estructurados; el perfil no admite instrucciones ni
 credenciales. El nombre configurado y las preferencias pertinentes se incluyen
 en el contexto de la conversación para personalizar respuestas. La proactividad
-del perfil solo ajusta el estilo: los avisos siguen apagados hasta que se
-activen explícitamente en Ajustes. «Olvida mi nombre» elimina ese dato y
-«restablece mi perfil» restaura los valores originales.
+0–4 también limita la frecuencia cuando el interruptor de avisos está activo:
+
+| Nivel | Máximo al día | Máximo por hora | Separación mínima |
+|---:|---:|---:|---:|
+| 0 | 0 | 0 | apagada |
+| 1 | 2 | 1 | 60 min |
+| 2 (predeterminado) | 4 | 2 | 30 min |
+| 3 | 6 | 3 | 20 min |
+| 4 | 8 | 4 | 15 min |
+
+`proactive.daily_cap`, `proactive.hourly_cap` y
+`proactive.min_gap_seconds` pueden hacer esos límites más estrictos; el perfil
+nunca los puede sobrepasar. El interruptor maestro sigue apagado por defecto.
+No se habla en silencio del perfil, pantalla completa, una app de llamada en
+primer plano, micrófono activo, sesión bloqueada o mientras Aura/usuario habla.
+Tres intervenciones seguidas sin respuesta bajan un nivel persistente; `calla`
+y `habla menos` también bajan el perfil. Un «no» a la pregunta de ayuda suprime
+esa pregunta durante 3600 s (ajustable como
+`proactive.checkin_decline_cooldown_seconds`). Los últimos ocho enunciados se
+comparan mediante huellas SHA-256; no se guardan las frases literales.
+«Olvida mi nombre» elimina ese dato y «restablece mi perfil» restaura los
+valores originales.
+
+El vigía de pantalla solo produce comentarios hablados si el usuario concedió
+`screen_watch` y activó los avisos proactivos; cada comentario vuelve a pasar
+por los mismos límites, y el texto se trata como dato no confiable. Sin el
+interruptor maestro, el resultado queda en el chat sin voz.
 
 ### Presencia (Fase 1)
 

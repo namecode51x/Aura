@@ -197,6 +197,7 @@ class SpeechWorkerTests(unittest.TestCase):
         worker = self._worker(engine, [])
         worker.say("una frase")
         self.assertTrue(_wait_until(lambda: engine.spoken == ["una frase"]))
+        self.assertTrue(_wait_until(lambda: worker._current_priority is None))
 
         worker.stop()
 

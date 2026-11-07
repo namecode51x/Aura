@@ -40,12 +40,18 @@ DEFAULT_CFG: dict[str, Any] = {
     "enabled": False,
     "onboarded": False,             # one-time explanation; never auto-enables
     "talkativeness": "normal",       # less | normal | more
-    "daily_cap": 6,
+    "daily_cap": 8,
+    "hourly_cap": 4,
     "min_gap_seconds": 900.0,
     "quiet_hours": {"enabled": True, "start": "22:30", "end": "07:30"},
     "dnd_until": 0.0,
     "away_threshold_seconds": 600.0,
     "followup_seconds": 10.0,
+    "ignored_interventions": 0,
+    "checkin_declined_until": 0.0,
+    "checkin_decline_cooldown_seconds": 3600.0,
+    "delivery_history": [],
+    "recent_phrase_hashes": [],
     "fullscreen_suppression": True,
     "sound_cue": False,
     "voice_volume": 1.0,
@@ -58,6 +64,7 @@ DEFAULT_CFG: dict[str, Any] = {
         "reminders": {"enabled": True, "speak": True},
         "background_results": {"enabled": True, "speak": True},
         "integration_signals": {"enabled": True, "speak": True},
+        "screen_context": {"enabled": True, "speak": True},
         "gmail_vip": {"enabled": False, "speak": False},
         "daily_briefing": {"enabled": True, "speak": True, "time": "08:00",
                            "llm_summary": False},
@@ -66,6 +73,17 @@ DEFAULT_CFG: dict[str, Any] = {
                      "max_per_day": 3},
     },
 }
+
+_PROFILE_LIMITS = {
+    0: (0, 0, float("inf")),
+    1: (2, 1, 3600.0),
+    2: (4, 2, 1800.0),
+    3: (6, 3, 1200.0),
+    4: (8, 4, 900.0),
+}
+_DELIVERY_HISTORY_LIMIT = 256
+_RECENT_PHRASES_LIMIT = 8
+_AUTO_BACKOFF_AFTER_IGNORED = 3
 
 _YES = {"si", "sí", "dale", "hazlo", "claro", "ok", "vale", "adelante",
         "de acuerdo", "perfecto"}
@@ -108,6 +126,11 @@ class GateState:
     fullscreen: bool
     fullscreen_suppression: bool
     muted: bool = False
+    microphone_in_use: bool = False
+    call_app_active: bool = False
+    session_locked: bool = False
+    hourly_cap: int = 2
+    delivered_last_hour: int = 0
 
 
 @dataclass(frozen=True)
@@ -148,13 +171,23 @@ def decide(state: GateState, candidate: Any, now: float) -> Decision:
         return Decision("defer", "user_speaking")
     if state.typing:
         return Decision("defer", "user_typing")
-    if state.fullscreen and state.fullscreen_suppression:
+    if state.fullscreen:
         return Decision("defer", "fullscreen")
+    if state.microphone_in_use:
+        return Decision("defer", "microphone_in_use")
+    if state.call_app_active:
+        return Decision("defer", "meeting_or_call")
+    if state.session_locked:
+        return Decision("defer", "session_locked")
     if state.idle_seconds is not None and \
             state.idle_seconds >= state.away_threshold:
         return Decision("defer", "away", notify=True)
+    if state.daily_cap <= 0 or state.hourly_cap <= 0:
+        return Decision("drop", "proactivity_zero")
     if state.delivered_today >= state.daily_cap:
         return Decision("defer", "daily_cap")
+    if state.delivered_last_hour >= state.hourly_cap:
+        return Decision("defer", "hourly_cap")
     # Urgent items still respect the daily cap but not the global gap: two
     # things due right now should both be said, not queued 15 min apart.
     if (getattr(candidate, "priority", "normal") != "urgent"
@@ -208,9 +241,11 @@ class ProactiveManager:
         timer_factory: Callable[[float, Callable[[], None]], Any] | None = None,
         state_provider: Callable[[], dict[str, Any]] | None = None,
         profile_store: Any = None,
+        on_proactivity_change: Callable[[int, str], None] | None = None,
     ) -> None:
         self.settings = settings
         self._profile_store = profile_store
+        self._on_proactivity_change = on_proactivity_change
         self._speak = speak
         self._notify = notify or (lambda text: None)
         self._on_activity = on_activity or (lambda item: None)
@@ -256,6 +291,38 @@ class ProactiveManager:
                 "end": profile["quiet_hours_end"],
             }
         return merged
+
+    def _limits(self, cfg: dict[str, Any]) -> tuple[int, int, float]:
+        def integer(key: str, default: int) -> int:
+            try:
+                return max(0, int(cfg.get(key, default)))
+            except (TypeError, ValueError):
+                return default
+
+        def seconds(key: str, default: float) -> float:
+            try:
+                return max(0.0, float(cfg.get(key, default)))
+            except (TypeError, ValueError):
+                return default
+
+        daily = integer("daily_cap", 8)
+        hourly = integer("hourly_cap", 4)
+        gap = seconds("min_gap_seconds", 900.0)
+        if self._profile_store is not None:
+            profile = self._profile_store.get()
+            level = int(profile.get("proactivity", 2))
+            profile_daily, profile_hourly, profile_gap = _PROFILE_LIMITS.get(
+                level, _PROFILE_LIMITS[2])
+            daily = min(daily, profile_daily)
+            hourly = min(hourly, profile_hourly)
+            gap = max(gap, profile_gap)
+        if cfg.get("talkativeness") == "quiet":
+            daily = hourly = 0
+        elif cfg.get("talkativeness") == "less":
+            daily = min(daily, 2)
+            hourly = min(hourly, 1)
+            gap = max(gap, 3600.0)
+        return daily, hourly, gap
 
     def _update_config(self, **patch: Any) -> dict[str, Any]:
         cfg = self.config()
@@ -358,7 +425,12 @@ class ProactiveManager:
             live = dict(self._state_provider() or {})
         except Exception:
             log.debug("state provider failed", exc_info=True)
-        self._roll_daily(now)
+        self._roll_daily(now, cfg)
+        daily_cap, hourly_cap, min_gap = self._limits(cfg)
+        history = _delivery_timestamps(cfg, now)
+        last_delivered_at = max(
+            history, default=self._last_delivered_at)
+
         def number(key: str, default: float) -> float:
             value = cfg.get(key)
             if value is None:
@@ -372,25 +444,37 @@ class ProactiveManager:
             enabled=bool(cfg.get("enabled")),
             dnd_until=number("dnd_until", 0.0),
             quiet_hours=dict(cfg.get("quiet_hours") or {}),
-            min_gap_seconds=number("min_gap_seconds", 900.0),
-            daily_cap=int(number("daily_cap", 6.0)),
+            min_gap_seconds=min_gap,
+            daily_cap=daily_cap,
             delivered_today=self._daily_count,
-            last_delivered_at=self._last_delivered_at,
+            last_delivered_at=last_delivered_at,
             speaking=bool(live.get("speaking")),
             user_speaking=bool(live.get("user_speaking")),
             typing=bool(live.get("typing")),
             idle_seconds=presence.idle_seconds,
             away_threshold=number("away_threshold_seconds", 600.0),
             fullscreen=bool(presence.fullscreen) or bool(live.get("fullscreen")),
-            fullscreen_suppression=bool(cfg.get("fullscreen_suppression", True)),
+            fullscreen_suppression=True,
             muted=bool(live.get("muted")),
+            microphone_in_use=bool(live.get("microphone_in_use")),
+            call_app_active=bool(live.get("call_app_active")),
+            session_locked=bool(live.get("session_locked")),
+            hourly_cap=hourly_cap,
+            delivered_last_hour=sum(
+                1 for timestamp in history
+                if now - float(timestamp) < 3600.0
+                and float(timestamp) <= now),
         )
 
-    def _roll_daily(self, now: float) -> None:
+    def _roll_daily(self, now: float, cfg: dict[str, Any] | None = None) -> None:
         day = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
-        if day != self._daily_day:
-            self._daily_day = day
-            self._daily_count = 0
+        cfg = cfg or self.config()
+        history = _delivery_timestamps(cfg, now)
+        self._daily_day = day
+        self._daily_count = sum(
+            1 for timestamp in history
+            if datetime.fromtimestamp(float(timestamp)).strftime("%Y-%m-%d")
+            == day)
 
     # -- evaluation ---------------------------------------------------------
     def evaluate(self, now: float | None = None,
@@ -402,13 +486,17 @@ class ProactiveManager:
         if not cfg.get("enabled") or not self._started:
             self._cancel_timer()
             return []
+        daily_cap, hourly_cap, _ = self._limits(cfg)
+        if daily_cap <= 0 or hourly_cap <= 0:
+            self._cancel_timer()
+            return []
         if now < self._emergency_until:
             self.arm()
             return []
         presence = presence or self._presence.snapshot()
         results: list[dict] = []
         with self._lock:
-            self._roll_daily(now)
+            self._roll_daily(now, cfg)
             self._expire_followup(now)
             self._expire_queue(now, results)
             plugins = self._plugins()
@@ -540,6 +628,9 @@ class ProactiveManager:
                     "reason": "muted",
                 })
                 continue
+            if (getattr(candidate, "check_in", False)
+                    and now < float(cfg.get("checkin_declined_until") or 0)):
+                continue
             if not from_queue:
                 entry = delivered.get(candidate.key)
                 if entry and entry.get("state") == candidate.dedupe_state \
@@ -597,6 +688,24 @@ class ProactiveManager:
             # The offer is a fixed local template; it is what makes the short
             # follow-up window ("sí" / "déjalo") natural instead of a dead end.
             text = (text.rstrip() + " " + candidate.offer).strip()
+        phrase_hashes = list(cfg.get("recent_phrase_hashes") or [])
+        phrase_hash = _phrase_hash(text)
+        if phrase_hash in phrase_hashes:
+            for prefix in ("Te lo recuerdo: ", "Como recordatorio, ",
+                           "Un aviso más: "):
+                variant = prefix + text
+                variant_hash = _phrase_hash(variant)
+                if variant_hash not in phrase_hashes:
+                    text, phrase_hash = variant, variant_hash
+                    break
+            else:
+                self._mark_delivered(candidate, cfg, now, count=False)
+                self._audit_json({**result, "delivery": "dropped",
+                                  "reason": "recent_phrase"})
+                return {**result, "mode": "drop",
+                        "reason": "recent_phrase"}
+        phrase_hashes.append(phrase_hash)
+        cfg["recent_phrase_hashes"] = phrase_hashes[-_RECENT_PHRASES_LIMIT:]
         self._last_candidate = candidate
         self._speak(text, "normal")
         self._mark_delivered(candidate, cfg, now, count=True)
@@ -651,6 +760,13 @@ class ProactiveManager:
                              key=lambda pair: pair[1].get("ts") or 0)
             delivered = dict(ordered[-MAX_DELIVERED_KEYS:])
         cfg["delivered"] = delivered
+        if count:
+            history = [
+                timestamp for timestamp in _delivery_timestamps(cfg, now)
+                if now - timestamp < DEDUPE_RETENTION_S
+            ]
+            history.append(now)
+            cfg["delivery_history"] = history[-_DELIVERY_HISTORY_LIMIT:]
         self.settings.set("proactive", cfg)
         self._last_trigger_at[candidate.trigger] = now
         self._last_key_at[candidate.key] = now
@@ -712,6 +828,39 @@ class ProactiveManager:
         item = self._followup
         if item is not None and now > item["until"]:
             self._followup = None
+            self._record_ignored(item["candidate"])
+
+    def _record_ignored(self, candidate: Any) -> None:
+        cfg = self.config()
+        try:
+            streak = max(0, int(cfg.get("ignored_interventions", 0))) + 1
+        except (TypeError, ValueError):
+            streak = 1
+        cfg["ignored_interventions"] = streak
+        if streak >= _AUTO_BACKOFF_AFTER_IGNORED:
+            cfg["ignored_interventions"] = 0
+            level = 0
+            if self._profile_store is not None:
+                level = int(self._profile_store.get().get("proactivity", 2))
+                if level > 0:
+                    level -= 1
+                    if self._on_proactivity_change is not None:
+                        self._on_proactivity_change(
+                            level, "three_interventions_ignored")
+                    else:
+                        self._profile_store.update("proactivity", level)
+            self._audit_json({
+                "trigger": candidate.trigger,
+                "reaction": "ignored_backoff",
+                "proactivity": level,
+            })
+        else:
+            self._audit_json({
+                "trigger": candidate.trigger,
+                "reaction": "ignored",
+                "ignored_streak": streak,
+            })
+        self.settings.set("proactive", cfg)
 
     # -- follow-up window ---------------------------------------------------
     def _open_followup(self, candidate: Any,
@@ -749,21 +898,40 @@ class ProactiveManager:
             candidate = item["candidate"]
             if _NEVER.search(normalized):
                 self._followup = None
+                cfg = self.config()
+                cfg["ignored_interventions"] = 0
+                self.settings.set("proactive", cfg)
                 self._mute_candidate(candidate)
                 self._audit_reaction(candidate, "never")
                 return FollowupResult("never", candidate)
             if normalized in _NO:
                 self._followup = None
+                cfg = self.config()
+                cfg["ignored_interventions"] = 0
+                if getattr(candidate, "check_in", False):
+                    try:
+                        cooldown = max(60.0, float(
+                            cfg.get("checkin_decline_cooldown_seconds", 3600)))
+                    except (TypeError, ValueError):
+                        cooldown = 3600.0
+                    cfg["checkin_declined_until"] = now + cooldown
+                self.settings.set("proactive", cfg)
                 self._audit_reaction(candidate, "dismissed")
                 return FollowupResult("dismiss", candidate)
             if normalized in _YES:
                 self._followup = None
+                cfg = self.config()
+                cfg["ignored_interventions"] = 0
+                self.settings.set("proactive", cfg)
                 self._audit_reaction(candidate, "accepted")
                 return FollowupResult("accept", candidate)
             snooze = _SNOOZE.search(normalized)
             if snooze:
                 minutes = _snooze_minutes(snooze)
                 self._followup = None
+                cfg = self.config()
+                cfg["ignored_interventions"] = 0
+                self.settings.set("proactive", cfg)
                 self._audit_reaction(candidate, f"snoozed:{minutes}m")
                 self._queue_candidate(candidate, now, "snoozed",
                                       not_before=now + minutes * 60,
@@ -776,6 +944,7 @@ class ProactiveManager:
             # The user changed the subject: close the window, let the router
             # handle the new request.
             self._followup = None
+            self._record_ignored(candidate)
             return None
 
     def candidate_action(self, candidate: Any) -> dict[str, Any] | None:
@@ -809,7 +978,9 @@ class ProactiveManager:
             text = sanitize.clean_external_text(text, 180)
         candidate = Candidate(
             trigger=trigger, key=f"{trigger}:{key}", text=text,
-            priority=priority, expires_in=2 * 3600, offer=offer,
+            priority=priority,
+            expires_in=300 if trigger == "screen_context" else 2 * 3600,
+            offer=offer,
             action=action, dedupe_state=str(key),
             untrusted_text=untrusted, sensitive=sensitive,
             item={"watched": bool(watched), "watch": watched or "",
@@ -1015,9 +1186,11 @@ class ProactiveManager:
     # -- scheduling ---------------------------------------------------------
     def next_due(self, now: float | None = None) -> float | None:
         cfg = self.config()
-        if not cfg.get("enabled"):
+        daily_cap, hourly_cap, min_gap = self._limits(cfg)
+        if (not cfg.get("enabled") or daily_cap <= 0 or hourly_cap <= 0):
             return None
         now = self._clock() if now is None else float(now)
+        self._expire_followup(now)
         candidates: list[float] = []
         with self._lock:
             queued = list(self._queue)
@@ -1049,6 +1222,8 @@ class ProactiveManager:
                 candidates.append(15.0)
             else:
                 candidates.append(120.0)
+        if self._followup is not None:
+            candidates.append(max(0.0, self._followup["until"] - now))
         if self.trigger_enabled(cfg, "daily_briefing"):
             from aura import proactive_triggers
 
@@ -1087,13 +1262,10 @@ class ProactiveManager:
                 soon_ms = wait if soon_ms is None else min(soon_ms, wait)
             if soon_ms is not None:
                 candidates.append(soon_ms)
-        last = self._last_delivered_at
+        last = max(_delivery_timestamps(cfg, now),
+                   default=self._last_delivered_at)
         if last is not None:
-            raw_gap = cfg.get("min_gap_seconds")
-            try:
-                gap = 900.0 if raw_gap is None else float(raw_gap)
-            except (TypeError, ValueError):
-                gap = 900.0
+            gap = min_gap
             if gap > 0:
                 candidates.append(max(15.0, last + gap - now))
         dnd_until = float(cfg.get("dnd_until") or 0.0)
@@ -1106,7 +1278,8 @@ class ProactiveManager:
         # A far-future reminder must not turn into a half-hour polling loop.
         # New tasks and syncs call arm(immediate=True); return-from-away and
         # queued items add their own short wakes while they need attention.
-        return max(15.0, min(6 * 3600.0, min(candidates)))
+        minimum_wait = 0.1 if self._followup is not None else 15.0
+        return max(minimum_wait, min(6 * 3600.0, min(candidates)))
 
     def arm(self, *, immediate: bool = False) -> None:
         cfg = self.config()
@@ -1149,6 +1322,11 @@ class ProactiveManager:
     def status(self, now: float | None = None) -> dict[str, Any]:
         now = self._clock() if now is None else now
         cfg = self.config()
+        self._roll_daily(now, cfg)
+        daily_cap, hourly_cap, _ = self._limits(cfg)
+        delivered_last_hour = sum(
+            1 for timestamp in _delivery_timestamps(cfg, now)
+            if now - timestamp < 3600.0)
         dnd_until = float(cfg.get("dnd_until") or 0)
         return {
             "enabled": bool(cfg.get("enabled")),
@@ -1157,8 +1335,10 @@ class ProactiveManager:
             if dnd_until > now else 0,
             "queued": len(self._queue),
             "delivered_today": self._daily_count,
-            "daily_cap": int(cfg.get("daily_cap") or 0),
+            "delivered_last_hour": delivered_last_hour,
+            "daily_cap": daily_cap,
             "talkativeness": cfg.get("talkativeness"),
+            "hourly_cap": hourly_cap,
             "muted_triggers": list(cfg.get("muted_triggers") or []),
             "followup_open": self.followup_open(now),
         }
@@ -1212,6 +1392,21 @@ class ProactiveManager:
 # --------------------------------------------------------------------------
 # helpers
 # --------------------------------------------------------------------------
+def _delivery_timestamps(cfg: dict[str, Any], now: float) -> list[float]:
+    raw = cfg.get("delivery_history")
+    if not isinstance(raw, list):
+        return []
+    timestamps = []
+    for value in raw:
+        try:
+            timestamp = float(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if 0 <= now - timestamp < DEDUPE_RETENTION_S:
+            timestamps.append(timestamp)
+    return timestamps
+
+
 def _default_timer(delay: float, callback: Callable[[], None]) -> Any:
     timer = threading.Timer(max(0.1, delay), callback)
     timer.daemon = True
@@ -1275,6 +1470,10 @@ def _normalize(text: str) -> str:
     value = "".join(char for char in value if not unicodedata.combining(char))
     return " ".join(value.replace("¡", "").replace("¿", "")
                     .strip(" .!?,").split())
+
+
+def _phrase_hash(text: str) -> str:
+    return hashlib.sha256(_normalize(text).encode("utf-8")).hexdigest()
 
 
 def _snooze_minutes(match: re.Match) -> int:

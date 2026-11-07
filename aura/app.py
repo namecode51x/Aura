@@ -377,6 +377,7 @@ class AuraApp:
             llm_briefing=self._briefing_summary,
             state_provider=self._proactive_state,
             profile_store=self.profile,
+            on_proactivity_change=self._apply_proactivity_backoff,
             # Reuse the app's one-shot scheduler instead of adding another
             # scheduler implementation; the manager still owns exactly one
             # live timer at a time.
@@ -1400,6 +1401,11 @@ class AuraApp:
         if not self._presence_allows_voice():
             self.log.info("proactive speech suppressed outside active presence")
             return
+        live = self._proactive_state()
+        if (live.get("fullscreen") or live.get("microphone_in_use")
+                or live.get("call_app_active") or live.get("session_locked")):
+            self.log.info("proactive speech suppressed by live context")
+            return
         if self.tts.muted:
             return
         cfg = self.settings.get("proactive") or {}
@@ -1435,13 +1441,38 @@ class AuraApp:
         presence_state = (
             controller.state.mode.value if controller is not None else
             presence_mod.PresenceMode.ACTIVE.value)
+        try:
+            snapshot = self._context_snapshot(include_music=False)
+            microphone_in_use = snapshot.microphone_in_use is True
+            call_app_active = snapshot.meeting_or_call or snapshot.call_app_open
+            fullscreen = bool(snapshot.fullscreen)
+            session_locked = snapshot.session_locked is not False
+        except Exception:
+            self.log.error("could not check proactive context; speech suppressed",
+                           exc_info=True)
+            microphone_in_use = True
+            call_app_active = False
+            fullscreen = True
+            session_locked = True
         return {
             "speaking": bool(self._speaking),
             "user_speaking": bool(self._listening),
             "typing": time.monotonic() < self._typing_until,
             "muted": bool(self.tts.muted),
             "presence_state": presence_state,
+            "microphone_in_use": microphone_in_use,
+            "call_app_active": call_app_active,
+            "fullscreen": fullscreen,
+            "session_locked": session_locked,
         }
+
+    def _apply_proactivity_backoff(self, level: int, reason: str) -> None:
+        current = int(self.profile.get()["proactivity"])
+        target = min(current, max(0, int(level)))
+        if target >= current:
+            return
+        self.update_profile("proactivity", target)
+        self._audit("proactive_backoff", reason)
 
     def _presence_allows_voice(self) -> bool:
         controller = getattr(self, "presence_controller", None)
@@ -1961,7 +1992,7 @@ class AuraApp:
         broadcast = getattr(getattr(self, "window", None), "broadcast", None)
         if broadcast is not None:
             broadcast.send("profile", updated)
-        if key.startswith("quiet_hours_"):
+        if key.startswith("quiet_hours_") or key == "proactivity":
             proactive = getattr(self, "proactive", None)
             if proactive is not None:
                 proactive.reload()
@@ -3194,7 +3225,9 @@ class AuraApp:
                        "min restantes)." if status["dnd_active"] else
                        "Sin no molestar.")
                 text = (f"Avisos activos. Hoy hablé {status['delivered_today']} "
-                        f"de {status['daily_cap']}; en cola: {status['queued']}. "
+                        f"de {status['daily_cap']} y esta hora "
+                        f"{status['delivered_last_hour']} de "
+                        f"{status['hourly_cap']}; en cola: {status['queued']}. "
                         + dnd)
             self._chat_message("aura", text, speak=True)
             return True
@@ -7328,14 +7361,16 @@ class AuraApp:
         self._chat_message(
             "aura", f"Quité «{app_name}» de la lista privada.")
 
-    def _context_snapshot(self):
+    def _context_snapshot(self, *, include_music: bool = True):
         provider = getattr(self, "_context_snapshot_provider", None)
         if provider is None:
             from aura.context_snapshot import ContextSnapshotProvider
 
             provider = ContextSnapshotProvider()
             self._context_snapshot_provider = provider
-        return provider.snapshot()
+        if include_music:
+            return provider.snapshot()
+        return provider.snapshot(include_music=False)
 
     def _screen_context_allows_capture(self) -> tuple[bool, str]:
         try:
@@ -7583,16 +7618,26 @@ class AuraApp:
             self.db.audit("screen_vision", f"error={getattr(exc, 'category', 'fail')}")
             self._chat_message(
                 "system", f"No pude leer la pantalla ahora: {exc}",
-                speak=True)
+                speak=required_grant != access.GRANT_SCREEN_WATCH)
             return
         self.db.audit("screen_vision",
                       f"provider={meta.get('provider')} chars={len(text or '')}")
         if not text:
             self._chat_message(
                 "system", "El cerebro no dijo nada de la pantalla; "
-                "prueba a mirar de nuevo.", speak=True)
+                "prueba a mirar de nuevo.",
+                speak=required_grant != access.GRANT_SCREEN_WATCH)
             return
-        self._chat_message("aura", text.replace("*", "").strip())
+        self._chat_message(
+            "aura", text.replace("*", "").strip(),
+            speak=required_grant != access.GRANT_SCREEN_WATCH)
+        if required_grant == access.GRANT_SCREEN_WATCH:
+            proactive = getattr(self, "proactive", None)
+            if proactive is not None:
+                proactive.notify_result(
+                    f"screen-{time.monotonic_ns()}",
+                    text.replace("*", "").strip(),
+                    trigger="screen_context", priority="low", untrusted=True)
 
     # -- comandos propios de Aura (skills e indice de conocimiento) ---------
     def _aura_knowledge(self):

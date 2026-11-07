@@ -167,6 +167,69 @@ existente `test_spotify_connect`. Excluyendo ese módulo, la suite dio **1378
 passed, 1 skipped y 179 subtests**. Por tanto, la suite completa no se declara
 en verde en esta etapa.
 
+### 3.3 Proactividad segura — Fase 3
+
+La proactividad sigue apagada por defecto (`proactive.enabled=false`). Cuando
+se activa, Aura solo considera disparadores registrados en
+`aura/proactive_triggers.py`: recordatorios, resultados de tareas reales,
+resumen diario, regreso, correo VIP (opt-in) y comentarios del vigía (solo
+con permiso de pantalla). No inventa actividad ni usa el título de ventana
+como instrucción o texto para hablar. El resultado del vigía se muestra en el
+chat y pasa por el mismo gestor de proactividad; no hay un camino de voz que
+evite las reglas.
+
+El gate central vuelve a comprobar estado y contexto antes de cada aviso. No
+habla en fullscreen (regla no desactivable aunque siga existiendo una opción
+antigua en `settings.json`), con el micrófono activo, con una app de llamada
+en primer plano, en sesión bloqueada, en horas silenciosas del perfil, con
+No molestar, mientras Aura/usuario habla o mientras se escribe. Si la lectura
+del contexto falla, la voz espontánea se suprime. Los eventos seguros se
+encolan con caducidad; contenido de pantalla y otros datos externos siguen
+siendo no confiables.
+
+`profile.proactivity` de SQLite es el tope de frecuencia, incluso si un valor
+de `settings.json` intenta superarlo:
+
+| Nivel | Máximo/día | Máximo/hora | Separación mínima |
+|---:|---:|---:|---:|
+| 0 | 0 | 0 | desactivado |
+| 1 | 2 | 1 | 3600 s |
+| 2 (default) | 4 | 2 | 1800 s |
+| 3 | 6 | 3 | 1200 s |
+| 4 | 8 | 4 | 900 s |
+
+`proactive.daily_cap=8`, `hourly_cap=4` y `min_gap_seconds=900` son techos
+editables; el nivel de perfil siempre restringe esos topes. El historial de
+avisos con timestamps permite respetar cuotas por hora/día y cooldown incluso
+tras reiniciar. «Habla menos» y «calla» bajan el perfil de forma persistente.
+Cada intervención no respondida en 10 s cuenta para el retroceso; tras tres
+seguidas el nivel baja uno. Decir «no» a la pregunta de ayuda suprime nuevas
+preguntas durante 3600 s (`checkin_decline_cooldown_seconds`), default
+configurable. Se guardan solo huellas SHA-256 de las últimas ocho frases, no
+las frases mismas.
+
+Las pruebas nuevas cubren límites por perfil, cuota horaria incluso en
+avisos urgentes, fullscreen imposible de habilitar, micrófono/reunión,
+respuesta «no», tres intervenciones ignoradas, deduplicación de frases,
+inyección en título y comentarios del vigía pasando por el gate. No se ha
+validado en vivo el micrófono durante una llamada ni se ha medido el modo
+proactivo activo en una sesión real. Los tests focalizados pasan (**134
+passed**); la suite `tests/` completa pasa (**1430 passed, 1 skipped, 184
+subtests**, 2 avisos de deprecación de dependencias). La medición aislada de
+10 s por estado
+(10 s de calentamiento; proactividad y overlay apagados) dio:
+
+| Estado | RSS | Memoria privada | CPU (un núcleo) |
+|---|---:|---:|---:|
+| ACTIVA | 85.8 MB | 52.1 MB | 0 % |
+| ATENTA | 86.3 MB | 52.2 MB | 0 % |
+| DESCANSO | 86.0 MB | 52.4 MB | 0 % |
+| AUSENTE-TRABAJANDO | 85.5 MB | 51.4 MB | 0 % |
+
+Es una muestra breve de esta máquina, no una garantía de consumo durante una
+sesión prolongada. El objetivo histórico de ≈42 MB en DESCANSO sigue sin
+cumplirse.
+
 ---
 
 ## 4. Registro de skills y executor

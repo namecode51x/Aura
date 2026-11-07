@@ -200,8 +200,14 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "enabled": False,               # first-run notice explains; never auto-on
         "onboarded": False,             # one-time, privacy-first explanation
         "talkativeness": "normal",       # less | normal | more
-        "daily_cap": 6,
+        "daily_cap": 8,
+        "hourly_cap": 4,
         "min_gap_seconds": 900.0,
+        "ignored_interventions": 0,
+        "checkin_declined_until": 0.0,
+        "checkin_decline_cooldown_seconds": 3600.0,
+        "delivery_history": [],
+        "recent_phrase_hashes": [],
         "quiet_hours": {"enabled": True, "start": "22:30", "end": "07:30"},
         "dnd_until": 0.0,
         "away_threshold_seconds": 600.0,
@@ -218,6 +224,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
             "reminders": {"enabled": True, "speak": True},
             "background_results": {"enabled": True, "speak": True},
             "integration_signals": {"enabled": True, "speak": True},
+            "screen_context": {"enabled": True, "speak": True},
             "gmail_vip": {"enabled": False, "speak": False},
             "daily_briefing": {"enabled": True, "speak": True,
                                "time": "08:00", "llm_summary": False},

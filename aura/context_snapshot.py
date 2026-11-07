@@ -282,7 +282,7 @@ class ContextSnapshotProvider:
         self._music_fn = music_fn
         self._clock = clock
 
-    def snapshot(self) -> ContextSnapshot:
+    def snapshot(self, *, include_music: bool = True) -> ContextSnapshot:
         process_name, title = self._window_fn()
         process_name = str(process_name or "")[:260]
         title = str(title or "")[:2048]
@@ -294,7 +294,7 @@ class ContextSnapshotProvider:
         title_text = _normalized(title)
         call_app = any(term in process or term in title_text
                        for term in _CALL_TERMS)
-        music_playing = self._music_fn()
+        music_playing = self._music_fn() if include_music else None
         return ContextSnapshot(
             process_name=process_name,
             window_title=title,

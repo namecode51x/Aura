@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from aura import media
 from aura.app import AuraApp
@@ -503,6 +503,30 @@ class ScreenAskTests(unittest.TestCase):
                   if c.kwargs.get("speak")]
         self.assertTrue(any("No pude leer la pantalla" in c.args[1]
                             for c in spoken), says(app))
+
+    def test_screen_watch_comment_uses_the_proactive_gate(self):
+        from aura import access
+
+        app = make_app()
+        app.settings = SimpleNamespace(
+            get=lambda key: {"grants": {"screen_vision": True,
+                                        "screen_watch": True},
+                             "private_apps": []}.get(key))
+        app.log = logging.getLogger("test.screen")
+        app._screen_context_allows_capture = Mock(return_value=(True, ""))
+        app.proactive = Mock()
+        app.brain = SimpleNamespace(llm=SimpleNamespace(
+            chat_image=Mock(return_value=(
+                "Veo una página de código.", {"provider": "test"}))))
+        with patch("aura.screen.capture", return_value=b"x"), \
+                patch("aura.screen.to_data_url", return_value="data:"):
+            app._screen_describe(
+                b"x", "describe", required_grant=access.GRANT_SCREEN_WATCH)
+        app._chat_message.assert_called_once_with(
+            "aura", "Veo una página de código.", speak=False)
+        app.proactive.notify_result.assert_called_once_with(
+            ANY, "Veo una página de código.",
+            trigger="screen_context", priority="low", untrusted=True)
 
     def test_private_context_blocks_capture_before_upload(self):
         app = self._app()

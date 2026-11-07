@@ -80,6 +80,12 @@ TRIGGERS: dict[str, TriggerManifest] = {
         reads=("integrations",),
         description="Sólo con evidencia real: fallos repetidos o confirmaciones.",
     ),
+    "screen_context": TriggerManifest(
+        name="screen_context", label_es="Comentarios de pantalla autorizados",
+        priority="low", cooldown_seconds=60.0, enabled_by_default=True,
+        reads=("screen_watch",),
+        description="Comentarios breves solo durante el vigía autorizado.",
+    ),
     "gmail_vip": TriggerManifest(
         name="gmail_vip", label_es="Correos VIP (opcional)",
         priority="normal", cooldown_seconds=600.0, enabled_by_default=False,
@@ -122,6 +128,7 @@ class Candidate:
     dedupe_state: str = ""
     untrusted_text: bool = False
     sensitive: bool = False
+    check_in: bool = False
     item: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -352,9 +359,7 @@ class WellnessTrigger:
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = dict(config or {})
-        self._started_at: float | None = None
         self._last_at: float | None = None
-        self._last_break_reset = 0.0
         self._sent_day = ""
         self._sent_count = 0
 
@@ -375,12 +380,11 @@ class WellnessTrigger:
         return max(1, min(6, value))
 
     def candidates(self, ctx: TriggerContext) -> list[Candidate]:
-        if self._started_at is None:
-            self._started_at = ctx.now
-            self._last_at = ctx.now
         idle = ctx.presence_idle
-        # A long idle gap counts as a break: restart the timer, no nudge.
-        if idle is not None and idle >= 600:
+        if idle is None or idle >= 600:
+            self._last_at = None
+            return []
+        if self._last_at is None:
             self._last_at = ctx.now
             return []
         day = _day_key(ctx.now)
@@ -392,21 +396,16 @@ class WellnessTrigger:
         last = self._last_at if self._last_at is not None else ctx.now
         if ctx.now - last < self.interval_seconds:
             return []
-        if ctx.now - self._last_break_reset < 3600:
-            return []
         self._last_at = ctx.now
         self._sent_count += 1
-        name = sanitize.safe_title((ctx.user_name or "").strip())
-        who = f", {name}" if name else ""
-        minutes = int((ctx.now - self._started_at) / 60)
         return [Candidate(
             trigger=self.manifest.name,
             key=f"wellness:{day}:{self._sent_count}",
-            text=f"Llevas rato frente a la PC{who}. ¿Estiras un poco? "
-                 f"Van {minutes} minutos desde que arrancaste.",
+            text="Veo que sigues con actividad. ¿Necesitas algo?",
             priority="low",
             expires_in=1800,
             dedupe_state=str(self._sent_count),
+            check_in=True,
         )]
 
 
