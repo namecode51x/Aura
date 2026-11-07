@@ -9,6 +9,7 @@ Todo corre OFFSCREEN (QT_QPA_PLATFORM=offscreen) o con falsos de Windows:
 """
 
 import os
+import subprocess
 import sys
 import time
 import unittest
@@ -293,6 +294,32 @@ class BarWindowTests(unittest.TestCase):
             win.set_thinking(False)
             win.close_without_send()
             self.app.processEvents()
+
+    def test_painted_shadow_does_not_import_numpy(self):
+        project_root = os.path.dirname(os.path.dirname(__file__))
+        script = (
+            "import sys; "
+            "from PySide6.QtWidgets import QApplication; "
+            "from aura.qbar import build_bar_window; "
+            "app = QApplication([]); "
+            "window = build_bar_window(anim_ms=0, forced_effect='painted')"
+            "(on_submit=None); "
+            "pixmap = window._render_shadow(); "
+            "print(not pixmap.isNull(), "
+            "any(name == 'numpy' or name.startswith('numpy.') "
+            "for name in sys.modules))"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=project_root,
+            env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        self.assertEqual(result.stdout.strip(), "True False")
 
     def test_layout_input_geometry(self):
         win = self._window("blur")

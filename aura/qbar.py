@@ -574,36 +574,6 @@ def filter_settings(items: tuple[dict, ...] = SETTINGS_ITEMS,
 
 
 # ── fabrica de la clase ventana (importa Qt solo aqui) ───────────────────────
-def _box_blur_alpha1(a, radius: int):
-    """Una pasada de caja horizontal sobre el canal alfa (numpy float32).
-
-    Cumsum con cero prepended: ventana corrediza suma/resta exacta y
-    konserva la forma (sin crop accidental)."""
-    import numpy as np
-
-    if radius <= 0:
-        return a
-    k = 2 * radius + 1
-    if a.shape[1] <= k:
-        radius = max(0, a.shape[1] // 2 - 1)
-        if radius == 0:
-            return a
-        k = 2 * radius + 1
-    pad = np.pad(a, ((0, 0), (radius, radius + 1)), mode="edge")
-    cs = np.cumsum(pad, axis=1, dtype=np.float32)
-    return (cs[:, k:] - cs[:, :-k]) / k
-
-
-def _box_blur_alpha3(alpha, radius: int):
-    """3 pasadas de caja (x+y por pasada) ≈ Gaussiana de sigma ≈ radius."""
-    import numpy as np
-
-    for _ in range(3):
-        alpha = _box_blur_alpha1(alpha, radius)
-        alpha = np.transpose(_box_blur_alpha1(np.transpose(alpha), radius))
-    return alpha
-
-
 def build_bar_window(anim_ms: int | None = None,
                      forced_effect: str | None = None):
     """Construye la clase BarWindow. `anim_ms=0` apaga animaciones (tests
@@ -2550,18 +2520,16 @@ def build_bar_window(anim_ms: int | None = None,
         def _render_shadow(self):
             """Sombra suave pre-renderizada (pintada una vez, dibujada barato).
 
-            Silueta de la tarjeta supersampleada 2x + box-blur separable en
-            3 pasadas (≈ Gaussiana): caí demetida continua, sin bandas
-            visible. Se genera a resolucion FISICA para que en HiDPI no
-            salga pixeleada."""
+            La silueta se supersamplea 2x y Pillow aplica el desenfoque
+            gaussiano sin cargar NumPy/OpenBLAS en el proceso principal."""
             dpr = self.devicePixelRatioF()
             try:
-                import numpy as np
+                from PIL import Image, ImageFilter
             except ImportError:                 # pragma: no cover
                 return self._render_shadow_rings(dpr)
-            return self._render_shadow_gauss(np, dpr)
+            return self._render_shadow_gauss(Image, ImageFilter, dpr)
 
-        def _render_shadow_gauss(self, np, dpr: float):
+        def _render_shadow_gauss(self, Image, ImageFilter, dpr: float):
             ss = 2.0                            # supersample del paso de dibujo
             s = max(1.0, dpr) * ss
             w = max(2, round(self.width() * s))
@@ -2578,18 +2546,16 @@ def build_bar_window(anim_ms: int | None = None,
             p.setBrush(QColor(0, 0, 0, 88))     # pico de sombra ~35%
             p.drawPath(silhouette)
             p.end()
-            # canal alfa a numpy: 3 pasadas de caja separable (x, y)
-            stride = img.bytesPerLine()
-            raw = img.constBits().tobytes()
-            arr = np.frombuffer(raw, dtype=np.uint8).reshape(h, stride)
-            alpha = arr[:, :w * 4:4].astype(np.float32) / 255.0
-            radius = 17                          # ≈ sigma 15 ss-px → ~28 px log. de caída
-            alpha = _box_blur_alpha3(alpha, radius)
-            alpha = (np.clip(alpha, 0.0, 1.0) * 255.0).astype(np.uint8)
-            out = np.zeros((h, w, 4), dtype=np.uint8)
-            out[:, :, 3] = alpha                 # rgb queda negro (glow neutro)
-            blurred = QImage(out.data, w, h, w * 4,
-                             QImage.Format.Format_ARGB32_Premultiplied)
+            alpha_image = img.convertToFormat(QImage.Format.Format_Alpha8)
+            mask = Image.frombytes(
+                "L", (w, h), alpha_image.constBits().tobytes(),
+                "raw", "L", alpha_image.bytesPerLine(), 1)
+            blurred_mask = mask.filter(ImageFilter.GaussianBlur(17))
+            rgba = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            rgba.putalpha(blurred_mask)
+            blurred = QImage(
+                rgba.tobytes(), w, h, w * 4,
+                QImage.Format.Format_ARGB32_Premultiplied).copy()
             physical = QSize(max(2, round(self.width() * dpr)),
                              max(2, round(self.height() * dpr)))
             final = blurred.scaled(physical,

@@ -238,6 +238,15 @@ main()
         Start-Sleep -Milliseconds 250
     }
     if (-not (Test-Path -LiteralPath $readyFile)) {
+        foreach ($logName in @("stdout.log", "stderr.log")) {
+            $logPath = Join-Path $temp $logName
+            if (Test-Path -LiteralPath $logPath) {
+                $logText = Get-Content -LiteralPath $logPath -Raw
+                if ($logText) {
+                    Write-Host "$logName`:`n$logText"
+                }
+            }
+        }
         throw "Aura no llegó a la inicialización de presencia."
     }
     if ($ExpectedState -eq "DISABLED") {

@@ -66,7 +66,7 @@ vivo; otras mediciones de voz siguen pendientes.
 | **Lectura del Notion (investigación de tu workspace)**: `busca en mi notion X` / `¿qué dice mi notion de X?` / `investiga mi notion` busca en TODO lo compartido con Aura, LEE el contenido real de las páginas (bloques → texto plano) y lo resume con el cerebro IA, siempre citando página y enlace; sin cerebro muestra el texto crudo con enlaces. El contenido de Notion trata como DATO, no instrucciones | ✅ (25 tests nuevos: ruteo, lectura con paginación, digest, flujo de app y resumen) |
 | **Memoria local de contenido (índice en aura.db)**: TODO tu Notion y TickTick queda indexado LOCAL al conectar (y cada nota nueva al instante); las busquedas responden de ahí primero con recortes → gasta menos API y **menos tokens**; refresh incremental cada `index_interval_minutes` | ✅ (`busca en mi ticktick X`, `actualiza notion/ticktick`, `estado de la memoria`; 24 tests en `tests/test_content_index.py`) |
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
-| **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling y comandos explícitos. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ WinRT multimedia diferido; DESCANSO medido en 98.0 MB RSS / 62.9 MB privada / 0 % CPU. Suite completa: 1404 passed, 1 skipped |
+| **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling y comandos explícitos. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ WinRT diferido y sombra de Qt sin NumPy; DESCANSO medido en 85.6 MB RSS / 51.5 MB privada / 0 % CPU. El objetivo histórico de ~42 MB sigue pendiente |
 | **Agente y skills nativos**: bucle acotado (`agente`), skills con manifiesto/esquema/riesgo/auditoría (`usa la skill`), investigación con citas verificadas (`investiga a fondo`) e índice local FTS5 | ✅ tests propios del bucle, executor, investigación e índice; sin framework vendorizado (ver «Agente y skills» abajo) |
 | **Instalador + auto-actualizador (Fase Setup)**: `scripts\install.ps1` instala en `%LOCALAPPDATA%\Programs\AURA Desktop` con venv propio y accesos directos; updater revisa un manifest, **avisa en bandeja + chat**, descarga y aplica al reiniciar | ✅ (check/notificación/descarga/staging/swap verificados con tests; la notificación real final depende de que configures `update.url`) |
 | Resumen Gmail de cierre de semana | ❌ aún no implementado |
@@ -650,29 +650,36 @@ muestras de 15 s; overlay, voz en espera y proactividad desactivados):
 
 | Escenario | Estado | RSS | Privada | CPU de un núcleo |
 |---|---|---:|---:|---:|
-| ACTIVA | ACTIVA | 98.2 MB | 63.4 MB | 0 % |
-| DESCANSO | DESCANSO | 98.0 MB | 62.9 MB | 0 % |
-| SAPI, frase terminada | ACTIVA, motor cargado | 123.2 MB | 73.4 MB | 0.1 % |
-| SAPI después de DESCANSO | motor liberado | 111.2 MB | 72.1 MB | 0.21 % |
+| ACTIVA | ACTIVA | 85.4 MB | 52.4 MB | 0.1 % |
+| DESCANSO | DESCANSO | 85.6 MB | 51.5 MB | 0 % |
+| SAPI, frase terminada | ACTIVA, motor cargado | 112.5 MB | 64.8 MB | 0 % |
+| SAPI después de DESCANSO | motor liberado | 100.5 MB | 63.7 MB | 0.31 % |
 
-La carga diferida de WinRT redujo la medición de DESCANSO frente a la corrida
-anterior en **13.6 MB RSS y 12.0 MB de memoria privada**. Antes, importar solo
+La carga diferida de WinRT y el reemplazo de NumPy en la sombra de la barra
+redujeron la medición de DESCANSO frente a la corrida anterior en **26.0 MB RSS
+y 23.4 MB de memoria privada**. Antes, importar solo
 `aura.app` cargaba `winsdk._winrt.pyd` (36.8 MB RSS en sus mapas); después del
 cambio, una prueba aislada registró **36.4 MB RSS / 29.9 MB privada** al
-importar la app, sin ningún módulo `winsdk` cargado. La dependencia se carga
-cuando se solicita una función multimedia.
+importar la app, sin ningún módulo `winsdk` cargado. Una prueba adicional
+renderiza la sombra pintada y confirma que no importa `numpy` ni mapea
+OpenBLAS. Pillow produce ahora el desenfoque gaussiano de la misma silueta; el
+fallback de anillos permanece disponible si falta Pillow.
 
-El objetivo de **≈42 MB** todavía no se cumple: esta build queda **56.0 MB RSS
-por encima** en DESCANSO (98.0 MB). No se declara resuelto el presupuesto. Con
-`-SpeakBeforeRest`, SAPI se liberó realmente; la caída observada fue de
-**12.0 MB RSS** y **1.3 MB de memoria privada**. Los tests focalizados también
-verifican que un motor falso con un modelo de 4 MB se descarte al entrar en
-DESCANSO. Kokoro no se cargó.
+El objetivo de **≈42 MB** todavía no se cumple: esta build queda **43.6 MB RSS
+por encima** en DESCANSO (85.6 MB). La medición de un proceso completo incluye
+PySide6/Qt y el caché de fuentes de Windows; bajar más requeriría separar la
+barra en otro proceso, no solo liberar modelos opcionales. No se declara
+resuelto el presupuesto. Con `-SpeakBeforeRest`, SAPI se liberó realmente; la
+caída observada fue de **12.0 MB RSS** y **1.1 MB de memoria privada**. Los
+tests focalizados también verifican que un motor falso con un modelo de 4 MB
+se descarte al entrar en DESCANSO. Kokoro no se cargó.
 
 Validación del código: `test_mediasess.py` + `test_media.py`, **35 passed**;
-la prueba de presencia/TTS también pasó. La última suite completa dio **1404
-passed, 1 skipped y 184 subtests**. Una ejecución anterior se interrumpió por
-una excepción nativa intermitente de Windows (`access violation`) en
+`test_qbar.py`, **53 passed**. La suite completa dio **1405 passed,
+1 skipped y 184 subtests**. La corrida mostró cuatro warnings no fatales:
+una excepción de hilo en el test MCP, dos deprecaciones de Python y un aviso
+de acceso al caché pytest. Una ejecución anterior se interrumpió por una
+excepción nativa intermitente de Windows (`access violation`) en
 `aura/mediasess.py::_grab`; la repetición completa terminó correctamente.
 
 ### Barra rápida nativa (PySide6, ahora la por defecto)
@@ -1277,8 +1284,8 @@ autónoma; «estoy de vuelta» tampoco inventa un informe.
 
 Las cifras vigentes, el comando de medición y los resultados de liberación de
 TTS están en «Medición de recursos». La referencia anterior de ≈42 MB es
-histórica y el objetivo todavía no se cumple: DESCANSO midió 98.0 MB RSS.
-La suite del proyecto (`tests/`) ejecutada con su Python dio 1404 passed,
+histórica y el objetivo todavía no se cumple: DESCANSO midió 85.6 MB RSS.
+La suite del proyecto (`tests/`) ejecutada con su Python dio 1405 passed,
 1 skipped y 184 subtests. No se verificaron aquí wake word ni el modo de
 ausencia con una cola real.
 

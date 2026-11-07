@@ -99,26 +99,29 @@ reducen y persisten la proactividad (rango 0–4; predeterminado 2);
 `habla más` la aumenta. AUSENTE-TRABAJANDO por ahora es solo un estado: no hay
 cola autónoma ni informe al regresar.
 
-Verificación en esta corrida: los tests focalizados `test_presence.py` y
-`test_tts.py` dieron **23 passed y 5 subtests**. La última ejecución completa
-dio **1404 passed, 1 skipped y 184 subtests**. La prueba nueva de
-`test_mediasess.py` confirma que importar la app no carga WinRT. Una ejecución
-anterior se interrumpió por una excepción nativa intermitente de Windows
-(`access violation`) en `aura/mediasess.py::_grab`; la repetición completa
-terminó correctamente.
+Verificación focalizada: `test_presence.py` + `test_tts.py`, **23 passed y 5
+subtests**; `test_mediasess.py` + `test_media.py`, **35 passed**; `test_qbar.py`,
+**53 passed**. Las pruebas nuevas confirman que importar la app no carga WinRT
+y renderizar la sombra no importa NumPy. La suite completa dio **1405 passed,
+1 skipped y 184 subtests**. La corrida registró cuatro warnings no fatales:
+uno de hilo en una prueba MCP, dos deprecaciones de Python y el aviso del
+caché pytest.
 
 Medición aislada en Windows, con muestras de 15 s después de 10 s de
-calentamiento (overlay, voz en espera y proactividad desactivados):
-ACTIVA **98.2 MB RSS / 63.4 MB privada / 0 % CPU**; DESCANSO
-**98.0 MB / 62.9 MB / 0 %**. WinRT multimedia ahora se importa al primer uso:
+calentamiento (overlay, voz en espera y proactividad desactivados; ACTIVA y
+DESCANSO se midieron con 35 s de calentamiento para incluir el recorte de
+working set):
+ACTIVA **85.4 MB RSS / 52.4 MB privada / 0.1 % CPU**; DESCANSO
+**85.6 MB / 51.5 MB / 0 %**. WinRT multimedia ahora se importa al primer uso:
 en una medición de proceso aislado, importar `aura.app` pasó de
 **50.5/42.4 MB RSS/privada** a **36.4/29.9 MB**, sin cargar `winsdk`.
-La medición completa de DESCANSO bajó **13.6 MB RSS y 12.0 MB privada** frente
-a la corrida anterior. Aun así, el objetivo histórico de **≈42 MB** no se
-alcanza: DESCANSO permanece **56.0 MB RSS por encima**.
+El render de la sombra usa Pillow en vez de NumPy; no carga ni mapea OpenBLAS.
+Las dos optimizaciones bajaron DESCANSO **26.0 MB RSS / 23.4 MB privada**
+frente a la medición de 111.6/74.9 MB. Aun así, el objetivo histórico de
+**≈42 MB** no se alcanza: DESCANSO permanece **43.6 MB RSS por encima**.
 
-Con `-SpeakBeforeRest`, SAPI se liberó realmente: **123.2 MB RSS / 73.4 MB
-privada** con el motor, y **111.2 / 72.1 MB** después de DESCANSO (caída RSS de
+Con `-SpeakBeforeRest`, SAPI se liberó realmente: **112.5 MB RSS / 64.8 MB
+privada** con el motor, y **100.5 / 63.7 MB** después de DESCANSO (caída RSS de
 **12.0 MB**). Los tests focalizados verifican también el descarte de un
 motor/modelo falso de 4 MB. Kokoro, wake word y cola autónoma no se verificaron
 en vivo.
