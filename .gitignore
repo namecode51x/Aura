@@ -16,6 +16,9 @@ build/
 dist/
 *.spec
 
+# binarios de release (se generan localmente; nunca un commit)
+desktop/release-fixed/
+
 # local runtime data (DB, logs) - normally under %LOCALAPPDATA%\AURA Desktop
 aura_data/
 *.db
