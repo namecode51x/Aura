@@ -210,7 +210,7 @@ class SpeechWorker:
             else:
                 self._queue.task_done()
         engine = self._engine
-        if engine is not None:
+        if engine is not None and self._current_priority is not None:
             try:
                 engine.stop()
             except Exception:                  # pragma: no cover - safety net

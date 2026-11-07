@@ -192,6 +192,19 @@ class SpeechWorkerTests(unittest.TestCase):
         self.assertTrue(_wait_until(lambda: engine.releases == 1))
         self.assertIsNone(worker._engine)
 
+    def test_stop_when_idle_does_not_call_engine_stop_from_caller_thread(self):
+        engine = self.make_engine()
+        worker = self._worker(engine, [])
+        worker.say("una frase")
+        self.assertTrue(_wait_until(lambda: engine.spoken == ["una frase"]))
+
+        worker.stop()
+
+        self.assertEqual(engine.stops, 0)
+        worker.release_when_idle()
+        self.assertTrue(_wait_until(lambda: engine.releases == 1))
+        self.assertEqual(engine.stops, 1)
+
     def test_entering_rest_releases_a_loaded_tts_engine_and_model(self):
         engine = LoadedModelEngine()
         worker = self._worker(engine, [])

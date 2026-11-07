@@ -99,21 +99,24 @@ reducen y persisten la proactividad (rango 0–4; predeterminado 2);
 `habla más` la aumenta. AUSENTE-TRABAJANDO por ahora es solo un estado: no hay
 cola autónoma ni informe al regresar.
 
-Verificación de esta actualización: `tests/` completo, **1396 passed,
-1 skipped y 179 subtests pasados**. Los tests focalizados `test_piper_provider`
-y `test_secrets` también pasan en el entorno Python del proyecto y en el
-worktree limpio anterior; sus fallos reportados antes no se reprodujeron allí.
+Verificación en esta corrida: los tests focalizados `test_presence.py` y
+`test_tts.py` dieron **23 passed y 5 subtests**. La última ejecución completa
+dio **1403 passed, 1 skipped y 184 subtests**. Una ejecución anterior se
+interrumpió por una excepción nativa intermitente de Windows
+(`access violation`) en `aura/mediasess.py::_grab`; la repetición completa
+terminó correctamente.
 
-Medición aislada en Windows con muestras de 15 s después de 10 s de
+Medición aislada en Windows, con muestras de 15 s después de 10 s de
 calentamiento (overlay, voz en espera y proactividad desactivados):
-ACTIVA con presencia **111.7 MB RSS / 74.9 MB privada / 0 % CPU**; presencia
-desactivada **111.6 / 74.7 / 0 %**. Diferencia medida: **+0.1 MB RSS y +0.2 MB
-privada**, prácticamente nula. Con una frase SAPI realmente procesada:
-**138.0 MB RSS / 88.4 MB privada**; después de DESCANSO y liberación del motor:
-**126.2 / 87.7 MB** (caída RSS de 11.8 MB). Además, un test verifica que se
-descarta un motor/modelo pesado simulado de 4 MB. Esta medición no cargó Kokoro.
-La cifra de **≈42 MB** de mediciones previas queda marcada como histórica, no
-como referencia actual. Wake word y cola autónoma no se verificaron en vivo.
+ACTIVA **121.6 MB RSS / 78.8 MB privada / 0 % CPU**; DESCANSO
+**111.6 MB / 74.9 MB / 0 %**. Son ejecuciones separadas y la diferencia no se
+atribuye únicamente al estado. La cifra histórica de **≈42 MB** no se alcanza
+en esta build; el consumo de DESCANSO sigue por encima del objetivo solicitado.
+Con `-SpeakBeforeRest`, SAPI se liberó realmente: **139.9 MB RSS /
+88.9 MB privada** con el motor, y **127.9 / 87.8 MB** después de DESCANSO
+(caída RSS de **12.0 MB**). Los tests focalizados verifican también el descarte
+de un motor/modelo falso de 4 MB. Kokoro, wake word y cola autónoma no se
+verificaron en vivo.
 
 ---
 

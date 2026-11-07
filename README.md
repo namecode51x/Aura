@@ -23,7 +23,8 @@ conectores tengo` para consulta rápida.
 
 Cada fila indica su propio nivel de verificación; que una función tenga tests
 no significa que se haya probado en vivo con micrófono, servicios externos o
-hardware de audio. Las mediciones de voz nuevas siguen pendientes de ejecutar.
+hardware de audio. La descarga de SAPI al entrar en DESCANSO sí se midió en
+vivo; otras mediciones de voz siguen pendientes.
 
 | Capacidad | Estado |
 |---|---|
@@ -65,7 +66,7 @@ hardware de audio. Las mediciones de voz nuevas siguen pendientes de ejecutar.
 | **Lectura del Notion (investigación de tu workspace)**: `busca en mi notion X` / `¿qué dice mi notion de X?` / `investiga mi notion` busca en TODO lo compartido con Aura, LEE el contenido real de las páginas (bloques → texto plano) y lo resume con el cerebro IA, siempre citando página y enlace; sin cerebro muestra el texto crudo con enlaces. El contenido de Notion trata como DATO, no instrucciones | ✅ (25 tests nuevos: ruteo, lectura con paginación, digest, flujo de app y resumen) |
 | **Memoria local de contenido (índice en aura.db)**: TODO tu Notion y TickTick queda indexado LOCAL al conectar (y cada nota nueva al instante); las busquedas responden de ahí primero con recortes → gasta menos API y **menos tokens**; refresh incremental cada `index_interval_minutes` | ✅ (`busca en mi ticktick X`, `actualiza notion/ticktick`, `estado de la memoria`; 24 tests en `tests/test_content_index.py`) |
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
-| **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling, comandos explícitos y liberación del TTS al descansar. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ `tests/`: 1396 passed, 1 skipped; RSS 111.7 MB con presencia / 111.6 MB sin ella; 0.1 MB de diferencia |
+| **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling y comandos explícitos. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ `test_presence.py` + `test_tts.py`: 23 passed; SAPI se libera en vivo al descansar (−12 MB RSS); suite completa: 1403 passed, 1 skipped |
 | **Agente y skills nativos**: bucle acotado (`agente`), skills con manifiesto/esquema/riesgo/auditoría (`usa la skill`), investigación con citas verificadas (`investiga a fondo`) e índice local FTS5 | ✅ tests propios del bucle, executor, investigación e índice; sin framework vendorizado (ver «Agente y skills» abajo) |
 | **Instalador + auto-actualizador (Fase Setup)**: `scripts\install.ps1` instala en `%LOCALAPPDATA%\Programs\AURA Desktop` con venv propio y accesos directos; updater revisa un manifest, **avisa en bandeja + chat**, descarga y aplica al reiniciar | ✅ (check/notificación/descarga/staging/swap verificados con tests; la notificación real final depende de que configures `update.url`) |
 | Resumen Gmail de cierre de semana | ❌ aún no implementado |
@@ -644,23 +645,29 @@ powershell -ExecutionPolicy Bypass -File scripts\measure_idle.ps1 `
   -ExpectedState DESCANSO -SpeakBeforeRest -Seconds 15
 ```
 
-Referencia actual medida en Windows (perfil aislado, 10 s de calentamiento y
+Última medición aislada en Windows (perfil aislado, 10 s de calentamiento y
 muestras de 15 s; overlay, voz en espera y proactividad desactivados):
 
 | Escenario | Estado | RSS | Privada | CPU de un núcleo |
 |---|---|---:|---:|---:|
-| Presencia activada | ACTIVA | 111.7 MB | 74.9 MB | 0 % |
-| Presencia desactivada | DISABLED | 111.6 MB | 74.7 MB | 0 % |
-| Diferencia atribuible a presencia | — | **+0.1 MB** | **+0.2 MB** | **0 puntos** |
-| SAPI, frase terminada | ACTIVA, motor cargado | 138.0 MB | 88.4 MB | 0 % |
-| SAPI tras entrar en DESCANSO | motor liberado | 126.2 MB | 87.7 MB | 0.1 % |
+| ACTIVA | ACTIVA | 121.6 MB | 78.8 MB | 0 % |
+| DESCANSO | DESCANSO | 111.6 MB | 74.9 MB | 0 % |
+| SAPI, frase terminada | ACTIVA, motor cargado | 139.9 MB | 88.9 MB | 0 % |
+| SAPI después de DESCANSO | motor liberado | 127.9 MB | 87.8 MB | 0.42 % |
 
-El motor SAPI se liberó realmente; la caída observada fue de **11.8 MB RSS**
-y **0.7 MB de memoria privada**. El test automatizado usa un motor falso que
-retiene un modelo de 4 MB y verifica que el modelo y el motor se descarten al
-entrar en DESCANSO; no se cargó Kokoro durante esta medición. La referencia de
-**≈42 MB** publicada en mediciones anteriores es histórica y corresponde a
-otra configuración/build; no es la referencia actual.
+Son ejecuciones separadas, por lo que su diferencia no se atribuye únicamente
+al estado. El objetivo histórico de **≈42 MB** no se cumple en esta build:
+DESCANSO midió **111.6 MB RSS**, y se informa como limitación, no como ahorro.
+Con `-SpeakBeforeRest`, SAPI se liberó realmente; la caída observada fue de
+**12.0 MB RSS** y **1.1 MB de memoria privada**. Los tests focalizados también
+verifican que un motor falso con un modelo de 4 MB se descarte al entrar en
+DESCANSO. Kokoro no se cargó.
+
+Validación del código: `test_presence.py` + `test_tts.py`, **23 passed y 5
+subtests**. La última ejecución completa dio **1403 passed, 1 skipped y 184
+subtests**. Una ejecución anterior se interrumpió por una excepción nativa
+intermitente de Windows (`access violation`) en `aura/mediasess.py::_grab`;
+la repetición completa terminó correctamente.
 
 ### Barra rápida nativa (PySide6, ahora la por defecto)
 
