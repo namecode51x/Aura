@@ -230,6 +230,53 @@ Es una muestra breve de esta máquina, no una garantía de consumo durante una
 sesión prolongada. El objetivo histórico de ≈42 MB en DESCANSO sigue sin
 cumplirse.
 
+### 3.4 Narración basada en eventos — Fase 4
+
+`EventBus` publica únicamente progreso que los ejecutores y flujos de Aura
+reportan: inicio, hitos, pasos, espera, fin y fallo. `Narrator` guarda un
+estado acotado por tarea, actualiza la actividad del panel y genera frases con
+plantillas locales; no usa el LLM. Trabajos desconocidos se anuncian solo si
+continúan activos después de 3 s. Las intervenciones intermedias respetan un
+intervalo de 7 s y un máximo de 4 por tarea; las tareas instantáneas no abren
+un hilo de temporizador. Las palabras de éxito requieren eventos marcados
+como verificados.
+
+Con `narration.verbosity=normal` (default), se narran inicio, hallazgos/hitos
+importantes y final; `minimal` limita a inicio/final (más fallos), `chatty`
+incluye pasos completados y `silent` conserva los eventos en actividad sin
+voz. Los finales ya emitidos por voz (`facts.spoken`) no se repiten.
+
+La pregunta `qué estás haciendo` / `cómo vas` usa el estado actual mantenido
+por los eventos, duración y pasos observados. También consulta
+`SkillExecutor.pending_status()` para informar una confirmación pendiente,
+sin exponer argumentos ni afirmar que la acción ya se ejecutó. No existe aún
+una cola autónoma (Fase 5); cuando no hay evento activo ni confirmación,
+responde explícitamente que no hay trabajo corriendo.
+
+El gate de presencia está al final de la ruta de voz: en ACTIVA/ATENTA la
+narración se encola en TTS; fuera de esos estados se escribe una entrada de log
+y se intenta mostrar la misma frase en la bandeja. Si el icono no está
+disponible, queda registrada y la auditoría indica `logged` en vez de afirmar
+que se habló. El feed de eventos local sigue recibiendo los hitos en ambos
+casos. Los tests con reloj y bandeja simulados verifican inicio diferido,
+límites, veracidad, estado real y ausencia de TTS fuera de presencia; no se
+probó voz física ni notificaciones de Windows en vivo. Los tests focalizados
+dan **84 passed y 9 subtests**; la suite completa da **1438 passed, 1
+skipped y 184 subtests**, con dos avisos de deprecación (`aifc`, `audioop`).
+
+La medición de reposo de 10 s (tras 10 s de calentamiento; overlay, voz en
+espera y proactividad apagados) dio:
+
+| Estado | RSS | Memoria privada | CPU (un núcleo) |
+|---|---:|---:|---:|
+| ACTIVA | 85.7 MB | 51.6 MB | 0 % |
+| ATENTA | 85.9 MB | 52.2 MB | 0 % |
+| DESCANSO | 85.7 MB | 52.0 MB | 0 % |
+| AUSENTE-TRABAJANDO | 85.8 MB | 51.7 MB | 0 % |
+
+El objetivo histórico de ≈42 MB en DESCANSO sigue sin cumplirse; la muestra
+es de reposo, no de una ejecución con trabajo activo.
+
 ---
 
 ## 4. Registro de skills y executor

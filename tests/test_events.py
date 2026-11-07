@@ -85,6 +85,29 @@ class SkillProgressEventTests(unittest.TestCase):
             "    return SkillResult(True, ['demo-ok'], 'hecho', verified=True)\n")
         return SkillRegistry([folder])
 
+    def test_pending_confirmation_status_exposes_only_safe_skill_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "demo.skill.json").write_text(
+                json.dumps(dict(MANIFEST, risk_level=2)))
+            (folder / "demo.py").write_text(
+                "from aura.skill_registry import SkillResult\n"
+                "def execute(arguments, context):\n"
+                "    return SkillResult(True, ['demo-ok'], 'hecho', "
+                "verified=True)\n")
+            executor = SkillExecutor(SkillRegistry([folder]))
+
+            outcome = executor.request("demo", {})
+
+            self.assertEqual(outcome.status, "confirmation_required")
+            status = executor.pending_status()
+            self.assertEqual(status["skill_id"], "demo")
+            self.assertEqual(status["skill_name"], "Demo")
+            self.assertEqual(status["risk_level"], 2)
+            self.assertNotIn("arguments", status)
+            executor.confirm_latest("no")
+            self.assertIsNone(executor.pending_status())
+
     def test_single_request_emits_start_milestones_and_verified_final(self):
         with tempfile.TemporaryDirectory() as tmp:
             registry = self._registry(Path(tmp))

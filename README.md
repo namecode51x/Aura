@@ -66,9 +66,10 @@ vivo; otras mediciones de voz siguen pendientes.
 | **Lectura del Notion (investigación de tu workspace)**: `busca en mi notion X` / `¿qué dice mi notion de X?` / `investiga mi notion` busca en TODO lo compartido con Aura, LEE el contenido real de las páginas (bloques → texto plano) y lo resume con el cerebro IA, siempre citando página y enlace; sin cerebro muestra el texto crudo con enlaces. El contenido de Notion trata como DATO, no instrucciones | ✅ (25 tests nuevos: ruteo, lectura con paginación, digest, flujo de app y resumen) |
 | **Memoria local de contenido (índice en aura.db)**: TODO tu Notion y TickTick queda indexado LOCAL al conectar (y cada nota nueva al instante); las busquedas responden de ahí primero con recortes → gasta menos API y **menos tokens**; refresh incremental cada `index_interval_minutes` | ✅ (`busca en mi ticktick X`, `actualiza notion/ticktick`, `estado de la memoria`; 24 tests en `tests/test_content_index.py`) |
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
-| **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling y comandos explícitos. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ WinRT diferido y sombra de Qt sin NumPy; DESCANSO medido en 85.6 MB RSS / 51.5 MB privada / 0 % CPU. El objetivo histórico de ~42 MB sigue pendiente |
+| **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling y comandos explícitos. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ WinRT diferido y sombra de Qt sin NumPy; DESCANSO medido en 85.7 MB RSS / 52.0 MB privada / 0 % CPU. El objetivo histórico de ~42 MB sigue pendiente |
 | **Contexto local (Fase 2 de presencia)**: app/título activo, inactividad, bloqueo, pantalla completa, app de llamada + micrófono, sesión multimedia y hora local; no llama al modelo | ✅ probes inyectables y filtros probados; la lectura de sensores se hace al pedir visión o durante el vigía autorizado, no hay sondeo extra en DESCANSO |
 | **Proactividad con límites (Fase 3 de presencia)**: recordatorios y eventos reales; comentarios del vigía solo con permiso, cuotas persistentes por hora/día, horario silencioso, retroceso tras avisos ignorados y variedad de frases | ✅ reglas y gates cubiertos por pruebas; el modo maestro sigue apagado por defecto; no habla en fullscreen, llamadas/reuniones ni con micrófono activo |
+| **Narración de trabajo (Fase 4 de presencia)**: inicio si el trabajo sigue activo, hitos emitidos por skills y cierre verificado; «qué estás haciendo» consulta eventos activos y confirmaciones pendientes | ✅ tests con reloj/eventos simulados; fuera de ACTIVA/ATENTA desvía los mensajes al registro y bandeja, nunca a voz |
 | **Agente y skills nativos**: bucle acotado (`agente`), skills con manifiesto/esquema/riesgo/auditoría (`usa la skill`), investigación con citas verificadas (`investiga a fondo`) e índice local FTS5 | ✅ tests propios del bucle, executor, investigación e índice; sin framework vendorizado (ver «Agente y skills» abajo) |
 | **Instalador + auto-actualizador (Fase Setup)**: `scripts\install.ps1` instala en `%LOCALAPPDATA%\Programs\AURA Desktop` con venv propio y accesos directos; updater revisa un manifest, **avisa en bandeja + chat**, descarga y aplica al reiniciar | ✅ (check/notificación/descarga/staging/swap verificados con tests; la notificación real final depende de que configures `update.url`) |
 | Resumen Gmail de cierre de semana | ❌ aún no implementado |
@@ -648,14 +649,16 @@ powershell -ExecutionPolicy Bypass -File scripts\measure_idle.ps1 `
 ```
 
 Última medición aislada en Windows (perfil aislado, 10 s de calentamiento y
-muestras de 15 s; overlay, voz en espera y proactividad desactivados):
+muestras de 10 s; overlay, voz en espera y proactividad desactivados):
 
 | Escenario | Estado | RSS | Privada | CPU de un núcleo |
 |---|---|---:|---:|---:|
-| ACTIVA | ACTIVA | 85.4 MB | 52.4 MB | 0.1 % |
-| DESCANSO | DESCANSO | 85.6 MB | 51.5 MB | 0 % |
-| SAPI, frase terminada | ACTIVA, motor cargado | 112.5 MB | 64.8 MB | 0 % |
-| SAPI después de DESCANSO | motor liberado | 100.5 MB | 63.7 MB | 0.31 % |
+| ACTIVA | ACTIVA | 85.7 MB | 51.6 MB | 0 % |
+| ATENTA | ATENTA | 85.9 MB | 52.2 MB | 0 % |
+| DESCANSO | DESCANSO | 85.7 MB | 52.0 MB | 0 % |
+| AUSENTE-TRABAJANDO | AUSENTE-TRABAJANDO | 85.8 MB | 51.7 MB | 0 % |
+| SAPI, frase terminada (medición anterior) | ACTIVA, motor cargado | 112.5 MB | 64.8 MB | 0 % |
+| SAPI después de DESCANSO (medición anterior) | motor liberado | 100.5 MB | 63.7 MB | 0.31 % |
 
 La carga diferida de WinRT y el reemplazo de NumPy en la sombra de la barra
 redujeron la medición de DESCANSO frente a la corrida anterior en **26.0 MB RSS
@@ -667,8 +670,8 @@ renderiza la sombra pintada y confirma que no importa `numpy` ni mapea
 OpenBLAS. Pillow produce ahora el desenfoque gaussiano de la misma silueta; el
 fallback de anillos permanece disponible si falta Pillow.
 
-El objetivo de **≈42 MB** todavía no se cumple: esta build queda **43.6 MB RSS
-por encima** en DESCANSO (85.6 MB). La medición de un proceso completo incluye
+El objetivo de **≈42 MB** todavía no se cumple: esta build queda **43.7 MB RSS
+por encima** en DESCANSO (85.7 MB). La medición de un proceso completo incluye
 PySide6/Qt y el caché de fuentes de Windows; bajar más requeriría separar la
 barra en otro proceso, no solo liberar modelos opcionales. No se declara
 resuelto el presupuesto. Con `-SpeakBeforeRest`, SAPI se liberó realmente; la
@@ -676,13 +679,13 @@ caída observada fue de **12.0 MB RSS** y **1.1 MB de memoria privada**. Los
 tests focalizados también verifican que un motor falso con un modelo de 4 MB
 se descarte al entrar en DESCANSO. Kokoro no se cargó.
 
-Validación del código: `test_mediasess.py` + `test_media.py`, **35 passed**;
-`test_qbar.py`, **53 passed**. La suite completa dio **1405 passed,
-1 skipped y 184 subtests**. La corrida mostró cuatro warnings no fatales:
-una excepción de hilo en el test MCP, dos deprecaciones de Python y un aviso
-de acceso al caché pytest. Una ejecución anterior se interrumpió por una
-excepción nativa intermitente de Windows (`access violation`) en
-`aura/mediasess.py::_grab`; la repetición completa terminó correctamente.
+Validación más reciente del proyecto: **1438 passed, 1 skipped y 184
+subtests**. Quedaron dos avisos de deprecación de `aifc` y `audioop` desde
+`speech_recognition`; la voz y las notificaciones de Windows no se evaluaron
+en vivo en esta fase. Una ejecución anterior se interrumpió por una excepción
+nativa intermitente de Windows (`access violation`) en
+`aura/mediasess.py::_grab`; las corridas completas posteriores terminaron
+correctamente.
 
 ### Barra rápida nativa (PySide6, ahora la por defecto)
 
@@ -1322,11 +1325,30 @@ de entrar en descanso. En AUSENTE-TRABAJANDO Aura todavía no ejecuta una cola
 autónoma; «estoy de vuelta» tampoco inventa un informe.
 
 Las cifras vigentes, el comando de medición y los resultados de liberación de
-TTS están en «Medición de recursos». La referencia anterior de ≈42 MB es
-histórica y el objetivo todavía no se cumple: DESCANSO midió 85.6 MB RSS.
-La suite del proyecto (`tests/`) ejecutada con su Python dio 1405 passed,
-1 skipped y 184 subtests. No se verificaron aquí wake word ni el modo de
-ausencia con una cola real.
+TTS están en «Medición de recursos». El objetivo histórico de ≈42 MB aún no
+se cumple: DESCANSO midió 85.7 MB RSS. La suite del proyecto (`tests/`)
+ejecutada con su Python dio 1438 passed, 1 skipped y 184 subtests. No se
+verificaron aquí wake word ni el modo de ausencia con una cola real.
+
+### Narración del trabajo (Fase 4)
+
+`aura/events.py` lleva eventos reales de inicio, hitos, espera y finalización;
+`aura/narration.py` los convierte en frases breves sin llamar al LLM. Los
+trabajos de duración conocida pueden narrarse al iniciar; los de duración
+desconocida esperan 3 s y solo se anuncian si siguen activos. Los hitos tienen
+una separación mínima de 7 s y un máximo de 4 por trabajo; las operaciones
+instantáneas no generan narración. Los finales solo dicen que algo quedó listo
+si el evento trae confirmación verificada.
+
+La preferencia `narration.verbosity` (`silent`, `minimal`, `normal`, `chatty`;
+default `normal`) ajusta el detalle. `qué estás haciendo`, `¿en qué vas?` y
+`cómo vas` responden desde el estado de eventos en curso y pueden añadir una
+skill que está esperando confirmación; no consultan memoria conversacional ni
+inventan una cola autónoma (esa cola aún no existe). Los eventos se muestran
+en la actividad local. Fuera de ACTIVA/ATENTA Aura registra la decisión y
+envía las frases de narración a la bandeja; no las pasa al TTS. La suite
+focalizada de narración, eventos, skills y comandos se verifica con pruebas;
+la entrega audible en hardware real no se ha evaluado.
 
 `usa la skill <id> con {json}`, `investiga a fondo <tema>` y `agente <tarea>`
 usan el **mismo** registro de skills y el mismo `SkillExecutor` de Aura que el

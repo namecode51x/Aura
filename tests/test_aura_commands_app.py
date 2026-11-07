@@ -179,6 +179,37 @@ class AuraCommandTests(unittest.TestCase):
         app.proactive.adjust_talkativeness.assert_called_once_with("less")
         controller.rest.assert_called_once_with(shush=True)
 
+    def test_work_status_includes_a_pending_confirmation_without_claiming_it_ran(self):
+        from aura import router
+
+        self.app.narrator = SimpleNamespace(status_summary=lambda: (
+            "Ahora mismo no tengo ningún trabajo corriendo."))
+        self.app.skill_executor = SimpleNamespace(pending_status=lambda: {
+            "skill_name": "Demo",
+        })
+
+        self.assertTrue(AuraApp._handle_assist_command(
+            self.app, router.route("qué estás haciendo")))
+        message = self.app._messages[-1][1]
+        self.assertIn("Estoy esperando tu confirmación para Demo", message)
+        self.assertIn("todavía no la ejecuté", message)
+
+    def test_narration_routes_to_tray_outside_active_presence(self):
+        from unittest.mock import Mock
+
+        app = AuraApp.__new__(AuraApp)
+        app.log = Mock()
+        app.tray = SimpleNamespace(notify=Mock(return_value=True))
+        app.tts = SimpleNamespace(say=Mock(), muted=False)
+        app._presence_allows_voice = lambda: False
+
+        delivery = AuraApp._speak_narration(app, "La tarea sigue en curso.")
+
+        self.assertEqual(delivery, "tray")
+        app.tray.notify.assert_called_once_with("La tarea sigue en curso.")
+        app.tts.say.assert_not_called()
+        app.log.info.assert_called_once()
+
     def test_entering_rest_stops_background_senses_and_releases_voice(self):
         from unittest.mock import Mock
         from aura.presence import PresenceMode

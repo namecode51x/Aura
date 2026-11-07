@@ -171,12 +171,15 @@ class Tray:
         except Exception:
             log.debug("tray title update failed", exc_info=True)
 
-    def notify(self, text: str) -> None:
-        if self._icon:
-            try:
-                self._icon.notify(text, "AURA Desktop")
-            except Exception:
-                pass
+    def notify(self, text: str) -> bool:
+        if self._icon is None:
+            return False
+        try:
+            self._icon.notify(text, "AURA Desktop")
+            return True
+        except Exception:
+            log.warning("tray notification failed", exc_info=True)
+            return False
 
     def stop(self) -> None:
         if self._icon:

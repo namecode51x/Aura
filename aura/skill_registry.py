@@ -550,6 +550,26 @@ class SkillExecutor:
     def reset_stop(self) -> None:
         self._stop_event.clear()
 
+    def pending_status(self) -> dict[str, Any] | None:
+        """Return safe metadata for the action waiting on user confirmation."""
+        with self._lock:
+            pending = self._pending
+            if pending is None:
+                return None
+            skill_id = pending.skill_id
+            tier = pending.tier
+            expires_at = pending.expires_at
+        remaining = expires_at - time.monotonic()
+        if remaining <= 0:
+            return None
+        manifest = self.registry.get(skill_id)
+        return {
+            "skill_id": skill_id,
+            "skill_name": manifest.name,
+            "risk_level": tier,
+            "seconds_remaining": remaining,
+        }
+
     def request(self, skill_id: str, arguments: dict[str, Any], *,
                 untrusted_content: bool = False,
                 context_data: dict[str, Any] | None = None,

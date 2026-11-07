@@ -1386,15 +1386,23 @@ class AuraApp:
         profile_values = profile_store.get() if profile_store is not None else None
         return persona.address_user(text, profile_values)
 
-    def _speak_narration(self, text: str, priority: str = "low") -> None:
-        """Short narration line: enqueued, never blocks the skill thread."""
+    def _speak_narration(self, text: str, priority: str = "low") -> str:
+        """Short narration is spoken or diverted to the tray by presence."""
+        line = (text or "").strip()
+        if not line:
+            return "suppressed"
         if not self._presence_allows_voice():
-            self.log.info("narration stayed in activity feed outside active presence")
-            return
-        if self.tts.muted or not (text or "").strip():
-            return
+            self.log.info(
+                "narration diverted from voice outside active presence")
+            notify = getattr(getattr(self, "tray", None), "notify", None)
+            if callable(notify) and notify(line[:180]):
+                return "tray"
+            return "logged"
+        if self.tts.muted:
+            return "muted"
         self.tts.say(self._address_user(
-            self._spoken(text, max_sentences=2)), priority="low")
+            self._spoken(line, max_sentences=2)), priority=priority)
+        return "spoken"
 
     def _speak_proactive(self, text: str, priority: str = "normal") -> None:
         """Proactive line: own volume (edge/SAPI), optional gentle cue."""
@@ -3207,8 +3215,20 @@ class AuraApp:
             self._emergency_stop_all()
             return True
         if intent == "work_status":
-            self._chat_message("aura", self.narrator.status_summary(),
-                               speak=True)
+            summary = self.narrator.status_summary()
+            executor = getattr(self, "skill_executor", None)
+            pending = (executor.pending_status()
+                       if executor is not None else None)
+            if pending:
+                waiting = (
+                    f"Estoy esperando tu confirmación para "
+                    f"{pending['skill_name']}; todavía no la ejecuté.")
+                if summary.startswith(
+                        "Ahora mismo no tengo ningún trabajo corriendo."):
+                    summary = waiting
+                else:
+                    summary = f"{summary} {waiting}"
+            self._chat_message("aura", summary, speak=True)
             return True
         if intent == "proactive_test":
             enabled = bool((self.settings.get("proactive") or {}).get("enabled"))

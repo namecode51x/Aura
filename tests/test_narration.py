@@ -1,4 +1,5 @@
 import copy
+import json
 import unittest
 
 from aura import config
@@ -274,7 +275,53 @@ class HonestyGuardTests(unittest.TestCase):
         timers = rest[3]
         start(bus, expected=0.0, detail="abrir Brave")
         bus.emit_kind(events.TASK_DONE, "t1", verified=True)
-        self.assertEqual(timers.items, [])
+        self.assertEqual(len(timers.items), 1)
+        self.assertTrue(timers.items[0].cancelled)
+
+    def test_unknown_duration_gets_a_delayed_start(self):
+        narrator, bus, spoken, *rest = make_narrator()
+        clock, timers = rest[2], rest[3]
+        start(bus, expected=0.0)
+        self.assertEqual(spoken, [])
+        self.assertEqual(timers.items[-1].delay, 3.0)
+        clock.advance(3)
+        timers.items[-1].fire()
+        self.assertEqual(len(spoken), 1)
+        self.assertIn("investigando Vyncs", spoken[0])
+        self.assertEqual(timers.items[-1].delay, 55.0)
+
+    def test_delayed_start_is_not_disabled_with_stale_reminders(self):
+        narrator, bus, spoken, *rest = make_narrator(
+            {"narration": {"stale_max": 0}})
+        clock, timers = rest[2], rest[3]
+        start(bus, expected=0.0)
+        clock.advance(3)
+        timers.items[-1].fire()
+        self.assertEqual(len(spoken), 1)
+        self.assertEqual(len(timers.items), 1)
+
+    def test_tray_delivery_is_not_audited_as_spoken(self):
+        settings = FakeSettings()
+        clock = FakeClock()
+        audit = []
+        narrator = Narrator(
+            settings,
+            speak=lambda text, priority: "tray",
+            audit=lambda event, detail: audit.append((event, detail)),
+            clock=clock,
+            monotonic=clock,
+            choose=lambda options: options[0],
+            timer_factory=Timers(),
+        )
+        bus = events.EventBus()
+        narrator.bind(bus)
+        start(bus, expected=10)
+        bus.emit_kind(events.TASK_DONE, "t1", verified=True)
+        deliveries = [
+            json.loads(detail)["delivery"]
+            for name, detail in audit if name == "narration"
+        ]
+        self.assertEqual(deliveries, ["tray", "tray"])
 
 
 class BargeInAndStaleTests(unittest.TestCase):

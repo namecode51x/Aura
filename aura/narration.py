@@ -45,9 +45,9 @@ START_TEMPLATES = (
 )
 
 RESEARCH_START_TEMPLATES = (
-    "Dame un segundo, estoy investigando eso…",
-    "Ya estoy buscando sobre eso, dame un momento…",
-    "Voy a revisar eso ahora mismo…",
+    "Dame un segundo, estoy investigando {what}…",
+    "Ya estoy buscando sobre {what}, dame un momento…",
+    "Voy a revisar {what} ahora mismo…",
 )
 
 GENERIC_START_TEMPLATES = (
@@ -152,6 +152,7 @@ class _TaskState:
     stale_sent: int = 0
     stale_timer: Any = None
     stale_seq: int = 0
+    timer_kind: str = ""
     finished: bool = False
     verified: bool = False
     suppressed: bool = False
@@ -240,7 +241,7 @@ class Narrator:
         self,
         settings: Any,
         *,
-        speak: Callable[[str, str], None] | None = None,
+        speak: Callable[[str, str], str | None] | None = None,
         on_status: Callable[[str], None] | None = None,
         on_activity: Callable[[dict[str, Any]], None] | None = None,
         audit: Callable[[str, str], None] | None = None,
@@ -407,13 +408,14 @@ class Narrator:
         if (policy.verbosity != "silent"
                 and state.expected_seconds >= policy.start_expected_seconds
                 and self._speech_allowed()):
-            self._speak_line(self._start_line(state.skill, event.detail),
-                             "low")
+            delivery = self._speak_line(
+                self._start_line(state.skill, event.detail), "low")
             state.last_line_at = now
-            state.narrated = True
+            state.narrated = delivery in ("spoken", "tray", "logged")
             self._audit("narration", json.dumps({
                 "task": event.task_id, "skill": event.skill,
                 "phase": "start", "verified": False,
+                "delivery": delivery,
             }, ensure_ascii=False))
         self._arm_stale(state, policy)
         self._set_status(self._status_for(state, now))
@@ -452,12 +454,12 @@ class Narrator:
             pass
         else:
             line = self._final_line(event, state, policy)
-            self._speak_line(line, "normal")
-            state.narrated = True
+            delivery = self._speak_line(line, "normal")
+            state.narrated = delivery in ("spoken", "tray", "logged")
             self._audit("narration", json.dumps({
                 "task": event.task_id, "skill": state.skill,
                 "phase": "final", "verified": bool(event.verified),
-                "elapsed_s": round(elapsed, 1), "delivery": "spoken",
+                "elapsed_s": round(elapsed, 1), "delivery": delivery,
             }, ensure_ascii=False))
         self._set_status("")
         # Keep the state for the feed summary but stop stale timers.
@@ -491,14 +493,14 @@ class Narrator:
             return
         detail = self._speakable_detail(state, event.detail) \
             or "no terminó bien"
-        self._speak_line(self.bank.pick(TASK_FAILED_TEMPLATES,
-                                        detail=_short(detail, 90)),
-                         "normal")
-        state.narrated = True
+        delivery = self._speak_line(
+            self.bank.pick(TASK_FAILED_TEMPLATES, detail=_short(detail, 90)),
+            "normal")
+        state.narrated = delivery in ("spoken", "tray", "logged")
         self._set_status("")
         self._audit("narration", json.dumps({
             "task": event.task_id, "skill": state.skill,
-            "phase": "failed", "verified": False, "delivery": "spoken",
+            "phase": "failed", "verified": False, "delivery": delivery,
         }, ensure_ascii=False))
 
     def _speak_mid(self, event: events_mod.WorkEvent, state: _TaskState,
@@ -538,14 +540,14 @@ class Narrator:
         if pool is None:
             return
         line = self.bank.pick(pool, detail=_short(detail, 90))
-        self._speak_line(line, "low")
+        delivery = self._speak_line(line, "low")
         state.mid_lines += 1
         state.last_line_at = now
-        state.narrated = True
+        state.narrated = delivery in ("spoken", "tray", "logged")
         self._audit("narration", json.dumps({
             "task": event.task_id, "skill": state.skill,
             "phase": event.kind, "verified": bool(event.verified),
-            "delivery": "spoken",
+            "delivery": delivery,
         }, ensure_ascii=False))
 
     # -- phrasing ----------------------------------------------------------
@@ -553,7 +555,14 @@ class Narrator:
         what = _short(self._speakable_detail(None, detail), 70)
         if skill in ("research", "research_web") or (
                 what and "investig" in what.lower()):
-            return self.bank.pick(RESEARCH_START_TEMPLATES)
+            topic = re.sub(
+                r"^(?:investigando|buscando|investigar|revisando)"
+                r"(?:\s+sobre)?\s+",
+                "", what, flags=re.IGNORECASE).strip()
+            if topic:
+                return self.bank.pick(
+                    RESEARCH_START_TEMPLATES, what=_short(topic, 60))
+            return self.bank.pick(GENERIC_START_TEMPLATES)
         if not what:
             return self.bank.pick(GENERIC_START_TEMPLATES)
         return self.bank.pick(START_TEMPLATES, what=what)
@@ -586,25 +595,28 @@ class Narrator:
     # -- stale ("sigo en eso") ---------------------------------------------
     def _arm_stale(self, state: _TaskState,
                    policy: NarrationPolicy) -> None:
-        if (policy.stale_max <= 0 or policy.verbosity == "silent"
-                or not self._speech_allowed()):
+        if (policy.verbosity == "silent" or not self._speech_allowed()):
             return
-        if state.stale_sent >= policy.stale_max:
+        if (state.stale_sent >= policy.stale_max
+                and (state.narrated
+                     or state.expected_seconds
+                     >= policy.start_expected_seconds)):
             return
         if state.finished or state.suppressed:
-            return
-        # Instant commands (launch an app, read the time) must not create a
-        # thread just to cancel it 55 s later. Unknown-length jobs get a
-        # timer once they have narrated something (i.e. they are not trivial).
-        if (state.expected_seconds < policy.start_expected_seconds
-                and not state.narrated):
             return
         if state.stale_timer is not None:
             # One timer per task: events update last_event_at, and a timer that
             # fires while the task is still busy re-arms itself. Avoids a new
             # timer thread for every milestone.
             return
-        delay = max(5.0, policy.stale_after_seconds)
+        if (not state.narrated
+                and state.expected_seconds < policy.start_expected_seconds):
+            elapsed = max(0.0, self._monotonic() - state.opened_at)
+            delay = max(0.1, policy.start_expected_seconds - elapsed)
+            state.timer_kind = "start"
+        else:
+            delay = max(5.0, policy.stale_after_seconds)
+            state.timer_kind = "stale"
         state.stale_seq += 1
         seq = state.stale_seq
         task_id = state.task_id
@@ -617,6 +629,7 @@ class Narrator:
     def _cancel_stale(self, state: _TaskState) -> None:
         timer = state.stale_timer
         state.stale_timer = None
+        state.timer_kind = ""
         if timer is not None:
             try:
                 timer.cancel()
@@ -625,30 +638,50 @@ class Narrator:
 
     def _stale_fired(self, task_id: str, seq: int) -> None:
         rearm = False
+        start_line = False
         with self._lock:
             state = self._tasks.get(task_id)
             if (state is None or state.finished or state.suppressed
                     or state.stale_seq != seq):
                 return
             state.stale_timer = None
+            timer_kind = state.timer_kind
+            state.timer_kind = ""
             policy = NarrationPolicy.from_settings(self.settings)
             if not self._speech_allowed():
                 return
-            if state.stale_sent >= policy.stale_max:
+            if timer_kind == "start":
+                start_line = not state.narrated
+                rearm = True
+            elif state.stale_sent >= policy.stale_max:
                 return
-            if self._monotonic() - state.last_event_at < policy.stale_after_seconds:
+            elif self._monotonic() - state.last_event_at \
+                    < policy.stale_after_seconds:
                 rearm = True
             else:
                 state.stale_sent += 1
                 state.narrated = True
                 self._set_status(self._status_for(state, self._monotonic()))
+        if start_line and policy.verbosity != "silent":
+            delivery = self._speak_line(
+                self._start_line(state.skill, state.detail), "low")
+            state.last_line_at = self._monotonic()
+            state.narrated = delivery in ("spoken", "tray", "logged")
+            self._audit("narration", json.dumps({
+                "task": task_id, "skill": state.skill,
+                "phase": "start", "verified": False,
+                "delivery": delivery, "after_seconds": round(
+                    max(0.0, self._monotonic() - state.opened_at), 1),
+            }, ensure_ascii=False))
         if rearm:
             self._arm_stale(state, policy)
             return
         if policy.verbosity != "silent":
-            self._speak_line(self.bank.pick(STALE_TEMPLATES), "low")
+            delivery = self._speak_line(
+                self.bank.pick(STALE_TEMPLATES), "low")
+            state.narrated = delivery in ("spoken", "tray", "logged")
             self._audit("narration", json.dumps({
-                "task": task_id, "phase": "stale", "delivery": "spoken",
+                "task": task_id, "phase": "stale", "delivery": delivery,
             }, ensure_ascii=False))
 
     # -- barge-in / stop ---------------------------------------------------
@@ -688,16 +721,21 @@ class Narrator:
     def _speech_allowed(self) -> bool:
         return not bool(self.settings.get("voice_muted_user"))
 
-    def _speak_line(self, text: str, priority: str) -> bool:
+    def _speak_line(self, text: str, priority: str) -> str:
         line = _short((text or "").strip(), 180)
-        if not line or self._closed or not self._speech_allowed():
-            return False
+        if not line or self._closed:
+            return "suppressed"
+        if not self._speech_allowed():
+            return "muted"
         try:
-            self._speak(line, priority)
-            return True
+            result = self._speak(line, priority)
+            if result in ("spoken", "tray", "logged", "muted",
+                          "suppressed", "failed"):
+                return result
+            return "spoken"
         except Exception:                    # pragma: no cover - safety net
             log.warning("narration speech callback failed", exc_info=True)
-            return False
+            return "failed"
 
     def _set_status(self, line: str) -> None:
         self._status_line = line
