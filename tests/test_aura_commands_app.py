@@ -151,7 +151,7 @@ class AuraCommandTests(unittest.TestCase):
             router.route("ya vuelvo, trabaja")))
         controller.work_while_away.assert_called_once_with()
         self.assertIn(
-            "aún no está implementada",
+            "Solo ejecutaré tareas",
             self.app._chat_message.call_args.args[1])
 
         self.app._chat_message.reset_mock()
@@ -159,7 +159,7 @@ class AuraCommandTests(unittest.TestCase):
             router.route("estoy de vuelta")))
         controller.return_to_user.assert_called_once_with()
         self.assertIn(
-            "Fase 6", self.app._chat_message.call_args.args[1])
+            "informe detallado", self.app._chat_message.call_args.args[1])
 
     def test_calla_persists_a_lower_proactivity_level(self):
         from unittest.mock import Mock
@@ -184,6 +184,8 @@ class AuraCommandTests(unittest.TestCase):
 
         self.app.narrator = SimpleNamespace(status_summary=lambda: (
             "Ahora mismo no tengo ningún trabajo corriendo."))
+        self.app.autonomous_work_queue = SimpleNamespace(
+            status_summary=lambda: "Cola autónoma: 1 en espera.")
         self.app.skill_executor = SimpleNamespace(pending_status=lambda: {
             "skill_name": "Demo",
         })
@@ -193,6 +195,54 @@ class AuraCommandTests(unittest.TestCase):
         message = self.app._messages[-1][1]
         self.assertIn("Estoy esperando tu confirmación para Demo", message)
         self.assertIn("todavía no la ejecuté", message)
+        self.assertIn("Cola autónoma: 1 en espera", message)
+
+    def test_queue_skill_uses_the_registered_skill_and_keeps_user_json(self):
+        from unittest.mock import Mock
+        from aura import router
+
+        queued = SimpleNamespace(
+            job_id=7, status="queued", last_error="", action_summary="")
+        queue = SimpleNamespace(enqueue=Mock(return_value=queued))
+        self.app.autonomous_work_queue = queue
+        command = router.route(
+            'encola la skill knowledge_search con {"query":"mis notas"}')
+
+        self.assertTrue(self.app._handle_assist_command(command))
+        queue.enqueue.assert_called_once_with(
+            "knowledge_search", {"query": "mis notas"},
+            priority=0, repeat_seconds=None)
+        self.assertIn("#7", self.app._messages[-1][1])
+
+    def test_queue_risky_job_displays_the_exact_approval_action(self):
+        from unittest.mock import Mock
+        from aura import router
+
+        queued = SimpleNamespace(
+            job_id=8, status="awaiting_approval", last_error="riesgo 2",
+            action_summary="Apagar el equipo con argumentos exactos.")
+        self.app.autonomous_work_queue = SimpleNamespace(
+            enqueue=Mock(return_value=queued))
+        command = router.route(
+            'encola la skill power_control con {"action":"shutdown"}')
+
+        self.assertTrue(self.app._handle_assist_command(command))
+        message = self.app._messages[-1][1]
+        self.assertIn("#8", message)
+        self.assertIn("No se ejecutó", message)
+        self.assertIn("argumentos exactos", message)
+
+    def test_approval_command_is_rejected_by_voice(self):
+        from unittest.mock import Mock
+        from aura import router
+
+        queue = SimpleNamespace(begin_approval=Mock())
+        self.app.autonomous_work_queue = queue
+
+        self.assertTrue(self.app._handle_assist_command(
+            router.route("aprueba trabajo 8"), voice=True))
+        queue.begin_approval.assert_not_called()
+        self.assertIn("confirmación escrita", self.app._messages[-1][1])
 
     def test_narration_routes_to_tray_outside_active_presence(self):
         from unittest.mock import Mock

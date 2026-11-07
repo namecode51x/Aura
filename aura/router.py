@@ -126,6 +126,24 @@ _PRESENCE_AWAY = re.compile(
     r"^(?:ya\s+vuelvo\s*,?\s*trabaja)\s*[.?!]*$")
 _PRESENCE_RETURN = re.compile(
     r"^(?:estoy\s+de\s+vuelta|ya\s+volvi|volvi)\s*[.?!]*$")
+_QUEUE_SKILL = re.compile(
+    r"^(?:(?:cada|repite\s+cada)\s+(?P<repeat>\d{1,5})\s*"
+    r"(?P<unit>minutos?|mins?|horas?|hs?|dias?|d)\s+)?"
+    r"(?:encola|pon\s+en\s+cola|agrega\s+a\s+la\s+cola)\s+"
+    r"(?:la\s+)?skill\s+(?P<skill>[a-z][a-z0-9_]{1,63})"
+    r"(?:\s+prioridad\s+(?P<priority>[0-3]))?"
+    r"\s+(?:con\s+)?(?P<arguments>\{.*\})$", re.IGNORECASE)
+_APPROVAL_INBOX = re.compile(
+    r"^(?:bandeja\s+de\s+aprobacion|aprobaciones\s+pendientes|"
+    r"trabajos\s+por\s+aprobar)\s*[.?!]*$", re.IGNORECASE)
+_APPROVE_JOB = re.compile(
+    r"^(?:aprueba|aprobar|autoriza)\s+(?:el\s+)?trabajo\s+#?(?P<id>\d+)"
+    r"\s*[.?!]*$", re.IGNORECASE)
+_CANCEL_JOB = re.compile(
+    r"^(?:cancela|deten)\s+(?:el\s+)?trabajo\s+#?(?P<id>\d+)"
+    r"\s*[.?!]*$", re.IGNORECASE)
+_RESUME_QUEUE = re.compile(
+    r"^(?:reanuda|reanudar)\s+(?:la\s+)?cola\s*[.?!]*$", re.IGNORECASE)
 _NEVER_THIS = re.compile(
     r"^(?:ya\s+no\s+me\s+avises(?:\s+mas)?(?:\s+de\s+esto)?|"
     r"no\s+me\s+avises(?:\s+mas)?(?:\s+de\s+esto)?|"
@@ -986,6 +1004,33 @@ def route(text: str) -> Optional[Command]:
         return Command("presence_away")
     if _PRESENCE_RETURN.match(view):
         return Command("presence_return")
+    queue_match = _QUEUE_SKILL.match(raw)
+    if queue_match:
+        repeat = queue_match.group("repeat")
+        unit = (queue_match.group("unit") or "").casefold()
+        multipliers = {
+            "minuto": 60, "minutos": 60, "min": 60, "mins": 60,
+            "hora": 3600, "horas": 3600, "h": 3600, "hs": 3600,
+            "dia": 86400, "dias": 86400, "d": 86400,
+        }
+        return Command(
+            "queue_skill", arg=queue_match.group("skill"),
+            slots={
+                "arguments_json": queue_match.group("arguments"),
+                "priority": int(queue_match.group("priority") or 0),
+                "repeat_seconds": (int(repeat) * multipliers[unit]
+                                   if repeat else None),
+            })
+    if _APPROVAL_INBOX.match(view):
+        return Command("approval_inbox")
+    approve_match = _APPROVE_JOB.match(raw)
+    if approve_match:
+        return Command("approve_job", arg=approve_match.group("id"))
+    cancel_match = _CANCEL_JOB.match(raw)
+    if cancel_match:
+        return Command("cancel_job", arg=cancel_match.group("id"))
+    if _RESUME_QUEUE.match(view):
+        return Command("resume_queue")
     if _TALK_LESS.match(view):
         return Command("talk_less")
     if _TALK_MORE.match(view):

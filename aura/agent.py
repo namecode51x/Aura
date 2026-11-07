@@ -169,7 +169,8 @@ class AgentLoop:
             history: list[dict] | None = None,
             instructions: str = "",
             tolerate_failures: bool = False,
-            context_data: dict | None = None) -> AgentRun:
+            context_data: dict | None = None,
+            cancel_event: threading.Event | None = None) -> AgentRun:
         """Run one bounded task; ``skill_ids`` must be registered skills.
 
         ``instructions`` appends task-specific rules to the fixed system
@@ -193,7 +194,9 @@ class AgentLoop:
         deadline = started + self.caps.max_seconds
         try:
             while True:
-                if self._stop.is_set() or self.executor._stop_event.is_set():
+                if (self._stop.is_set() or self.executor._stop_event.is_set()
+                        or (cancel_event is not None
+                            and cancel_event.is_set())):
                     run.status = "cancelled"
                     run.error = "Tarea cancelada."
                     break
@@ -229,6 +232,12 @@ class AgentLoop:
                     run.status = "failed"
                     run.error = _friendly_llm_error(exc)
                     break
+                if (self._stop.is_set() or self.executor._stop_event.is_set()
+                        or (cancel_event is not None
+                            and cancel_event.is_set())):
+                    run.status = "cancelled"
+                    run.error = "Tarea cancelada."
+                    break
                 run.llm_calls += 1
                 run.provider = meta.get("provider", "")
                 tokens += _tokens_of(meta)
@@ -255,7 +264,8 @@ class AgentLoop:
                     messages.append(self._tool_message(
                         extra["id"], {"skipped": "una accion por paso"}))
                 step, outcome = self._execute_skill(
-                    call, untrusted_content, context_data, task)
+                    call, untrusted_content, context_data, task,
+                    cancel_event=cancel_event)
                 steps.append(step)
                 run.steps.append(step)
                 messages.append(self._tool_message(
@@ -295,7 +305,8 @@ class AgentLoop:
     # -- one skill step -----------------------------------------------------
     def _execute_skill(self, call: dict, untrusted: bool,
                        context_data: dict | None = None,
-                       request_text: str = ""
+                       request_text: str = "",
+                       cancel_event: threading.Event | None = None
                        ) -> tuple[AgentStep, SkillExecution | None]:
         arguments = call.get("arguments") or {}
         skill_id = str(arguments.get("skill") or "").strip()
@@ -305,7 +316,8 @@ class AgentLoop:
         try:
             outcome = self.executor.request(
                 skill_id, payload, untrusted_content=untrusted,
-                context_data=context_data, request_text=request_text)
+                context_data=context_data, request_text=request_text,
+                cancel_event=cancel_event)
         except SkillValidationError as exc:
             summary = f"Argumentos invalidos: {exc}"
             return AgentStep(skill_id or "(sin id)", "invalid", summary,

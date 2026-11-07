@@ -66,7 +66,8 @@ vivo; otras mediciones de voz siguen pendientes.
 | **Lectura del Notion (investigación de tu workspace)**: `busca en mi notion X` / `¿qué dice mi notion de X?` / `investiga mi notion` busca en TODO lo compartido con Aura, LEE el contenido real de las páginas (bloques → texto plano) y lo resume con el cerebro IA, siempre citando página y enlace; sin cerebro muestra el texto crudo con enlaces. El contenido de Notion trata como DATO, no instrucciones | ✅ (25 tests nuevos: ruteo, lectura con paginación, digest, flujo de app y resumen) |
 | **Memoria local de contenido (índice en aura.db)**: TODO tu Notion y TickTick queda indexado LOCAL al conectar (y cada nota nueva al instante); las busquedas responden de ahí primero con recortes → gasta menos API y **menos tokens**; refresh incremental cada `index_interval_minutes` | ✅ (`busca en mi ticktick X`, `actualiza notion/ticktick`, `estado de la memoria`; 24 tests en `tests/test_content_index.py`) |
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
-| **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling y comandos explícitos. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ WinRT diferido y sombra de Qt sin NumPy; DESCANSO medido en 85.7 MB RSS / 52.0 MB privada / 0 % CPU. El objetivo histórico de ~42 MB sigue pendiente |
+| **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite. AUSENTE-TRABAJANDO habilita la cola solo para trabajos agregados explícitamente | ✅ transiciones, worker y restricciones con pruebas; notificaciones a servicios externos no verificadas en vivo |
+| **Cola autónoma segura (Fase 5)**: SQLite persistente, prioridades, recurrencias de solo lectura, presupuesto y reintentos acotados, recuperación tras reinicio, kill switch y bandeja de aprobación. Sin shell arbitraria ni ejecución de código externo | ✅ `tests/` completo; skills no permitidas y riesgo ≥2 no corren en ausencia. Medición en reposo incluida abajo; ejecución de servicios externos y ahorro de energía no verificados en vivo |
 | **Contexto local (Fase 2 de presencia)**: app/título activo, inactividad, bloqueo, pantalla completa, app de llamada + micrófono, sesión multimedia y hora local; no llama al modelo | ✅ probes inyectables y filtros probados; la lectura de sensores se hace al pedir visión o durante el vigía autorizado, no hay sondeo extra en DESCANSO |
 | **Proactividad con límites (Fase 3 de presencia)**: recordatorios y eventos reales; comentarios del vigía solo con permiso, cuotas persistentes por hora/día, horario silencioso, retroceso tras avisos ignorados y variedad de frases | ✅ reglas y gates cubiertos por pruebas; el modo maestro sigue apagado por defecto; no habla en fullscreen, llamadas/reuniones ni con micrófono activo |
 | **Narración de trabajo (Fase 4 de presencia)**: inicio si el trabajo sigue activo, hitos emitidos por skills y cierre verificado; «qué estás haciendo» consulta eventos activos y confirmaciones pendientes | ✅ tests con reloj/eventos simulados; fuera de ACTIVA/ATENTA desvía los mensajes al registro y bandeja, nunca a voz |
@@ -648,17 +649,21 @@ powershell -ExecutionPolicy Bypass -File scripts\measure_idle.ps1 `
   -ExpectedState DESCANSO -SpeakBeforeRest -Seconds 15
 ```
 
-Última medición aislada en Windows (perfil aislado, 10 s de calentamiento y
-muestras de 10 s; overlay, voz en espera y proactividad desactivados):
+Última medición aislada en Windows (Fase 5, perfil aislado, 35 s de
+calentamiento y muestras de 15 s; overlay, voz en espera y proactividad
+desactivados; sin trabajo autónomo activo):
 
 | Escenario | Estado | RSS | Privada | CPU de un núcleo |
 |---|---|---:|---:|---:|
-| ACTIVA | ACTIVA | 85.7 MB | 51.6 MB | 0 % |
-| ATENTA | ATENTA | 85.9 MB | 52.2 MB | 0 % |
-| DESCANSO | DESCANSO | 85.7 MB | 52.0 MB | 0 % |
-| AUSENTE-TRABAJANDO | AUSENTE-TRABAJANDO | 85.8 MB | 51.7 MB | 0 % |
+| ACTIVA | ACTIVA | 85.9 MB | 51.5 MB | 0 % |
+| ATENTA | ATENTA | 85.9 MB | 51.7 MB | 0 % |
+| DESCANSO | DESCANSO | 85.7 MB | 51.6 MB | 0 % |
+| AUSENTE-TRABAJANDO | AUSENTE-TRABAJANDO | 86.1 MB | 52.5 MB | 0 % |
 | SAPI, frase terminada (medición anterior) | ACTIVA, motor cargado | 112.5 MB | 64.8 MB | 0 % |
 | SAPI después de DESCANSO (medición anterior) | motor liberado | 100.5 MB | 63.7 MB | 0.31 % |
+
+No había ninguna tarea autónoma activa durante estas mediciones. DESCANSO
+sigue por encima del objetivo histórico de ~42 MB.
 
 La carga diferida de WinRT y el reemplazo de NumPy en la sombra de la barra
 redujeron la medición de DESCANSO frente a la corrida anterior en **26.0 MB RSS
@@ -1246,10 +1251,52 @@ investiga a fondo <tema>           ·  deep_research con citas verificadas
 agente <tarea>                     ·  bucle acotado sobre skills de solo lectura
 descansa / ve a descansar          ·  entra en DESCANSO; despierta al llamarla
 calla                              ·  baja un nivel persistente y entra en DESCANSO
-ya vuelvo, trabaja                  ·  registra AUSENTE-TRABAJANDO (sin tareas autónomas aún)
-estoy de vuelta                     ·  vuelve a ACTIVA (sin informe de ausencia aún)
+ya vuelvo, trabaja                  ·  inicia el trabajo explícito de la cola segura
+estoy de vuelta                     ·  vuelve a ACTIVA y cancela el trabajo en curso
 habla más / habla menos             ·  ajusta un nivel de proactividad (0–4)
 ```
+
+### Trabajo autónomo seguro (Fase 5)
+
+La cola guarda en SQLite solo skills registradas y argumentos validados.
+Agrega una tarea explícitamente, por ejemplo
+`encola skill deep_research con {"question":"tema"}`; las recurrentes aceptan
+`cada 2 horas` (1 h–30 días) y una prioridad de 0–3. Solo se ejecuta en
+AUSENTE-TRABAJANDO. La allowlist autónoma es
+`deep_research`, `knowledge_search`, `knowledge_folders`, `system_info`,
+`web_search` y `web_fetch`; otras skills quedan en la bandeja. Riesgo 2–3,
+confirmaciones obligatorias y cualquier acción fuera de esa allowlist no se
+ejecutan desatendidas. `aprueba trabajo <número>` requiere escritura y luego
+los controles normales de confirmación de la skill, incluida la frase exacta
+para riesgo 3.
+
+Comandos de chat/voz: `encola skill <id> con {json}`,
+`cada <n> horas encola skill <id> con {json}`, `trabajos por aprobar`,
+`aprueba trabajo <número>`, `cancela trabajo <número>`, `reanuda cola`,
+`para todo`, `ya vuelvo, trabaja` y `estoy de vuelta`. La aprobación solo se
+acepta por escrito. Los argumentos con claves/valores que parecen credenciales
+se rechazan y la auditoría redacta valores sensibles.
+
+Valores por defecto y topes duros: hasta **4 ejecuciones/hora** y **12/día**,
+100 tareas, 3 intentos y recurrencias entre 1 hora y 30 días. Una investigación
+usa como máximo **8 llamadas LLM, 14.000 tokens y 70 s**; otras skills
+autónomas no usan el LLM y admiten una llamada por trabajo. Las respuestas
+429 esperan una hora; otros fallos tienen reintentos acotados con backoff.
+`autonomous_work.keep_awake=false`; si se activa, Aura solo solicita mantener
+el equipo despierto con corriente AC y lo libera al terminar. El freno
+`para todo`/atajo de emergencia cancela el trabajo en curso y pausa
+persistentemente la cola.
+
+La cola, los límites de riesgo, inyección en datos externos, cancelación de
+investigación anidada, reanudación, aprobaciones y kill switch pasan pruebas
+con dobles. La suite `tests/` dio **1456 passed, 1 skipped y 192 subtests**
+(dos deprecaciones de la biblioteca de voz). No se probó en vivo la API de
+Groq, integraciones/servicios externos, mantenimiento de energía de Windows
+ni una tarea autónoma activa. El informe de regreso con resultados de la cola
+pertenece a la Fase 6 y aún no está implementado. Las notificaciones al celular
+siguen fuera de alcance y apagadas; opciones pendientes de elección: Telegram
+(requiere bot/token y expone el resumen al servicio) o ntfy (requiere elegir
+servidor; un servidor público puede recibir los mensajes).
 
 **Reglas de confirmación:** aprobar una carpeta, quitarla o borrar el índice
 solo se ejecuta con una **frase escrita exacta** (`CONFIRMO INDEXAR <ruta>`,
@@ -1321,13 +1368,13 @@ La presencia se guarda en SQLite y cada transición se audita. Los plazos por
 defecto son `presence.attentive_after_seconds = 120` y
 `presence.rest_after_seconds = 600` en `settings.json`; el segundo debe ser
 mayor que el primero. `calla` reduce un nivel persistente de proactividad antes
-de entrar en descanso. En AUSENTE-TRABAJANDO Aura todavía no ejecuta una cola
-autónoma; «estoy de vuelta» tampoco inventa un informe.
+de entrar en descanso. En AUSENTE-TRABAJANDO se procesa la cola segura de la
+Fase 5; el informe detallado al regresar se completa en la Fase 6.
 
 Las cifras vigentes, el comando de medición y los resultados de liberación de
 TTS están en «Medición de recursos». El objetivo histórico de ≈42 MB aún no
 se cumple: DESCANSO midió 85.7 MB RSS. La suite del proyecto (`tests/`)
-ejecutada con su Python dio 1438 passed, 1 skipped y 184 subtests. No se
+ejecutada con su Python dio 1456 passed, 1 skipped y 192 subtests. No se
 verificaron aquí wake word ni el modo de ausencia con una cola real.
 
 ### Narración del trabajo (Fase 4)
@@ -1343,10 +1390,10 @@ si el evento trae confirmación verificada.
 La preferencia `narration.verbosity` (`silent`, `minimal`, `normal`, `chatty`;
 default `normal`) ajusta el detalle. `qué estás haciendo`, `¿en qué vas?` y
 `cómo vas` responden desde el estado de eventos en curso y pueden añadir una
-skill que está esperando confirmación; no consultan memoria conversacional ni
-inventan una cola autónoma (esa cola aún no existe). Los eventos se muestran
-en la actividad local. Fuera de ACTIVA/ATENTA Aura registra la decisión y
-envía las frases de narración a la bandeja; no las pasa al TTS. La suite
+skill que está esperando confirmación y el resumen real de la cola autónoma;
+no infieren tareas de la memoria ni inventan actividad. Los eventos se
+muestran en la actividad local. Fuera de ACTIVA/ATENTA Aura registra la
+decisión y envía las frases de narración a la bandeja; no las pasa al TTS. La suite
 focalizada de narración, eventos, skills y comandos se verifica con pruebas;
 la entrega audible en hardware real no se ha evaluado.
 

@@ -45,6 +45,29 @@ def execute(arguments: dict, context: SkillContext) -> SkillResult:
     question = str(arguments["question"]).strip()
     max_sources = int(arguments.get("max_sources", 4))
     caps = ResearchCaps(max_fetches=max(1, min(5, max_sources)))
+    budget = context.data.get("autonomous_budget")
+    if isinstance(budget, dict):
+        def bounded_int(name: str, ceiling: int, default: int) -> int:
+            value = budget.get(name, default)
+            if type(value) is not int:
+                return default
+            return max(1, min(ceiling, value))
+
+        max_seconds = budget.get("max_seconds", 70.0)
+        if (isinstance(max_seconds, (int, float))
+                and not isinstance(max_seconds, bool)):
+            seconds = max(1.0, min(70.0, float(max_seconds)))
+        else:
+            seconds = 70.0
+        caps = ResearchCaps(
+            max_steps=6,
+            max_llm_calls=bounded_int("max_llm_calls", 8, 8),
+            max_seconds=seconds,
+            max_tokens=bounded_int("max_tokens", 14000, 14000),
+            per_call_tokens=bounded_int("per_call_tokens", 700, 700),
+            max_searches=3,
+            max_fetches=max(1, min(5, max_sources)),
+        )
 
     client = _client(context)
     try:
@@ -67,7 +90,7 @@ def execute(arguments: dict, context: SkillContext) -> SkillResult:
     context.progress("milestone", "investigando con fuentes")
     researcher = DeepResearcher(registry, _executor(context, registry), client,
                                 caps=caps)
-    run = researcher.run(question)
+    run = researcher.run(question, cancel_event=context.cancel_event)
 
     if run.status == "cancelled":
         return SkillResult(False, [], "Investigación cancelada.", "cancelled")

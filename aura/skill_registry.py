@@ -550,6 +550,18 @@ class SkillExecutor:
     def reset_stop(self) -> None:
         self._stop_event.clear()
 
+    def cancel_pending(self) -> bool:
+        """Cancel only the confirmation waiting for the user."""
+        with self._lock:
+            pending = self._pending
+            self._pending = None
+        if pending is None:
+            return False
+        self._audit(pending.skill_id, pending.arguments, pending.tier,
+                    "cancelled", "not_run",
+                    request_text=pending.request_text)
+        return True
+
     def pending_status(self) -> dict[str, Any] | None:
         """Return safe metadata for the action waiting on user confirmation."""
         with self._lock:
@@ -575,7 +587,8 @@ class SkillExecutor:
                 context_data: dict[str, Any] | None = None,
                 request_text: str = "",
                 _plan_deadline: float | None = None,
-                _events_task: str | None = None) -> SkillExecution:
+                _events_task: str | None = None,
+                cancel_event: threading.Event | None = None) -> SkillExecution:
         manifest = self.registry.get(skill_id)
         self.registry.validate_arguments(skill_id, arguments)
         if self._stop_event.is_set():
@@ -634,7 +647,8 @@ class SkillExecutor:
             return outcome
         return self._execute(manifest, arguments, tier, untrusted_content,
                              context_data, _plan_deadline, request_text,
-                             events_task=_events_task)
+                             events_task=_events_task,
+                             cancel_event=cancel_event)
 
     def confirm_latest(self, text: str,
                        context_data: dict[str, Any] | None = None) -> SkillExecution:
@@ -817,10 +831,12 @@ class SkillExecutor:
                  plan_deadline: float | None = None,
                  request_text: str = "",
                  confirmed: bool = False,
-                 events_task: str | None = None) -> SkillExecution:
-        if self._stop_event.is_set():
+                 events_task: str | None = None,
+                 cancel_event: threading.Event | None = None) -> SkillExecution:
+        if self._stop_event.is_set() or (
+                cancel_event is not None and cancel_event.is_set()):
             return SkillExecution("cancelled", manifest.skill_id, "Acción cancelada.")
-        cancel_event = threading.Event()
+        cancel_event = cancel_event or threading.Event()
         owns_events = events_task is None
         task_id = self._new_event_task(manifest.skill_id) \
             if owns_events else events_task
@@ -865,7 +881,7 @@ class SkillExecutor:
         worker.start()
         deadline = time.monotonic() + timeout
         while not done.wait(min(0.05, max(0.0, deadline - time.monotonic()))):
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() or cancel_event.is_set():
                 cancel_event.set()
                 self._finish_events(owns_events, task_id, manifest.skill_id,
                                     False, started, "cancelado")
@@ -880,6 +896,11 @@ class SkillExecutor:
                 self._finish_events(owns_events, task_id, manifest.skill_id,
                                     False, started, "timeout")
                 return SkillExecution("timeout", manifest.skill_id, result.summary, result)
+        if self._stop_event.is_set() or cancel_event.is_set():
+            self._finish_events(owns_events, task_id, manifest.skill_id,
+                                False, started, "cancelado")
+            return SkillExecution(
+                "cancelled", manifest.skill_id, "Acción cancelada.")
         result = result_box[0]
         if isinstance(result, Exception):
             error = "Error interno de la habilidad."

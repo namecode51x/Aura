@@ -44,6 +44,7 @@ run_aura.py
     ├── aura/tasks.py / memory.py / db.py  datos locales y presencia persistente
     ├── aura/presence.py  estados ACTIVA/ATENTA/DESCANSO/AUSENTE-TRABAJANDO
     ├── aura/narration.py / events.py / proactive.py  narración y proactividad
+    ├── aura/work_queue.py  cola SQLite acotada para trabajo en ausencia
     └── aura/tts.py / stt.py / audio.py  voz
 ```
 
@@ -75,8 +76,14 @@ principio de la frase. El **modo Jarvis** (persona formal de mayordomo,
 | `descansa` / `ve a descansar` | entra en DESCANSO |
 | `calla` | reduce un nivel de proactividad persistente y entra en DESCANSO |
 | `habla más` / `habla menos` | ajusta proactividad y narración |
-| `ya vuelvo, trabaja` | registra AUSENTE-TRABAJANDO; aún no ejecuta tareas |
-| `estoy de vuelta` | vuelve a ACTIVA; aún no hay informe de ausencia |
+| `ya vuelvo, trabaja` | entra en AUSENTE-TRABAJANDO y habilita solo los trabajos explícitos permitidos |
+| `estoy de vuelta` | vuelve a ACTIVA y cancela el trabajo autónomo en curso; informe detallado pendiente de Fase 6 |
+| `encola skill <id> con {json}` | guarda una skill registrada; solo corre en ausencia y dentro de la allowlist |
+| `cada <n> horas encola skill <id> con {json}` | agenda recurrencia de solo lectura (1 hora–30 días) |
+| `trabajos por aprobar` | muestra las acciones que requieren revisión |
+| `aprueba trabajo <número>` | inicia la confirmación normal, solo por escrito |
+| `cancela trabajo <número>` / `para todo` | cancela un trabajo o activa el freno global persistente |
+| `reanuda cola` | quita el freno mientras Aura sigue ausente |
 | `ayuda` | lista de comandos |
 
 Las acciones que conceden permisos o tocan el índice exigen una **frase escrita
@@ -97,8 +104,9 @@ descansar también se libera el motor de voz.
 Comandos de estado: `descansa`, `ve a descansar`, `calla`, `habla menos`,
 `habla más`, `ya vuelvo, trabaja` y `estoy de vuelta`. `calla`/`habla menos`
 reducen y persisten la proactividad (rango 0–4; predeterminado 2);
-`habla más` la aumenta. AUSENTE-TRABAJANDO por ahora es solo un estado: no hay
-cola autónoma ni informe al regresar.
+`habla más` la aumenta. AUSENTE-TRABAJANDO ejecuta únicamente trabajos
+agregados por el usuario a la cola segura (Fase 5); no se activa sola por
+bloqueo o inactividad. El informe detallado al regresar pertenece a la Fase 6.
 
 Verificación focalizada: `test_presence.py` + `test_tts.py`, **23 passed y 5
 subtests**; `test_mediasess.py` + `test_media.py`, **35 passed**; `test_qbar.py`,
@@ -124,7 +132,7 @@ frente a la medición de 111.6/74.9 MB. Aun así, el objetivo histórico de
 Con `-SpeakBeforeRest`, SAPI se liberó realmente: **112.5 MB RSS / 64.8 MB
 privada** con el motor, y **100.5 / 63.7 MB** después de DESCANSO (caída RSS de
 **12.0 MB**). Los tests focalizados verifican también el descarte de un
-motor/modelo falso de 4 MB. Kokoro, wake word y cola autónoma no se verificaron
+motor/modelo falso de 4 MB. Kokoro, wake word y una ejecución real de trabajo autónomo no se verificaron
 en vivo.
 
 ### 3.2 Contexto local y privacidad de pantalla — Fase 2
@@ -247,11 +255,13 @@ incluye pasos completados y `silent` conserva los eventos en actividad sin
 voz. Los finales ya emitidos por voz (`facts.spoken`) no se repiten.
 
 La pregunta `qué estás haciendo` / `cómo vas` usa el estado actual mantenido
-por los eventos, duración y pasos observados. También consulta
+por los eventos, duración y pasos observados; añade el conteo real de la cola
+persistente (en espera, en curso y por aprobar). También consulta
 `SkillExecutor.pending_status()` para informar una confirmación pendiente,
 sin exponer argumentos ni afirmar que la acción ya se ejecutó. No existe aún
-una cola autónoma (Fase 5); cuando no hay evento activo ni confirmación,
-responde explícitamente que no hay trabajo corriendo.
+una narración de avance en voz del trabajo mientras Aura está ausente; cuando
+no hay evento activo ni confirmación, responde explícitamente que no hay
+trabajo corriendo.
 
 El gate de presencia está al final de la ruta de voz: en ACTIVA/ATENTA la
 narración se encola en TTS; fuera de esos estados se escribe una entrada de log
@@ -260,9 +270,11 @@ disponible, queda registrada y la auditoría indica `logged` en vez de afirmar
 que se habló. El feed de eventos local sigue recibiendo los hitos en ambos
 casos. Los tests con reloj y bandeja simulados verifican inicio diferido,
 límites, veracidad, estado real y ausencia de TTS fuera de presencia; no se
-probó voz física ni notificaciones de Windows en vivo. Los tests focalizados
-dan **84 passed y 9 subtests**; la suite completa da **1438 passed, 1
-skipped y 184 subtests**, con dos avisos de deprecación (`aifc`, `audioop`).
+probó voz física ni notificaciones de Windows en vivo. En la verificación de
+Fase 4, los tests focalizados dieron **84 passed y 9 subtests**; la suite
+completa dio **1438 passed, 1 skipped y 184 subtests**, con dos avisos de
+deprecación (`aifc`, `audioop`). La última suite está reportada en la sección
+3.5.
 
 La medición de reposo de 10 s (tras 10 s de calentamiento; overlay, voz en
 espera y proactividad apagados) dio:
@@ -276,6 +288,68 @@ espera y proactividad apagados) dio:
 
 El objetivo histórico de ≈42 MB en DESCANSO sigue sin cumplirse; la muestra
 es de reposo, no de una ejecución con trabajo activo.
+
+### 3.5 Cola de trabajo autónomo seguro — Fase 5
+
+`aura/work_queue.py` extiende el SQLite, el registro de skills y el
+`SkillExecutor` existentes; no hay shell arbitraria ni ejecución de código
+externo. La cola persiste prioridades, recurrencia, presupuestos, reintentos,
+historial de ejecuciones y pausa de emergencia. Solo se procesa en
+AUSENTE-TRABAJANDO, después de que el usuario haya agregado el trabajo.
+Bloquear la pantalla o estar inactivo no inicia la cola.
+
+La allowlist de trabajo sin supervisión es
+`deep_research`, `knowledge_search`, `knowledge_folders`, `system_info`,
+`web_search` y `web_fetch`; incluso estas se vuelven a validar contra el riesgo
+y la confirmación declarados en su manifiesto. Skills fuera de la allowlist,
+riesgo 2–3 y cualquier skill que exija confirmación se guardan en la bandeja y
+no se ejecutan mientras el usuario está ausente. Al regresar se pueden
+revisar con `aprueba trabajo <número>` por escrito; el `SkillExecutor` vuelve a
+aplicar el esquema, riesgo y confirmación, incluida la frase exacta de riesgo
+3. Las confirmaciones por voz no se aceptan.
+
+Valores por defecto/topes: 4 ejecuciones por hora, 12 por día, 100 trabajos
+activos, máximo 3 intentos y recurrencias de 1 hora a 30 días. `deep_research`
+tiene hasta 8 llamadas LLM, 14.000 tokens, 700 tokens por llamada y 70 s; las
+demás skills permitidas no usan el LLM y admiten una llamada por ejecución.
+429 espera una hora; los demás errores usan espera exponencial acotada. Las
+tareas interrumpidas de riesgo 0 se reencolan; las de riesgo mayor regresan a
+revisión. Reanudar requiere estar en ausencia y escribir `reanuda cola`.
+`autonomous_work.keep_awake=false`; si se activa, solo solicita mantener el
+equipo despierto con corriente AC y libera el estado al finalizar. `para todo`
+y el atajo de emergencia cancelan el trabajo en curso y dejan la pausa
+persistida.
+
+Comandos de la cola: `encola skill <id> con {json}`, `cada <n> horas encola
+skill <id> con {json}`, `trabajos por aprobar`, `aprueba trabajo <número>`,
+`cancela trabajo <número>`, `reanuda cola`, `para todo`, `ya vuelvo, trabaja`
+y `estoy de vuelta`. Una investigación activa propaga la cancelación desde la
+cola al bucle anidado de agente y executor; al regresar no continúa iniciando
+pasos nuevos después de recibir la respuesta del modelo en curso.
+
+**Verificación de Fase 5:** pruebas focalizadas: **142 passed y 83 subtests**;
+suite `tests/`: **1456 passed, 1 skipped y 192 subtests**, con dos warnings de
+deprecación (`aifc`, `audioop`). Incluye simulación de reinicio, límites,
+riesgo, kill switch, entrada maliciosa como dato y cancelación de investigación.
+No se ejecutó una tarea autónoma contra servicios reales ni se verificó en
+vivo la API de Groq o `SetThreadExecutionState`.
+
+Medición aislada en Windows con `scripts\measure_idle.ps1`, 35 s de
+calentamiento y 15 s de muestra; no había trabajo en ejecución:
+
+| Estado | RSS | Memoria privada | CPU (un núcleo) |
+|---|---:|---:|---:|
+| ACTIVA | 85.9 MB | 51.5 MB | 0 % |
+| ATENTA | 85.9 MB | 51.7 MB | 0 % |
+| DESCANSO | 85.7 MB | 51.6 MB | 0 % |
+| AUSENTE-TRABAJANDO | 86.1 MB | 52.5 MB | 0 % |
+
+DESCANSO aún supera el objetivo de ≈42 MB; estas muestras solo miden
+reposo, no consumo con trabajo activo. El resumen de regreso detallado de la
+cola corresponde a Fase 6 y está pendiente. Las notificaciones al celular no
+se implementaron: Telegram requiere bot/token y envía el resumen a ese
+servicio; ntfy requiere seleccionar servidor, y uno público podría recibir los
+mensajes. Cualquier opción queda apagada hasta elección explícita.
 
 ---
 

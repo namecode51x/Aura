@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from aura import websearch
-from aura.research import DeepResearcher, ResearchCaps
+from aura.research import DeepResearcher, ResearchCaps, Source
 from aura.skill_registry import SkillExecutor, SkillRegistry
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,12 +107,13 @@ class _SpyExecutor:
         self.requested = []
 
     def request(self, skill_id, arguments, *, untrusted_content=False,
-                context_data=None, request_text=""):
+                context_data=None, request_text="", cancel_event=None):
         self.requested.append(skill_id)
         return self._inner.request(skill_id, arguments,
                                    untrusted_content=untrusted_content,
                                    context_data=context_data,
-                                   request_text=request_text)
+                                   request_text=request_text,
+                                   cancel_event=cancel_event)
 
     @property
     def _stop_event(self):
@@ -381,6 +382,68 @@ class DeepResearchSkillTests(_Base):
         self.assertFalse(result.success)
         self.assertEqual(result.error, "sin_fuentes")
         self.assertIn("No pude leer ninguna fuente", result.summary)
+
+    def test_autonomous_budget_is_clamped_to_hard_research_limits(self):
+        from types import SimpleNamespace
+
+        module = self._module()
+        observed = []
+
+        class FakeResearcher:
+            def __init__(self, _registry, _executor, _client, *, caps):
+                observed.append(caps)
+
+            def run(self, _question, *, cancel_event=None):
+                return SimpleNamespace(
+                    status="complete", sources=[Source(PAGE_ONE, "Fuente")],
+                    verified=True, answer="Respuesta verificada.",
+                    unverified_citations=[], error="")
+
+        context = self._context(FakeClient([]))
+        context.data["autonomous_budget"] = {
+            "max_llm_calls": 100,
+            "max_tokens": 50000,
+            "max_seconds": 999,
+            "per_call_tokens": 999,
+        }
+        with patch.object(module, "DeepResearcher", FakeResearcher):
+            result = module.execute({"question": "tema"}, context)
+
+        self.assertTrue(result.success)
+        self.assertEqual(observed[0].max_llm_calls, 8)
+        self.assertEqual(observed[0].max_tokens, 14000)
+        self.assertEqual(observed[0].max_seconds, 70)
+        self.assertEqual(observed[0].per_call_tokens, 700)
+
+    def test_cancellation_after_model_response_prevents_next_tool_step(self):
+        import threading
+
+        class BlockingClient:
+            def __init__(self):
+                self.started = threading.Event()
+                self.release = threading.Event()
+
+            def chat_with_tools(self, *_args, **_kwargs):
+                self.started.set()
+                self.release.wait(1)
+                return call("web_search", {"query": "tema"})
+
+        client = BlockingClient()
+        cancel = threading.Event()
+        researcher = DeepResearcher(
+            self.registry, self.executor, client, caps=ResearchCaps())
+        results = []
+        worker = threading.Thread(target=lambda: results.append(
+            researcher.run("tema", cancel_event=cancel)))
+        worker.start()
+        self.assertTrue(client.started.wait(1))
+        cancel.set()
+        client.release.set()
+        worker.join(1)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(results[0].status, "cancelled")
+        self.assertEqual(self.search_calls, [])
 
 
 if __name__ == "__main__":

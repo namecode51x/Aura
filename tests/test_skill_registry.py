@@ -201,6 +201,13 @@ class SkillRegistryTests(unittest.TestCase):
         executor.reset_stop()
         self.assertEqual(executor.request("system_info", {}).status, "completed")
 
+    def test_cancel_pending_does_not_stop_later_registered_skill_requests(self):
+        executor = SkillExecutor(SkillRegistry([BUILTIN_SKILLS]))
+        executor.request("system_info", {}, untrusted_content=True)
+        self.assertTrue(executor.cancel_pending())
+        self.assertEqual(executor.confirm_latest("sí").status, "no_pending")
+        self.assertEqual(executor.request("system_info", {}).status, "completed")
+
     def test_audit_redacts_sensitive_fields_and_provider_tokens(self):
         events = []
         with tempfile.TemporaryDirectory() as tmp:
@@ -246,6 +253,32 @@ class SkillRegistryTests(unittest.TestCase):
             outcome = SkillExecutor(registry).request("sample", {"value": "x"})
             self.assertEqual(outcome.status, "timeout")
             self.assertTrue(cancelled.wait(1))
+
+    def test_caller_cancel_event_stops_a_running_skill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = _registry_with_skill(Path(tmp), tier=0)
+            started = threading.Event()
+            cancel = threading.Event()
+            outcomes = []
+
+            def slow(args, context):
+                started.set()
+                context.cancel_event.wait(1)
+                return _success()
+
+            registry._modules["sample"] = _fake_module(execute=slow)
+            executor = SkillExecutor(registry)
+            worker = threading.Thread(target=lambda: outcomes.append(
+                executor.request("sample", {"value": "x"},
+                                 cancel_event=cancel)))
+            worker.start()
+            self.assertTrue(started.wait(1))
+            cancel.set()
+            worker.join(1)
+
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(outcomes[0].status, "cancelled")
+            self.assertTrue(cancel.is_set())
 
     def test_unverified_result_stops_plan_and_is_not_reported_as_completed(self):
         with tempfile.TemporaryDirectory() as tmp:

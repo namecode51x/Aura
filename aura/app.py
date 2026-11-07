@@ -41,7 +41,7 @@ from aura import config, db, dates_es, events as events_mod, hotkey, launcher, \
     spotify_play as spotify_play_mod, spotify_uia as spotify_uia_mod, \
     persona, secrets as secrets_mod, singleinstance, \
     profile as profile_mod, stt as stt_mod, startup as startup_mod, tasks, tts, tray, \
-    updater as updater_mod, workmode
+    updater as updater_mod, workmode, work_queue as work_queue_mod
 from aura import commands as aura_commands
 from aura.version import VERSION
 from aura.window import NullWindow
@@ -307,6 +307,7 @@ class AuraApp:
         # Confirmación pendiente de una skill; solo acepta una respuesta
         # afirmativa/negativa mientras esta acción concreta siga pendiente.
         self._pending_skill_confirm = None
+        self._pending_work_approval_id: int | None = None
         self._aura_runtime_obj = None
         self._twitch_monitor_obj = None
         self._twitch_monitor_lock = threading.Lock()
@@ -404,6 +405,16 @@ class AuraApp:
         except Exception:              # a broken manifest must not block boot
             self.log.warning("skill registry unavailable", exc_info=True)
             self.skill_executor = None
+        self.autonomous_work_queue = None
+        if self.skill_executor is not None:
+            try:
+                self.autonomous_work_queue = \
+                    work_queue_mod.AutonomousWorkQueue(
+                        self.db, self.skill_executor, settings=self.settings,
+                        context_provider=self._skill_context,
+                        audit=self._audit)
+            except Exception:
+                self.log.exception("autonomous work queue unavailable")
         self.db.audit("app_start", "version=" + VERSION)
         # Biblioteca de playlists de Spotify (misma DB) + semilla sin
         # duplicar: el usuario puede anadir las suyas con un comando.
@@ -1114,6 +1125,9 @@ class AuraApp:
         try:
             self.narrator.close()
             self.proactive.stop(clear_queue=False)
+            work_queue = getattr(self, "autonomous_work_queue", None)
+            if work_queue is not None:
+                work_queue.shutdown()
             presence_controller = getattr(self, "presence_controller", None)
             if presence_controller is not None:
                 presence_controller.close()
@@ -1496,6 +1510,10 @@ class AuraApp:
         self._apply_presence_state(current, reason=reason)
 
     def _apply_presence_state(self, current, *, reason: str = "startup") -> None:
+        work_queue = getattr(self, "autonomous_work_queue", None)
+        if work_queue is not None:
+            work_queue.set_away(
+                current.mode is presence_mod.PresenceMode.AWAY_WORKING)
         if current.mode in (
                 presence_mod.PresenceMode.RESTING,
                 presence_mod.PresenceMode.AWAY_WORKING):
@@ -2435,6 +2453,16 @@ class AuraApp:
             return False
         if time.monotonic() >= pending[1]:
             self._pending_skill_confirm = None
+            approval_id = getattr(self, "_pending_work_approval_id", None)
+            if approval_id is not None:
+                try:
+                    self._skill_executor().cancel_pending()
+                    self.autonomous_work_queue.finish_approval(
+                        approval_id, "expired")
+                except Exception:
+                    self.log.exception(
+                        "could not expire autonomous approval")
+                self._pending_work_approval_id = None
             return False
         if voice:
             self._chat_message(
@@ -2457,6 +2485,16 @@ class AuraApp:
                 name="aura-skill-confirm", daemon=True).start()
             return True
         self._pending_skill_confirm = None
+        approval_id = getattr(self, "_pending_work_approval_id", None)
+        if approval_id is not None:
+            try:
+                self._skill_executor().cancel_pending()
+                self.autonomous_work_queue.finish_approval(
+                    approval_id, "rejected")
+            except Exception:
+                self.log.exception(
+                    "could not return interrupted approval to its inbox")
+            self._pending_work_approval_id = None
         return False
 
     def _start_memory_skill(self, skill_id: str, arguments: dict,
@@ -3155,12 +3193,20 @@ class AuraApp:
         self.tts.stop()
         self.narrator.stop()
         self.proactive.emergency_stop()
+        work_queue = getattr(self, "autonomous_work_queue", None)
+        if work_queue is not None:
+            work_queue.emergency_stop()
+        else:
+            executor = getattr(self, "skill_executor", None)
+            if executor is not None:
+                executor.emergency_stop()
         self._bar_thinking(False)
         self._set_tray_dnd(self.proactive.dnd_active())
         self._audit("emergency_stop", "narration+proactive")
         self._chat_message("system", "Listo, paré todo.", speak=False)
 
-    def _handle_assist_command(self, command: "router.Command") -> bool:
+    def _handle_assist_command(self, command: "router.Command",
+                               voice: bool = False) -> bool:
         """Narration/proactive controls (kept out of the big intent chain)."""
         intent = command.intent
         if intent == "presence_rest":
@@ -3193,8 +3239,9 @@ class AuraApp:
             controller.work_while_away()
             self._chat_message(
                 "aura",
-                "Quedo en AUSENTE-TRABAJANDO, pero la ejecución autónoma "
-                "aún no está implementada. No iniciaré tareas.",
+                "Quedo en AUSENTE-TRABAJANDO. Solo ejecutaré tareas que "
+                "pusiste en la cola y sean de riesgo 0 o 1; lo demás "
+                "espera tu aprobación escrita.",
                 speak=False)
             return True
         if intent == "presence_return":
@@ -3207,8 +3254,8 @@ class AuraApp:
             controller.return_to_user()
             self._chat_message(
                 "aura",
-                "Ya estás de vuelta. El informe de ausencia llegará en la "
-                "Fase 6; todavía no hay trabajo autónomo que resumir.",
+                "Ya estás de vuelta. Detuve el trabajo autónomo; el informe "
+                "detallado de la ausencia llegará en la Fase 6.",
                 speak=False)
             return True
         if intent == "stop_all":
@@ -3216,6 +3263,9 @@ class AuraApp:
             return True
         if intent == "work_status":
             summary = self.narrator.status_summary()
+            queue = getattr(self, "autonomous_work_queue", None)
+            if queue is not None:
+                summary += " " + queue.status_summary()
             executor = getattr(self, "skill_executor", None)
             pending = (executor.pending_status()
                        if executor is not None else None)
@@ -3223,12 +3273,153 @@ class AuraApp:
                 waiting = (
                     f"Estoy esperando tu confirmación para "
                     f"{pending['skill_name']}; todavía no la ejecuté.")
-                if summary.startswith(
-                        "Ahora mismo no tengo ningún trabajo corriendo."):
-                    summary = waiting
-                else:
-                    summary = f"{summary} {waiting}"
+                summary = f"{summary} {waiting}"
             self._chat_message("aura", summary, speak=True)
+            return True
+        if intent == "queue_skill":
+            queue = getattr(self, "autonomous_work_queue", None)
+            if queue is None:
+                self._chat_message(
+                    "aura", "La cola de trabajo no está disponible; no "
+                    "guardé la tarea.", speak=True)
+                return True
+            try:
+                arguments = json.loads(command.slots["arguments_json"])
+                if not isinstance(arguments, dict):
+                    raise ValueError("Los argumentos deben ser un objeto JSON.")
+                job = queue.enqueue(
+                    command.arg, arguments,
+                    priority=command.slots.get("priority", 0),
+                    repeat_seconds=command.slots.get("repeat_seconds"))
+            except (ValueError, KeyError, TypeError,
+                    skill_registry.SkillValidationError) as exc:
+                self._chat_message(
+                    "aura", f"No agregué la tarea a la cola: {exc}",
+                    speak=True)
+                return True
+            if job.status == "awaiting_approval":
+                reason = f" Motivo: {job.last_error}." if job.last_error else ""
+                message = (
+                    f"Guardé el trabajo #{job.job_id} en la bandeja de "
+                    f"aprobación. No se ejecutó. Acción preparada: "
+                    f"{job.action_summary}.{reason}")
+            else:
+                message = (
+                    f"Guardé el trabajo #{job.job_id} en la cola. Solo se "
+                    "ejecutará cuando Aura esté en AUSENTE-TRABAJANDO.")
+            self._chat_message("aura", message, speak=False)
+            return True
+        if intent == "approval_inbox":
+            queue = getattr(self, "autonomous_work_queue", None)
+            if queue is None:
+                self._chat_message(
+                    "aura", "La cola de trabajo no está disponible.",
+                    speak=True)
+                return True
+            jobs = queue.approval_inbox()
+            if not jobs:
+                self._chat_message(
+                    "aura", "La bandeja de aprobación está vacía.",
+                    speak=True)
+                return True
+            lines = [
+                f"#{job.job_id} · {job.action_summary} "
+                f"(riesgo {job.risk_level}; {job.last_error or 'espera aprobación'})"
+                for job in jobs
+            ]
+            self._chat_message(
+                "aura", "Bandeja de aprobación:\n" + "\n".join(lines)
+                + "\nEscribe «aprueba trabajo <número>» para revisar la "
+                "confirmación normal de la skill.",
+                speak=False)
+            return True
+        if intent == "approve_job":
+            if voice:
+                self._chat_message(
+                    "aura", "Aprobar trabajo requiere confirmación escrita "
+                    "en el chat.", speak=False)
+                return True
+            queue = getattr(self, "autonomous_work_queue", None)
+            if queue is None:
+                self._chat_message("aura", "La cola de trabajo no está disponible.")
+                return True
+            executor = self._skill_executor()
+            if executor.pending_status() is not None:
+                self._chat_message(
+                    "aura", "Termina o cancela primero la confirmación que "
+                    "ya está pendiente.")
+                return True
+            try:
+                job = queue.begin_approval(int(command.arg))
+                executor.reset_stop()
+                outcome = executor.request(
+                    job.skill_id, job.arguments,
+                    context_data=self._skill_context(),
+                    request_text=f"aprobación escrita del trabajo #{job.job_id}")
+                if outcome.status == "confirmation_required":
+                    self._pending_work_approval_id = job.job_id
+                    self._pending_skill_confirm = (
+                        job.skill_id, time.monotonic() + 45.0,
+                        outcome.risk_level, outcome.confirmation_phrase, False)
+                    reply = outcome.summary
+                    if outcome.confirmation_phrase:
+                        reply += ("\nEscribe «sí» para continuar y después, "
+                                  "exactamente: "
+                                  f"{outcome.confirmation_phrase}")
+                    else:
+                        reply += (
+                            "\nEscribe «sí» para confirmar o «no» para "
+                            "cancelar.")
+                    reply += " No se aceptan confirmaciones por voz."
+                    self._chat_message("aura", reply, speak=False)
+                else:
+                    summary = (outcome.result.summary
+                               if outcome.result is not None
+                               else outcome.summary)
+                    queue.finish_approval(
+                        job.job_id, outcome.status, summary)
+                    reply, spoken = self._format_skill_outcome(outcome)
+                    self._chat_message("aura", reply, say_text=spoken or None)
+            except (ValueError, KeyError,
+                    skill_registry.SkillValidationError) as exc:
+                self._chat_message("aura", f"No pude aprobar ese trabajo: {exc}")
+            except Exception:
+                self.log.exception("approval from autonomous queue failed")
+                self._chat_message(
+                    "aura", "No pude tramitar la aprobación. El trabajo no "
+                    "se ejecutó automáticamente.")
+            return True
+        if intent == "cancel_job":
+            queue = getattr(self, "autonomous_work_queue", None)
+            if queue is None:
+                self._chat_message("aura", "La cola de trabajo no está disponible.")
+                return True
+            try:
+                job_id = int(command.arg)
+                job = queue.cancel(job_id)
+                if getattr(self, "_pending_work_approval_id", None) == job_id:
+                    self._pending_work_approval_id = None
+                    self._pending_skill_confirm = None
+                self._chat_message(
+                    "aura", f"Trabajo #{job.job_id}: {job.status}.",
+                    speak=True)
+            except (ValueError, TypeError) as exc:
+                self._chat_message("aura", str(exc), speak=True)
+            return True
+        if intent == "resume_queue":
+            queue = getattr(self, "autonomous_work_queue", None)
+            if queue is None:
+                self._chat_message("aura", "La cola de trabajo no está disponible.")
+                return True
+            if not queue.resume():
+                self._chat_message(
+                    "aura", "Para reanudarla, primero entra en "
+                    "AUSENTE-TRABAJANDO con «ya vuelvo, trabaja».",
+                    speak=True)
+                return True
+            self._chat_message(
+                "aura", "Cola reanudada dentro de sus límites de seguridad.",
+                speak=True)
             return True
         if intent == "proactive_test":
             enabled = bool((self.settings.get("proactive") or {}).get("enabled"))
@@ -3312,7 +3503,7 @@ class AuraApp:
         return False
 
     def _execute(self, command: router.Command, voice: bool = False) -> None:
-        if self._handle_assist_command(command):
+        if self._handle_assist_command(command, voice):
             return
         intent = command.intent
         file_intents = {
@@ -8048,6 +8239,8 @@ class AuraApp:
     def _resolve_skill_confirm(self, text: str,
                                pending_skill_id: str | None = None) -> None:
         self._bar_thinking(True)
+        approval_id = getattr(self, "_pending_work_approval_id", None)
+        outcome = None
         try:
             executor = self._skill_executor()
             if (pending_skill_id == "powershell_run"
@@ -8070,8 +8263,29 @@ class AuraApp:
                     spoken = "Falta el segundo paso de confirmación escrita."
                 else:
                     reply, spoken = self._format_skill_outcome(outcome)
+            if (approval_id is not None
+                    and outcome.status != "confirmation_required"):
+                queue = getattr(self, "autonomous_work_queue", None)
+                if queue is not None:
+                    result_summary = (outcome.result.summary
+                                      if outcome.result is not None
+                                      else outcome.summary)
+                    queue.finish_approval(
+                        approval_id, outcome.status, result_summary)
+                self._pending_work_approval_id = None
         except Exception:
             self.log.warning("confirmación de skill falló", exc_info=True)
+            if approval_id is not None:
+                queue = getattr(self, "autonomous_work_queue", None)
+                if queue is not None:
+                    try:
+                        queue.finish_approval(
+                            approval_id, "failed",
+                            "No pude completar la confirmación.")
+                    except Exception:
+                        self.log.exception(
+                            "could not update approved work item")
+                self._pending_work_approval_id = None
             reply, spoken = ("No pude confirmar esa acción; el detalle quedó "
                              "en el registro.", "No pude confirmar eso.")
         finally:

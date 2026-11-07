@@ -194,6 +194,17 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "attentive_after_seconds": 120.0,
         "rest_after_seconds": 600.0,
     },
+    # La cola solo usa tareas que el usuario agregó y solo se procesa en
+    # AUSENTE-TRABAJANDO. Los límites son techos duros del ejecutor.
+    "autonomous_work": {
+        "enabled": True,
+        "max_hourly_runs": 4,
+        "max_daily_runs": 12,
+        "max_task_seconds": 70.0,
+        "max_llm_calls": 8,
+        "max_tokens": 14000,
+        "keep_awake": False,
+    },
     # ---- voz proactiva (Parte B): APAGADA hasta que el usuario la active ----
     # Ningun disparador corre con esto en false. Ver aura/proactive.py.
     "proactive": {

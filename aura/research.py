@@ -18,6 +18,7 @@ Cómo garantiza honestidad:
 from __future__ import annotations
 
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -136,7 +137,8 @@ class _CappedExecutor:
     def request(self, skill_id: str, arguments: dict, *,
                 untrusted_content: bool = False,
                 context_data: dict | None = None,
-                request_text: str = "") -> SkillExecution:
+                request_text: str = "",
+                cancel_event: threading.Event | None = None) -> SkillExecution:
         # Barrera dura: solo las dos skills de LECTURA existen para el modelo
         # en este modo. Cualquier otra skill registrada (escritura, apps,
         # archivos, permisos) se RECHAZA aquí, antes de tocar el ejecutor
@@ -171,7 +173,8 @@ class _CappedExecutor:
                 self.fetches += 1
         outcome = self._executor.request(
             skill_id, arguments, untrusted_content=untrusted_content,
-            context_data=context_data, request_text=request_text)
+            context_data=context_data, request_text=request_text,
+            cancel_event=cancel_event)
         if (skill_id == "web_fetch" and outcome.status == "completed"
                 and outcome.result is not None and outcome.result.success):
             try:
@@ -199,7 +202,8 @@ class DeepResearcher:
         self.caps = caps or ResearchCaps()
         self._audit = audit
 
-    def run(self, question: str) -> ResearchRun:
+    def run(self, question: str, *,
+            cancel_event: threading.Event | None = None) -> ResearchRun:
         started = time.monotonic()
         question = (question or "").strip()
         if not question:
@@ -218,7 +222,7 @@ class DeepResearcher:
         agent_run: AgentRun = loop.run(
             self._task_text(question), list(RESEARCH_SKILLS),
             untrusted_content=False, instructions=RESEARCH_INSTRUCTIONS,
-            tolerate_failures=True)
+            tolerate_failures=True, cancel_event=cancel_event)
 
         run = ResearchRun(
             status="failed",
@@ -252,9 +256,17 @@ class DeepResearcher:
             # El bucle se quedó sin pasos/tiempo pero sí hay fuentes leídas:
             # un ÚNICO cierre sin herramientas redacta con ese material. Si el
             # modelo no responde, se entrega un resumen determinista.
+            if cancel_event is not None and cancel_event.is_set():
+                run.status = "cancelled"
+                run.error = "Investigación cancelada."
+                return run
             remaining = self.caps.max_seconds - (time.monotonic() - started)
             composed, calls = self._compose(question, run.sources,
                                             max(6.0, min(20.0, remaining)))
+            if cancel_event is not None and cancel_event.is_set():
+                run.status = "cancelled"
+                run.error = "Investigación cancelada."
+                return run
             run.llm_calls += calls
             if composed:
                 clean, unverified = self._strip_unverified(

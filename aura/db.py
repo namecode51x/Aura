@@ -173,6 +173,49 @@ CREATE TABLE IF NOT EXISTS tasks (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, updated_at);
 
+CREATE TABLE IF NOT EXISTS autonomous_jobs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    skill_id        TEXT NOT NULL,
+    arguments_json  TEXT NOT NULL,
+    action_summary  TEXT NOT NULL,
+    risk_level      INTEGER NOT NULL,
+    priority        INTEGER NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL,
+    budget_json     TEXT NOT NULL,
+    repeat_seconds  INTEGER,
+    next_run_at     REAL NOT NULL,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    run_count       INTEGER NOT NULL DEFAULT 0,
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL,
+    started_at      REAL,
+    completed_at    REAL,
+    last_error      TEXT NOT NULL DEFAULT '',
+    result_summary  TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_autonomous_jobs_ready
+    ON autonomous_jobs(status, next_run_at, priority DESC, created_at);
+
+CREATE TABLE IF NOT EXISTS autonomous_job_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id      INTEGER NOT NULL,
+    started_at  REAL NOT NULL,
+    completed_at REAL,
+    status      TEXT NOT NULL,
+    error_code  TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY(job_id) REFERENCES autonomous_jobs(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_autonomous_job_runs_started
+    ON autonomous_job_runs(started_at DESC);
+
+CREATE TABLE IF NOT EXISTS autonomous_work_control (
+    singleton   INTEGER PRIMARY KEY CHECK (singleton = 1),
+    paused      INTEGER NOT NULL DEFAULT 0,
+    changed_at  REAL NOT NULL
+);
+
 -- Memoria de contenido compartido (fase "indice local de integraciones"):
 -- NOTION completo (paginas leidas con su texto plano) y TICKTICK (tareas de
 -- TODAS las listas). Con esto Aura responde lo que dice tu workspace SIN
