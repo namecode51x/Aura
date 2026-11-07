@@ -7,6 +7,7 @@ param(
     [ValidateRange(0, 180)]
     [int]$WarmupSeconds = 10,
     [switch]$DisablePresence,
+    [switch]$EnableOverlay,
     [switch]$SpeakBeforeRest
 )
 
@@ -67,24 +68,51 @@ function Measure-Process([string]$Label, [string]$State) {
             throw "Se esperaba $State, pero SQLite informa $actualState."
         }
     }
-    $process = Get-Process -Id $auraPid -ErrorAction Stop
-    $process.Refresh()
-    $cpuStart = $process.TotalProcessorTime.TotalMilliseconds
+    $processes = @((Get-Process -Id $auraPid -ErrorAction Stop))
+    if ($EnableOverlay) {
+        $overlayProcess = Get-CimInstance Win32_Process -Filter (
+            "ParentProcessId = $auraPid") |
+            Where-Object { $_.CommandLine -match "aura\.overlay_visualizer" } |
+            Select-Object -First 1
+        if ($null -eq $overlayProcess) {
+            throw "No se encontró el proceso del overlay para medir."
+        }
+        $processes += Get-Process -Id $overlayProcess.ProcessId `
+            -ErrorAction Stop
+    }
+    foreach ($process in $processes) {
+        $process.Refresh()
+    }
+    $cpuStart = 0.0
+    foreach ($process in $processes) {
+        $cpuStart += $process.TotalProcessorTime.TotalMilliseconds
+    }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep -Seconds $Seconds
-    $process.Refresh()
-    $cpuMs = $process.TotalProcessorTime.TotalMilliseconds - $cpuStart
+    foreach ($process in $processes) {
+        $process.Refresh()
+    }
+    $cpuEnd = 0.0
+    $rssBytes = 0.0
+    $privateBytes = 0.0
+    foreach ($process in $processes) {
+        $cpuEnd += $process.TotalProcessorTime.TotalMilliseconds
+        $rssBytes += $process.WorkingSet64
+        $privateBytes += $process.PrivateMemorySize64
+    }
+    $cpuMs = $cpuEnd - $cpuStart
     $cpuPercent = [math]::Round(
         100.0 * $cpuMs / $watch.Elapsed.TotalMilliseconds, 2)
-    $rss = [math]::Round($process.WorkingSet64 / 1MB, 1)
-    $private = [math]::Round($process.PrivateMemorySize64 / 1MB, 1)
+    $rss = [math]::Round($rssBytes / 1MB, 1)
+    $private = [math]::Round($privateBytes / 1MB, 1)
     if ($PresenceEnabled) {
         $actualState = Get-PresenceState
         if ($actualState -ne $State) {
             throw "El estado cambió durante la muestra: $actualState."
         }
     }
-    Write-Host "$Label PID=$auraPid STATE=$State WINDOW_S=$([math]::Round($watch.Elapsed.TotalSeconds, 1)) RSS_MB=$rss PRIVATE_MB=$private CPU_PCT_ONE_CORE=$cpuPercent"
+    $measuredPids = ($processes | ForEach-Object { $_.Id }) -join ","
+    Write-Host "$Label PIDS=$measuredPids STATE=$State WINDOW_S=$([math]::Round($watch.Elapsed.TotalSeconds, 1)) RSS_MB=$rss PRIVATE_MB=$private CPU_PCT_ONE_CORE=$cpuPercent"
     return [pscustomobject]@{
         Label = $Label
         RssMB = $rss
@@ -99,7 +127,7 @@ try {
         hotkey = "Ctrl+Alt+Shift+F12"
         voice_input_mode = "off"
         wake_word_enabled = $false
-        overlay_enabled = $false
+        overlay_enabled = [bool]$EnableOverlay
         connection_wave_enabled = $false
         tts_warmup = $false
         tts_engine = $(if ($SpeakBeforeRest) { "sapi" } else { "edge" })

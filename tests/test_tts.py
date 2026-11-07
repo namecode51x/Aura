@@ -133,6 +133,16 @@ class SpeechWorkerTests(unittest.TestCase):
             worker.configure_overlay(overlay_color="#4D9DE0")
         publisher.config.assert_called_once_with(overlay_color="#4D9DE0")
 
+    def test_presence_state_is_published_to_the_existing_overlay_feed(self):
+        worker = self._worker(self.make_engine(), [])
+        publisher = mock.Mock()
+        with mock.patch("aura.audio_analyzer.LevelPublisher",
+                        return_value=publisher):
+            worker.set_overlay_presence("resting")
+            worker.set_overlay_presence("working")
+        publisher.presence.assert_has_calls([
+            mock.call("resting"), mock.call("working")])
+
     def test_speaks_and_configures_spanish_voice(self):
         engine = self.make_engine()
         statuses: list = []

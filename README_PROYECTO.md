@@ -396,6 +396,50 @@ Medición aislada con `scripts\measure_idle.ps1` (35 s de calentamiento,
 Son mediciones de reposo; no miden RAM/CPU durante una skill activa. El
 objetivo histórico de ≈42 MB en DESCANSO sigue sin cumplirse.
 
+### 3.7 Continuidad y presencia visual — Fase 7
+
+El mismo overlay de voz recibe el estado persistido de presencia por su canal
+UDP local. ACTIVA/ATENTA muestra un halo compacto, DESCANSO uno atenuado,
+AUSENTE-TRABAJANDO un arco animado, y mientras Aura habla se mantiene la
+visualización de audio ya existente. La posición configurada para el overlay
+se conserva. Los halos estáticos no arrancan el timer de dibujo; al ocultar el
+overlay se detienen los timers de animación y de orden superior. El timer de
+verificación del proceso padre sigue activo como antes.
+
+El informe de regreso usa la cola persistida para recordar una sola tarea
+pendiente real, incluyendo su estado y un tema breve que ya estaba en sus
+argumentos. Ese texto se muestra como dato citado, no se envía al LLM y nunca
+se vuelve a ejecutar automáticamente. La voz dice si quedó trabajo pendiente,
+sin leer instrucciones ni argumentos. No se fabrican recuerdos de tareas
+terminadas; las ejecuciones y estados citados provienen de SQLite.
+
+La respuesta negativa al ofrecimiento de ayuda lleva a ATENTA y luego al
+DESCANSO normal. Aura obedece `calla`/`descansa` y no usa culpa, apego,
+simulación de emociones ni insistencia para retener la conversación. La
+prueba Qt del overlay corre offscreen: estado, timer y transición se probaron,
+pero el aspecto visual no se ha verificado en pantalla física.
+
+**Verificación Fase 7:** pruebas focalizadas de overlay, TTS, continuidad y
+presencia: **87 passed y 2 subtests**. La suite `tests/` terminó con **1468
+passed, 1 skipped y 1 failed**; el fallo recurrente y ajeno a esta fase es
+`tests/test_piper_provider.py::SanitizeConfigTests::test_old_enum_string_gets_fixed_with_backup`.
+No se modificó ese test ni su productor.
+
+Medición de reposo con `scripts\measure_idle.ps1 -EnableOverlay` (35 s de
+calentamiento, 15 s de muestra; RSS/privada agregadas de Aura y su overlay):
+
+| Estado | RSS total | Memoria privada total | CPU total (un núcleo) |
+|---|---:|---:|---:|
+| ACTIVA | 94.9 MB | 54.3 MB | 0 % |
+| ATENTA | 89.3 MB | 53.9 MB | 0 % |
+| DESCANSO | 89.6 MB | 54.3 MB | 0 % |
+| AUSENTE-TRABAJANDO | 89.4 MB | 53.7 MB | 0 % |
+
+El timer animado de trabajo también dio 0 % al redondeo de la muestra de 15 s.
+Son mediciones de reposo de esta máquina, no de voz o skill activa; el objetivo
+histórico ≈42 MB privados en DESCANSO sigue sin cumplirse. El paso de voz se
+probó mediante mocks/Qt offscreen, no en una pantalla física ni con audio real.
+
 ---
 
 ## 4. Registro de skills y executor

@@ -172,7 +172,9 @@ class AuraCommandTests(unittest.TestCase):
         app._chat_message = Mock()
         app.autonomous_work_queue = SimpleNamespace(
             build_return_report=Mock(return_value=work_queue.WorkReturnReport(
-                "Informe de trabajo: 1 completada.", "1 completada.")))
+                "Informe de trabajo: 1 completada.", "1 completada.",
+                "Pendiente real: #7 sobre Vyncs.",
+                "Quedó pendiente una investigación; no la reanudé.")))
         previous = SimpleNamespace(
             mode=presence.PresenceMode.AWAY_WORKING, changed_at=123.0)
         current = SimpleNamespace(mode=presence.PresenceMode.ACTIVE)
@@ -188,7 +190,11 @@ class AuraCommandTests(unittest.TestCase):
         options = app._chat_message.call_args.kwargs
         self.assertIn("Informe de trabajo: 1 completada.", detail)
         self.assertIn("¿Necesitas algo?", detail)
-        self.assertEqual(options["say_text"], "Ya estás de vuelta. 1 completada. ¿Necesitas algo?")
+        self.assertEqual(
+            options["say_text"],
+            "Ya estás de vuelta. 1 completada. "
+            "Quedó pendiente una investigación; no la reanudé. "
+            "¿Necesitas algo?")
         self.assertLessEqual(
             sum(options["say_text"].count(mark) for mark in ".!?"), 5)
 
@@ -203,6 +209,25 @@ class AuraCommandTests(unittest.TestCase):
         self.app.presence_controller.decline_return_offer.assert_called_once()
         self.assertFalse(self.app._return_offer_pending)
         self.assertIn("ATENTA", self.app._messages[-1][1])
+
+    def test_presence_modes_are_mapped_to_overlay_states(self):
+        from unittest.mock import Mock
+        from aura import presence
+
+        app = AuraApp.__new__(AuraApp)
+        app.tts = SimpleNamespace(set_overlay_presence=Mock())
+        modes = (
+            (presence.PresenceMode.ACTIVE, "attentive"),
+            (presence.PresenceMode.ATTENTIVE, "attentive"),
+            (presence.PresenceMode.RESTING, "resting"),
+            (presence.PresenceMode.AWAY_WORKING, "working"),
+        )
+        for mode, expected in modes:
+            app.presence_controller = SimpleNamespace(
+                state=SimpleNamespace(mode=mode))
+            AuraApp._publish_overlay_presence(app)
+            self.assertEqual(
+                app.tts.set_overlay_presence.call_args.args[0], expected)
 
     def test_return_offer_does_not_intercept_a_pending_confirmation(self):
         from unittest.mock import Mock

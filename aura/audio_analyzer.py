@@ -116,6 +116,9 @@ class LevelPublisher:
     def speaking(self, on: bool) -> None:
         self._send({'t': 'speaking', 'on': bool(on)})
 
+    def presence(self, mode: str | None) -> None:
+        self._send({'t': 'presence', 'mode': mode})
+
     def config(self, **kw: Any) -> None:
         '''Estilo, posicion, color... (ver overlay_visualizer).'''
         self._send({'t': 'config', **kw})

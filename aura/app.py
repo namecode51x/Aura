@@ -468,6 +468,7 @@ class AuraApp:
         self._start_hotkey()
         self._start_connection_wave_check()
         self._start_overlay()          # animacion de voz (proceso aparte)
+        self._late(250, self._publish_overlay_presence)
         self.tray.start()
         if not self.args.smoke and not self.args.demo:
             self._refresh_app_catalog_async()
@@ -588,6 +589,26 @@ class AuraApp:
             self.log.warning(
                 "overlay de audio murio al nacer (codigo %s): la animacion "
                 "de voz no aparecera en esta sesion", proc.returncode)
+
+    def _publish_overlay_presence(
+            self, presence_mode: presence_mod.PresenceMode | None = None
+            ) -> None:
+        controller = getattr(self, "presence_controller", None)
+        if presence_mode is None and controller is not None:
+            presence_mode = controller.state.mode
+        if presence_mode is None:
+            mode = None
+        else:
+            mode = {
+                presence_mod.PresenceMode.ACTIVE: "attentive",
+                presence_mod.PresenceMode.ATTENTIVE: "attentive",
+                presence_mod.PresenceMode.RESTING: "resting",
+                presence_mod.PresenceMode.AWAY_WORKING: "working",
+            }[presence_mode]
+        publish = getattr(getattr(self, "tts", None),
+                          "set_overlay_presence", None)
+        if callable(publish):
+            publish(mode)
 
     _OVERLAY_POSITION_NAMES = {
         "center": "el centro",
@@ -1536,7 +1557,12 @@ class AuraApp:
             else:
                 detail = (
                     f"Ya estás de vuelta.\n{report.detail}\n¿Necesitas algo?")
-                spoken = f"Ya estás de vuelta. {report.spoken} ¿Necesitas algo?"
+                continuation = (
+                    f" {report.continuity_spoken}"
+                    if report.continuity_spoken else "")
+                spoken = (
+                    f"Ya estás de vuelta. {report.spoken}"
+                    f"{continuation} ¿Necesitas algo?")
         self._return_offer_pending = True
         self._chat_message("aura", detail, say_text=spoken)
 
@@ -1571,6 +1597,7 @@ class AuraApp:
         if work_queue is not None:
             work_queue.set_away(
                 current.mode is presence_mod.PresenceMode.AWAY_WORKING)
+        self._publish_overlay_presence(current.mode)
         if current.mode in (
                 presence_mod.PresenceMode.RESTING,
                 presence_mod.PresenceMode.AWAY_WORKING):

@@ -37,7 +37,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (QColor, QCursor, QGuiApplication, QLinearGradient,
-                           QPainter, QPainterPath, QRadialGradient)
+                           QPainter, QPainterPath, QPen, QRadialGradient)
 from PySide6.QtNetwork import QHostAddress, QUdpSocket
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -54,6 +54,7 @@ POSITIONS = ('center', 'taskbar', 'left', 'right', 'top-left', 'top-right',
 FADE_IN_S = 0.20
 FADE_OUT_S = 0.30
 PACKET_TIMEOUT_S = 0.15        # sin datos: los niveles caen a idle
+PRESENCE_SIZE = 44
 DEFAULT_CFG = {'overlay_style': 'waveform', 'overlay_position': 'center',
                'overlay_color': '#FFB25B', 'overlay_enabled': True,
                'overlay_screen': 'primary'}
@@ -424,6 +425,8 @@ class Overlay(QWidget):
         self._color = QColor(self.cfg['overlay_color'])
         self._parent_pid = parent_pid
         self._want = False
+        self._presence_state: str | None = None
+        self._visual_state = 'hidden'
         self._appear = 0.0
         self._tgt = [0.0] * BARS
         self._disp = [0.0] * BARS
@@ -464,6 +467,11 @@ class Overlay(QWidget):
                 self._last_packet = time.perf_counter()
             elif kind == 'speaking':
                 self.set_speaking(bool(msg.get('on')))
+            elif kind == 'presence':
+                mode = msg.get('mode')
+                self.set_presence_state(
+                    mode if mode in ('attentive', 'resting', 'working')
+                    else None)
             elif kind == 'config':
                 changes = {k: v for k, v in msg.items()
                            if k in DEFAULT_CFG}
@@ -494,20 +502,87 @@ class Overlay(QWidget):
                 Win32.apply(hwnd)
                 Win32.keep_on_top(hwnd)
             self._want = True
+            self._visual_state = 'speaking'
             self._last = time.perf_counter()
+            self._timer.setInterval(16)
             self._timer.start()
             self._top_timer.start()
         else:
-            self._want = False                    # el fade-out termina en _tick
+            self._want = False
+            if self._presence_state is None:
+                self._visual_state = 'hidden'
+                self._timer.setInterval(16)
+                self._timer.start()
+            else:
+                self._visual_state = 'hidden'
+                self.set_presence_state(self._presence_state)
+
+    def set_presence_state(self, state: str | None) -> None:
+        if state not in ('attentive', 'resting', 'working'):
+            self._presence_state = None
+            if self._visual_state == 'speaking':
+                return
+            self._visual_state = 'hidden'
+            self._want = False
+            if self.isVisible() and self._timer.isActive():
+                return
+            if self.isVisible() and self._appear > 0.0:
+                self._timer.start()
+                return
+            self._timer.stop()
+            self._top_timer.stop()
+            self.hide()
+            return
+
+        self._presence_state = state
+        if self._visual_state == 'speaking':
+            return
+        self.cfg = load_cfg()
+        if not self.cfg.get('overlay_enabled', True):
+            self._visual_state = 'hidden'
+            self._timer.stop()
+            self._top_timer.stop()
+            self.hide()
+            return
+        self._visual_state = state
+        self._color = QColor(self.cfg['overlay_color'])
+        rect = overlay_rect(self.cfg)
+        self.setGeometry(QRect(
+            round(rect.center().x() - PRESENCE_SIZE / 2),
+            round(rect.center().y() - PRESENCE_SIZE / 2),
+            PRESENCE_SIZE, PRESENCE_SIZE))
+        if not self.isVisible():
+            self.show()
+            hwnd = int(self.winId())
+            Win32.apply(hwnd)
+            Win32.keep_on_top(hwnd)
+        self._appear = {
+            'attentive': 0.6,
+            'resting': 0.24,
+            'working': 0.78,
+        }[state]
+        self._t = 0.0
+        if state == 'working':
+            self._last = time.perf_counter()
+            self._timer.setInterval(50)
+            self._timer.start()
+            self._top_timer.start()
+        else:
+            self._timer.stop()
+            self._top_timer.stop()
+            self.update()
 
     def _tick(self) -> None:
         now = time.perf_counter()
         dt = min(0.05, now - self._last)
         self._last = now
         self._t += dt
-        step = dt / (FADE_IN_S if self._want else FADE_OUT_S)
-        self._appear = min(1.0, self._appear + step) if self._want \
-            else max(0.0, self._appear - step)
+        target_opacity = (1.0 if self._visual_state == 'speaking' else
+                          0.78 if self._visual_state == 'working' else 0.0)
+        step = dt / (FADE_IN_S if target_opacity > self._appear else
+                     FADE_OUT_S)
+        self._appear += max(
+            -step, min(step, target_opacity - self._appear))
         if now - self._last_packet > PACKET_TIMEOUT_S:      # silencio: cae a idle
             self._tgt = [v * 0.85 for v in self._tgt]
             self._rms_t *= 0.85
@@ -516,7 +591,7 @@ class Overlay(QWidget):
             idle = 0.05 + 0.03 * math.sin(self._t * 1.8 + i * 0.8)   # muy sutil
             self._disp[i] += (self._tgt[i] + idle - self._disp[i]) * k
         self._rms += (self._rms_t - self._rms) * k
-        if not self._want and self._appear <= 0.0:
+        if self._visual_state == 'hidden' and self._appear <= 0.0:
             self._timer.stop()
             self._top_timer.stop()
             self.hide()
@@ -535,11 +610,47 @@ class Overlay(QWidget):
         p.translate(self.width() / 2.0, self.height() / 2.0)
         p.scale(scale, scale)
         p.translate(-self.width() / 2.0, -self.height() / 2.0)
-        if self.cfg['overlay_style'] == 'orb':
+        if self._visual_state == 'speaking' \
+                and self.cfg['overlay_style'] == 'orb':
             self._paint_orb(p)
-        else:
+        elif self._visual_state == 'speaking':
             self._paint_bars(p)
+        else:
+            self._paint_presence(p)
         p.end()
+
+    def _paint_presence(self, p: QPainter) -> None:
+        center = QPointF(self.width() / 2.0, self.height() / 2.0)
+        color = QColor(self._color)
+        if self._visual_state == 'resting':
+            color = QColor('#8b91a1')
+        elif self._visual_state == 'working':
+            color = QColor('#f2b36b')
+
+        radius = PRESENCE_SIZE * 0.22
+        glow = QRadialGradient(center, PRESENCE_SIZE * 0.48)
+        glow.setColorAt(0.0, QColor(color.red(), color.green(), color.blue(), 105))
+        glow.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(center, PRESENCE_SIZE * 0.48, PRESENCE_SIZE * 0.48)
+
+        if self._visual_state == 'working':
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(color, 2.2, Qt.SolidLine, Qt.RoundCap))
+            arc = QRectF(center.x() - radius * 1.55,
+                         center.y() - radius * 1.55,
+                         radius * 3.1, radius * 3.1)
+            p.drawArc(arc, int(-self._t * 75 * 16), 250 * 16)
+
+        body = QRadialGradient(
+            QPointF(center.x() - radius * 0.28,
+                    center.y() - radius * 0.3), radius * 1.5)
+        body.setColorAt(0.0, color.lighter(155))
+        body.setColorAt(1.0, color.darker(145))
+        p.setPen(Qt.NoPen)
+        p.setBrush(body)
+        p.drawEllipse(center, radius, radius)
 
     def _paint_bars(self, p: QPainter) -> None:
         w, h = self.width(), self.height()

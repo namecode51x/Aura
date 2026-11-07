@@ -11,6 +11,7 @@ import sys
 import threading
 import types
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -31,6 +32,9 @@ class RecordedPublisher:
 
     def levels(self, data):
         self.events.append(("levels", list(data.get("bands") or [])))
+
+    def presence(self, mode):
+        self.events.append(("presence", mode))
 
 
 def with_recorded_publisher(fn):
@@ -75,6 +79,20 @@ class FeedChunkTests(unittest.TestCase):
                 analyzer, p, np.array([5000] * FFT_SIZE, dtype=np.int16),
                 24000, stop))
         self.assertEqual([e for e in pub.events if e[0] == "levels"], [])
+
+    def test_speech_worker_shutdown_closes_its_overlay_publisher(self):
+        publisher = mock.Mock()
+        worker = SimpleNamespace(
+            stop=mock.Mock(),
+            _queue=mock.Mock(),
+            _overlay_publisher=publisher)
+
+        tts.SpeechWorker.shutdown(worker)
+
+        worker.stop.assert_called_once_with()
+        worker._queue.put.assert_called_once_with(None)
+        publisher.close.assert_called_once_with()
+        self.assertIsNone(worker._overlay_publisher)
 
 
 class _FakeStream:

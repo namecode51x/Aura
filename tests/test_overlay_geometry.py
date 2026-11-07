@@ -138,6 +138,60 @@ class OverlayColorUpdateTests(unittest.TestCase):
             overlay.sock.close()
             overlay.deleteLater()
 
+    def test_presence_states_are_distinct_and_static_states_have_no_timer(self):
+        overlay = ov.Overlay(port=0)
+        sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        config = {
+            'overlay_style': 'orb',
+            'overlay_position': 'center',
+            'overlay_color': '#FFB25B',
+            'overlay_enabled': True,
+            'overlay_screen': 'primary',
+        }
+        try:
+            with mock.patch.object(ov, 'load_cfg', lambda: dict(config)), \
+                    mock.patch.object(
+                        ov, 'overlay_rect', lambda _cfg: QRect(100, 100, 200, 200)):
+                for state, expected_opacity in (
+                        ('attentive', 0.6), ('resting', 0.24)):
+                    sender.sendto(
+                        json.dumps(
+                            {'t': 'presence', 'mode': state}).encode('utf-8'),
+                        ('127.0.0.1', overlay.sock.localPort()))
+                    overlay._read()
+                    self.app.processEvents()
+                    self.assertEqual(overlay._visual_state, state)
+                    self.assertEqual(overlay._appear, expected_opacity)
+                    self.assertTrue(overlay.isVisible())
+                    self.assertFalse(overlay._timer.isActive())
+
+                sender.sendto(
+                    b'{"t":"presence","mode":"working"}',
+                    ('127.0.0.1', overlay.sock.localPort()))
+                overlay._read()
+                self.assertEqual(overlay._visual_state, 'working')
+                self.assertTrue(overlay._timer.isActive())
+
+                overlay.set_speaking(True)
+                self.assertEqual(overlay._visual_state, 'speaking')
+                overlay.set_speaking(False)
+                self.assertEqual(overlay._visual_state, 'working')
+
+                sender.sendto(
+                    b'{"t":"presence","mode":null}',
+                    ('127.0.0.1', overlay.sock.localPort()))
+                overlay._read()
+                overlay._appear = 0.0
+                overlay._tick()
+                self.assertEqual(overlay._visual_state, 'hidden')
+                self.assertFalse(overlay._timer.isActive())
+                self.assertFalse(overlay._top_timer.isActive())
+                self.assertFalse(overlay.isVisible())
+        finally:
+            sender.close()
+            overlay.sock.close()
+            overlay.deleteLater()
+
 
 class OverlayRectTests(unittest.TestCase):
     def _cfg(self, position):

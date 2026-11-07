@@ -73,6 +73,8 @@ class WorkJob:
 class WorkReturnReport:
     detail: str
     spoken: str
+    continuity: str = ""
+    continuity_spoken: str = ""
 
 
 def _contains_secret(value: Any) -> bool:
@@ -418,7 +420,8 @@ class AutonomousWorkQueue:
                            for status in ("failed", "blocked", "cancelled"))
 
         pending = self._db.query(
-            "SELECT id AS job_id, skill_id, status FROM autonomous_jobs "
+            "SELECT id AS job_id, skill_id, status, arguments_json "
+            "FROM autonomous_jobs "
             "WHERE status IN ('queued', 'awaiting_approval', "
             "'approval_pending', 'running') ORDER BY priority DESC, id")
         approvals = [row for row in pending
@@ -486,11 +489,57 @@ class AutonomousWorkQueue:
         pending_label = (
             "tarea pendiente o en curso" if pending_count == 1
             else "tareas pendientes o en curso")
+        continuity, continuity_spoken = self._continuity_text(pending)
+        if continuity:
+            detail += "\nContinuidad: " + continuity
         spoken = (
             f"Resumen: {completed_count} {completed_label}, "
             f"{failed_count} {failed_label}, {len(approvals)} "
             f"{approval_label} y {pending_count} {pending_label}.")
-        return WorkReturnReport(detail=detail, spoken=spoken)
+        return WorkReturnReport(
+            detail=detail, spoken=spoken, continuity=continuity,
+            continuity_spoken=continuity_spoken)
+
+    def _continuity_text(self, pending: list[Any]) -> tuple[str, str]:
+        if not pending:
+            return "", ""
+        status_order = {
+            "running": 0,
+            "queued": 1,
+            "awaiting_approval": 2,
+            "approval_pending": 3,
+        }
+        row = min(
+            pending,
+            key=lambda item: (
+                status_order.get(str(item["status"]), 4),
+                -int(item["job_id"])))
+        job_id = int(row["job_id"])
+        skill_id = str(row["skill_id"])[:64]
+        try:
+            label = self._executor.registry.get(skill_id).name
+        except (KeyError, ValueError):
+            label = skill_id
+        arguments = json.loads(row["arguments_json"])
+        topic = next((arguments.get(key) for key in
+                      ("question", "query", "topic", "title", "task")
+                      if isinstance(arguments.get(key), str)
+                      and arguments.get(key).strip()), "")
+        topic = re.sub(r"\s+", " ", _safe_text(topic, 120)).strip()
+        if topic:
+            topic = f" sobre «{topic}»"
+        status = str(row["status"])
+        if status in ("awaiting_approval", "approval_pending"):
+            state_text = "espera tu aprobación escrita"
+        elif status == "running":
+            state_text = "figuraba en curso"
+        else:
+            state_text = "sigue en la cola"
+        detail = (f"El trabajo #{job_id} de {label}{topic} {state_text}. "
+                  "No lo reanudé automáticamente.")
+        spoken = (f"Quedó pendiente una tarea de {label}; "
+                  "no la reanudé.")
+        return detail, spoken
 
     def _recover_interrupted(self) -> None:
         now = self._clock()

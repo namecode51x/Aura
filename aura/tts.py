@@ -221,6 +221,10 @@ class SpeechWorker:
         """Ask the worker to exit at app shutdown; daemon anyway."""
         self.stop()
         self._queue.put(None)
+        feed = getattr(self, "_overlay_publisher", None)
+        if feed is not None:
+            feed.close()
+            self._overlay_publisher = None
 
     def release_when_idle(self) -> None:
         """Release the active TTS engine on its owner thread, without loading it."""
@@ -404,6 +408,19 @@ class SpeechWorker:
             feed.config(**config)
         except OSError:
             log.warning("no pude actualizar la configuración del overlay",
+                        exc_info=True)
+
+    def set_overlay_presence(self, mode: str | None) -> None:
+        """Publish the real presence mode to the optional visual overlay."""
+        try:
+            from aura.audio_analyzer import LevelPublisher
+
+            feed = getattr(self, "_overlay_publisher", None)
+            if feed is None:
+                feed = self._overlay_publisher = LevelPublisher()
+            feed.presence(mode)
+        except OSError:
+            log.warning("no pude actualizar la presencia del overlay",
                         exc_info=True)
 
     def _speak_sapi_once(self, text: str) -> None:
