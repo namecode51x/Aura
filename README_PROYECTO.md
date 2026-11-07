@@ -101,22 +101,27 @@ cola autónoma ni informe al regresar.
 
 Verificación en esta corrida: los tests focalizados `test_presence.py` y
 `test_tts.py` dieron **23 passed y 5 subtests**. La última ejecución completa
-dio **1403 passed, 1 skipped y 184 subtests**. Una ejecución anterior se
-interrumpió por una excepción nativa intermitente de Windows
+dio **1404 passed, 1 skipped y 184 subtests**. La prueba nueva de
+`test_mediasess.py` confirma que importar la app no carga WinRT. Una ejecución
+anterior se interrumpió por una excepción nativa intermitente de Windows
 (`access violation`) en `aura/mediasess.py::_grab`; la repetición completa
 terminó correctamente.
 
 Medición aislada en Windows, con muestras de 15 s después de 10 s de
 calentamiento (overlay, voz en espera y proactividad desactivados):
-ACTIVA **121.6 MB RSS / 78.8 MB privada / 0 % CPU**; DESCANSO
-**111.6 MB / 74.9 MB / 0 %**. Son ejecuciones separadas y la diferencia no se
-atribuye únicamente al estado. La cifra histórica de **≈42 MB** no se alcanza
-en esta build; el consumo de DESCANSO sigue por encima del objetivo solicitado.
-Con `-SpeakBeforeRest`, SAPI se liberó realmente: **139.9 MB RSS /
-88.9 MB privada** con el motor, y **127.9 / 87.8 MB** después de DESCANSO
-(caída RSS de **12.0 MB**). Los tests focalizados verifican también el descarte
-de un motor/modelo falso de 4 MB. Kokoro, wake word y cola autónoma no se
-verificaron en vivo.
+ACTIVA **98.2 MB RSS / 63.4 MB privada / 0 % CPU**; DESCANSO
+**98.0 MB / 62.9 MB / 0 %**. WinRT multimedia ahora se importa al primer uso:
+en una medición de proceso aislado, importar `aura.app` pasó de
+**50.5/42.4 MB RSS/privada** a **36.4/29.9 MB**, sin cargar `winsdk`.
+La medición completa de DESCANSO bajó **13.6 MB RSS y 12.0 MB privada** frente
+a la corrida anterior. Aun así, el objetivo histórico de **≈42 MB** no se
+alcanza: DESCANSO permanece **56.0 MB RSS por encima**.
+
+Con `-SpeakBeforeRest`, SAPI se liberó realmente: **123.2 MB RSS / 73.4 MB
+privada** con el motor, y **111.2 / 72.1 MB** después de DESCANSO (caída RSS de
+**12.0 MB**). Los tests focalizados verifican también el descarte de un
+motor/modelo falso de 4 MB. Kokoro, wake word y cola autónoma no se verificaron
+en vivo.
 
 ---
 

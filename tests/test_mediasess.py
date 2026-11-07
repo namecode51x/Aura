@@ -1,4 +1,7 @@
 import asyncio
+from pathlib import Path
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -10,6 +13,24 @@ from aura import mediasess
 
 
 class MediaSessionTests(unittest.TestCase):
+    def test_app_import_does_not_load_winrt_until_media_is_requested(self):
+        project_root = Path(__file__).resolve().parents[1]
+        result = subprocess.run(
+            [
+                sys.executable, "-c",
+                "import sys; import aura.app; "
+                "print(any(name == 'winsdk' or name.startswith('winsdk.') "
+                "for name in sys.modules))",
+            ],
+            cwd=project_root,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        self.assertEqual(result.stdout.strip(), "False")
+
     def test_timed_out_current_snapshot_keeps_one_winrt_request_alive(self):
         async def test_snapshot():
             started = asyncio.Event()

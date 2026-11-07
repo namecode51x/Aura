@@ -18,18 +18,31 @@ from datetime import timedelta
 import math
 import threading
 
-try:      # pragma: no cover — pip install winsdk
-    from winsdk.windows.media.control import (
-        GlobalSystemMediaTransportControlsSessionManager as _Manager)
-except ImportError:
-    _Manager = None
-
+_MANAGER_UNLOADED = object()
+_Manager = _MANAGER_UNLOADED
+_manager_lock = threading.Lock()
 _PLAYING = "PLAYING"
 _TIMEOUT = 3.0
 _background_loop: asyncio.AbstractEventLoop | None = None
 _background_loop_lock = threading.Lock()
 _pending_current_snapshots: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
 _pending_spotify_snapshots: dict[asyncio.AbstractEventLoop, asyncio.Task] = {}
+
+
+def _get_manager():
+    """Load WinRT only when a media command or snapshot is requested."""
+    global _Manager
+    if _Manager is _MANAGER_UNLOADED:
+        with _manager_lock:
+            if _Manager is _MANAGER_UNLOADED:
+                try:      # pragma: no cover — pip install winsdk
+                    from winsdk.windows.media.control import (
+                        GlobalSystemMediaTransportControlsSessionManager)
+                except ImportError:
+                    _Manager = None
+                else:
+                    _Manager = GlobalSystemMediaTransportControlsSessionManager
+    return _Manager
 
 
 def _get_background_loop() -> asyncio.AbstractEventLoop | None:
@@ -170,11 +183,12 @@ def _seconds(value) -> float | None:
 
 async def snapshot_current_async(timeout: float = _TIMEOUT) -> dict | None:
     """Obtiene metadatos de la sesión multimedia activa de Windows."""
-    if _Manager is None:
+    manager_type = _get_manager()
+    if manager_type is None:
         return None
 
     async def _grab() -> dict | None:
-        manager = await _Manager.request_async()
+        manager = await manager_type.request_async()
         for session in _sessions(manager):
             try:
                 info = await session.try_get_media_properties_async()
@@ -208,17 +222,18 @@ async def snapshot_current_async(timeout: float = _TIMEOUT) -> dict | None:
 
 async def control_current_async(action: str, timeout: float = _TIMEOUT) -> bool:
     """Controla solo la sesión multimedia actual con métodos nativos WinRT."""
+    manager_type = _get_manager()
     methods = {
         "play": "try_play_async",
         "pause": "try_pause_async",
         "next": "try_skip_next_async",
         "previous": "try_skip_previous_async",
     }
-    if _Manager is None or action not in {*methods, "toggle"}:
+    if manager_type is None or action not in {*methods, "toggle"}:
         return False
 
     async def _run() -> bool:
-        manager = await _Manager.request_async()
+        manager = await manager_type.request_async()
         for session in _sessions(manager):
             method = methods.get(action)
             if action == "toggle":
@@ -239,11 +254,12 @@ async def control_current_async(action: str, timeout: float = _TIMEOUT) -> bool:
 
 def _spotify_session():
     """La sesion multimedia de Spotify (o None)."""
-    if _Manager is None:
+    manager_type = _get_manager()
+    if manager_type is None:
         return None
 
     async def _grab():
-        manager = await _Manager.request_async()
+        manager = await manager_type.request_async()
         for session in manager.get_sessions():
             source = (session.source_app_user_model_id or "").lower()
             if "spotify" in source:
@@ -259,11 +275,12 @@ def snapshot(timeout: float = 3.0) -> dict | None:
     {'title': 'Blinding Lights', 'artist': 'The Weeknd', 'playing': True}
     None = no hay libreria / no hay sesion de Spotify / fallo WinRT.
     """
-    if _Manager is None:
+    manager_type = _get_manager()
+    if manager_type is None:
         return None
 
     async def _grab() -> dict | None:
-        manager = await _Manager.request_async()
+        manager = await manager_type.request_async()
         for session in manager.get_sessions():
             source = (session.source_app_user_model_id or "").lower()
             if "spotify" not in source:
@@ -290,11 +307,12 @@ def _command(method: str, timeout: float = 3.0) -> bool:
 
     True si el comando se mando; False si no hay sesion o falla.
     """
-    if _Manager is None:
+    manager_type = _get_manager()
+    if manager_type is None:
         return False
 
     async def _run() -> bool:
-        manager = await _Manager.request_async()
+        manager = await manager_type.request_async()
         for session in manager.get_sessions():
             source = (session.source_app_user_model_id or "").lower()
             if "spotify" not in source:
