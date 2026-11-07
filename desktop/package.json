@@ -1,6 +1,6 @@
 {
   "name": "aura-x1200",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "private": true,
   "description": "Aura Windows desktop assistant",
   "main": "out/main/index.js",
