@@ -1508,6 +1508,63 @@ class AuraApp:
         self.log.info("presence transition: %s -> %s (%s)",
                       previous.mode.value, current.mode.value, reason)
         self._apply_presence_state(current, reason=reason)
+        if (previous.mode is presence_mod.PresenceMode.AWAY_WORKING
+                and current.mode is presence_mod.PresenceMode.ACTIVE):
+            self._show_return_report(previous.changed_at)
+
+    def _show_return_report(self, since: float) -> None:
+        queue = getattr(self, "autonomous_work_queue", None)
+        if queue is None:
+            detail = (
+                "Ya estás de vuelta.\nNo pude consultar la cola autónoma, "
+                "así que no puedo verificar qué ocurrió.\n¿Necesitas algo?")
+            spoken = (
+                "Ya estás de vuelta. No pude verificar el trabajo autónomo. "
+                "¿Necesitas algo?")
+        else:
+            try:
+                report = queue.build_return_report(since)
+            except (sqlite3.Error, ValueError, TypeError):
+                self.log.exception("could not build autonomous return report")
+                detail = (
+                    "Ya estás de vuelta.\nNo pude generar el informe de la "
+                    "cola. No afirmaré resultados que no pude verificar."
+                    "\n¿Necesitas algo?")
+                spoken = (
+                    "Ya estás de vuelta. No pude verificar el informe de "
+                    "trabajo. ¿Necesitas algo?")
+            else:
+                detail = (
+                    f"Ya estás de vuelta.\n{report.detail}\n¿Necesitas algo?")
+                spoken = f"Ya estás de vuelta. {report.spoken} ¿Necesitas algo?"
+        self._return_offer_pending = True
+        self._chat_message("aura", detail, say_text=spoken)
+
+    def _handle_return_offer_reply(self, text: str) -> bool:
+        if not getattr(self, "_return_offer_pending", False):
+            return False
+        if any(getattr(self, name, None) is not None for name in (
+                "_pending_aura_confirm", "_pending_skill_confirm",
+                "_pending_power", "_pending_dup",
+                "_pending_work_approval_id")):
+            return False
+        self._return_offer_pending = False
+        answer = " ".join(
+            router.ascii_light(text).replace(",", " ").split()).strip(
+                " .!?¿¡,:;")
+        if answer not in {
+                "no", "no gracias", "nada", "no necesito nada",
+                "no necesito ayuda", "estoy bien"}:
+            return False
+        controller = getattr(self, "presence_controller", None)
+        if controller is not None:
+            controller.decline_return_offer()
+        self._chat_message(
+            "aura",
+            "Entendido. Paso a ATENTA; si no me necesitas, descansaré "
+            "tras el tiempo configurado.",
+            speak=False)
+        return True
 
     def _apply_presence_state(self, current, *, reason: str = "startup") -> None:
         work_queue = getattr(self, "autonomous_work_queue", None)
@@ -2120,6 +2177,8 @@ class AuraApp:
                 self._chat_message("aura", sorry)
                 return
         if self._handle_pending_files_action_reply(cleaned, voice):
+            return
+        if self._handle_return_offer_reply(cleaned):
             return
         controller = getattr(self, "presence_controller", None)
         if cleaned and controller is not None:
@@ -3251,12 +3310,14 @@ class AuraApp:
                     "aura", "Los estados de presencia están desactivados "
                     "en Ajustes.", speak=False)
                 return True
+            was_away = (getattr(controller.state, "mode", None)
+                        is presence_mod.PresenceMode.AWAY_WORKING)
             controller.return_to_user()
-            self._chat_message(
-                "aura",
-                "Ya estás de vuelta. Detuve el trabajo autónomo; el informe "
-                "detallado de la ausencia llegará en la Fase 6.",
-                speak=False)
+            if not was_away:
+                self._return_offer_pending = True
+                self._chat_message(
+                    "aura", "Ya estás de vuelta. ¿Necesitas algo?",
+                    say_text="Ya estás de vuelta. ¿Necesitas algo?")
             return True
         if intent == "stop_all":
             self._emergency_stop_all()

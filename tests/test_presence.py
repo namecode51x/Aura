@@ -156,6 +156,20 @@ class PresenceControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.state.mode, PresenceMode.ACTIVE)
         self.assertEqual(self.timers.latest.delay, 120.0)
 
+    def test_declining_return_offer_enters_attentive_then_rests(self):
+        self.controller.start()
+        self.controller.work_while_away()
+        self.controller.return_to_user()
+
+        self.controller.decline_return_offer()
+        self.assertEqual(
+            self.controller.state.mode, PresenceMode.ATTENTIVE)
+        self.assertEqual(self.timers.latest.delay, 600.0)
+
+        self.clock.value += 600
+        self.timers.latest.fire()
+        self.assertEqual(self.controller.state.mode, PresenceMode.RESTING)
+
     def test_command_parser_does_not_treat_external_injection_as_a_command(self):
         expected = {
             "descansa": ("presence_rest", ""),

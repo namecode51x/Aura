@@ -77,7 +77,7 @@ principio de la frase. El **modo Jarvis** (persona formal de mayordomo,
 | `calla` | reduce un nivel de proactividad persistente y entra en DESCANSO |
 | `habla más` / `habla menos` | ajusta proactividad y narración |
 | `ya vuelvo, trabaja` | entra en AUSENTE-TRABAJANDO y habilita solo los trabajos explícitos permitidos |
-| `estoy de vuelta` | vuelve a ACTIVA y cancela el trabajo autónomo en curso; informe detallado pendiente de Fase 6 |
+| `estoy de vuelta` | vuelve a ACTIVA, detiene el trabajo autónomo en curso e informa lo guardado durante la ausencia |
 | `encola skill <id> con {json}` | guarda una skill registrada; solo corre en ausencia y dentro de la allowlist |
 | `cada <n> horas encola skill <id> con {json}` | agenda recurrencia de solo lectura (1 hora–30 días) |
 | `trabajos por aprobar` | muestra las acciones que requieren revisión |
@@ -106,7 +106,8 @@ Comandos de estado: `descansa`, `ve a descansar`, `calla`, `habla menos`,
 reducen y persisten la proactividad (rango 0–4; predeterminado 2);
 `habla más` la aumenta. AUSENTE-TRABAJANDO ejecuta únicamente trabajos
 agregados por el usuario a la cola segura (Fase 5); no se activa sola por
-bloqueo o inactividad. El informe detallado al regresar pertenece a la Fase 6.
+bloqueo o inactividad. Al regresar se informa el historial real de la cola
+(Fase 6); el desbloqueo de Windows no tiene un listener dedicado.
 
 Verificación focalizada: `test_presence.py` + `test_tts.py`, **23 passed y 5
 subtests**; `test_mediasess.py` + `test_media.py`, **35 passed**; `test_qbar.py`,
@@ -345,11 +346,55 @@ calentamiento y 15 s de muestra; no había trabajo en ejecución:
 | AUSENTE-TRABAJANDO | 86.1 MB | 52.5 MB | 0 % |
 
 DESCANSO aún supera el objetivo de ≈42 MB; estas muestras solo miden
-reposo, no consumo con trabajo activo. El resumen de regreso detallado de la
-cola corresponde a Fase 6 y está pendiente. Las notificaciones al celular no
+reposo, no consumo con trabajo activo. Las notificaciones al celular no
 se implementaron: Telegram requiere bot/token y envía el resumen a ese
 servicio; ntfy requiere seleccionar servidor, y uno público podría recibir los
 mensajes. Cualquier opción queda apagada hasta elección explícita.
+
+### 3.6 Informe de regreso — Fase 6
+
+Cuando una señal de actividad de Aura (chat, atajo o palabra de activación)
+devuelve el estado desde AUSENTE-TRABAJANDO a ACTIVA, o se recibe `estoy de
+vuelta`, Aura consulta `autonomous_job_runs` y los estados actuales de
+`autonomous_jobs`, desde el timestamp persistido de entrada a la ausencia.
+El informe detallado queda en el chat y la voz usa un resumen breve de máximo
+cinco frases/puntos. Incluye ejecuciones completadas, fallidas/detenidas,
+pendientes y por aprobar; no repite resúmenes ni errores externos. El texto de
+resultados se mantiene como dato y no se envía al LLM.
+
+Después pregunta si se necesita ayuda. Una respuesta corta como `no`,
+`no gracias` o `estoy bien` cambia el estado a ATENTA; el temporizador normal
+lo lleva después a DESCANSO. Una respuesta diferente cancela la espera y sigue
+el flujo normal del chat. El estado pendiente de respuesta es solo de memoria
+de proceso y no altera los permisos de la cola.
+
+El regreso automático se verifica con las señales de actividad procesadas por
+Aura. No existe listener dedicado para desbloqueo de Windows, por lo que ese
+evento no se declara soportado. No se añadió polling ni se verificó una
+ejecución autónoma real contra servicios externos. La regresión focalizada
+cubre resultados reales persistidos, aprobación pendiente, fallos, entrada
+hostil como dato no confiable, límite de voz, corte por timestamp de ausencia,
+prioridad de confirmaciones y el paso ATENTA → DESCANSO: **50 passed y 13
+subtests**.
+
+La suite completa terminó con **1462 passed, 1 skipped, 1 failed y 192
+subtests**, por lo que no queda declarada verde: falló el test preexistente
+`tests/test_piper_provider.py::SanitizeConfigTests::test_old_enum_string_gets_fixed_with_backup`,
+que no pertenece a esta fase ni fue modificado. Hubo un warning de
+deprecación (`aifc`) y dos warnings del caché de pytest en uso concurrente.
+
+Medición aislada con `scripts\measure_idle.ps1` (35 s de calentamiento,
+15 s de muestra; cola sin trabajos activos):
+
+| Estado | RSS | Memoria privada | CPU (un núcleo) |
+|---|---:|---:|---:|
+| ACTIVA | 86.6 MB | 52.6 MB | 0 % |
+| ATENTA | 85.9 MB | 52.6 MB | 0 % |
+| DESCANSO | 85.9 MB | 51.7 MB | 0 % |
+| AUSENTE-TRABAJANDO | 85.7 MB | 51.7 MB | 0 % |
+
+Son mediciones de reposo; no miden RAM/CPU durante una skill activa. El
+objetivo histórico de ≈42 MB en DESCANSO sigue sin cumplirse.
 
 ---
 

@@ -69,6 +69,12 @@ class WorkJob:
         )
 
 
+@dataclass(frozen=True)
+class WorkReturnReport:
+    detail: str
+    spoken: str
+
+
 def _contains_secret(value: Any) -> bool:
     if isinstance(value, dict):
         return any(_SECRET_FIELD.search(str(key)) or _contains_secret(item)
@@ -387,6 +393,104 @@ class AutonomousWorkQueue:
             "AND status='completed' ORDER BY completed_at DESC LIMIT ?",
             (float(since), max(1, min(int(limit), 50))))
         return [WorkJob.from_row(row) for row in rows]
+
+    def build_return_report(self, since: float) -> WorkReturnReport:
+        """Summarize persisted queue outcomes since the last away transition."""
+        start = float(since)
+        if not math.isfinite(start):
+            raise ValueError("La fecha de inicio del informe no es válida.")
+
+        run_counts = self._db.query(
+            "SELECT status, COUNT(*) AS count FROM autonomous_job_runs "
+            "WHERE started_at >= ? GROUP BY status", (start,))
+        counts_by_status = {
+            str(row["status"]): int(row["count"]) for row in run_counts}
+        runs = self._db.query(
+            "SELECT r.job_id, r.started_at, r.status, j.skill_id "
+            "FROM autonomous_job_runs r JOIN autonomous_jobs j "
+            "ON j.id=r.job_id WHERE r.started_at >= ? "
+            "ORDER BY r.started_at DESC, r.id DESC LIMIT 100", (start,))
+        completed = [row for row in runs if row["status"] == "completed"]
+        failed = [row for row in runs if row["status"] in (
+            "failed", "blocked", "cancelled")]
+        completed_count = counts_by_status.get("completed", 0)
+        failed_count = sum(counts_by_status.get(status, 0)
+                           for status in ("failed", "blocked", "cancelled"))
+
+        pending = self._db.query(
+            "SELECT id AS job_id, skill_id, status FROM autonomous_jobs "
+            "WHERE status IN ('queued', 'awaiting_approval', "
+            "'approval_pending', 'running') ORDER BY priority DESC, id")
+        approvals = [row for row in pending
+                     if row["status"] in ("awaiting_approval",
+                                          "approval_pending")]
+        queued = [row for row in pending if row["status"] == "queued"]
+        running = [row for row in pending if row["status"] == "running"]
+
+        sections = [
+            ("Completadas", completed_count, completed),
+            ("Fallidas o detenidas", failed_count, failed),
+            ("Esperan aprobación", len(approvals), approvals),
+            ("Siguen en cola", len(queued), queued),
+            ("En curso al volver", len(running), running),
+        ]
+        detail_lines = ["Informe de trabajo durante tu ausencia:"]
+        for label, count, rows in sections:
+            if not count:
+                continue
+            unit = "ejecución" if label in (
+                "Completadas", "Fallidas o detenidas") else "trabajo"
+            if count != 1:
+                unit = ("ejecuciones" if label in (
+                    "Completadas", "Fallidas o detenidas") else "trabajos")
+            detail_lines.append(f"- {label}: {count} {unit}.")
+
+        detail_count = 0
+        for label, _count, rows in sections:
+            if not rows:
+                continue
+            seen: set[int] = set()
+            for row in rows:
+                job_id = int(row["job_id"])
+                if job_id in seen:
+                    continue
+                seen.add(job_id)
+                detail_lines.append(
+                    f"  {label}: #{job_id} ({str(row['skill_id'])[:64]}).")
+                detail_count += 1
+                if detail_count >= 20:
+                    break
+            if detail_count >= 20:
+                break
+
+        if detail_count >= 20:
+            detail_lines.append(
+                "- Se muestran hasta 20 trabajos; la cola conserva el detalle.")
+
+        if len(detail_lines) == 1:
+            detail_lines.append(
+                "- No se registraron ejecuciones ni trabajos pendientes.")
+        detail_lines.append(
+            "El detalle se basa en los estados y ejecuciones guardados en SQLite.")
+        detail = "\n".join(detail_lines)
+        completed_label = (
+            "tarea completada" if completed_count == 1
+            else "tareas completadas")
+        failed_label = (
+            "tarea fallida o detenida" if failed_count == 1
+            else "tareas fallidas o detenidas")
+        approval_label = (
+            "tarea por aprobar" if len(approvals) == 1
+            else "tareas por aprobar")
+        pending_count = len(queued) + len(running)
+        pending_label = (
+            "tarea pendiente o en curso" if pending_count == 1
+            else "tareas pendientes o en curso")
+        spoken = (
+            f"Resumen: {completed_count} {completed_label}, "
+            f"{failed_count} {failed_label}, {len(approvals)} "
+            f"{approval_label} y {pending_count} {pending_label}.")
+        return WorkReturnReport(detail=detail, spoken=spoken)
 
     def _recover_interrupted(self) -> None:
         now = self._clock()

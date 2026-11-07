@@ -158,8 +158,63 @@ class AuraCommandTests(unittest.TestCase):
         self.assertTrue(self.app._handle_assist_command(
             router.route("estoy de vuelta")))
         controller.return_to_user.assert_called_once_with()
-        self.assertIn(
+        self.assertIn("¿Necesitas algo?", self.app._chat_message.call_args.args[1])
+        self.assertNotIn(
             "informe detallado", self.app._chat_message.call_args.args[1])
+
+    def test_return_transition_shows_persisted_queue_report(self):
+        from unittest.mock import Mock
+        from aura import presence, work_queue
+
+        app = AuraApp.__new__(AuraApp)
+        app.log = logging.getLogger("test.aura_return")
+        app._apply_presence_state = Mock()
+        app._chat_message = Mock()
+        app.autonomous_work_queue = SimpleNamespace(
+            build_return_report=Mock(return_value=work_queue.WorkReturnReport(
+                "Informe de trabajo: 1 completada.", "1 completada.")))
+        previous = SimpleNamespace(
+            mode=presence.PresenceMode.AWAY_WORKING, changed_at=123.0)
+        current = SimpleNamespace(mode=presence.PresenceMode.ACTIVE)
+
+        AuraApp._on_presence_change(app, previous, current, "chat_input")
+
+        app._apply_presence_state.assert_called_once_with(
+            current, reason="chat_input")
+        app.autonomous_work_queue.build_return_report.assert_called_once_with(
+            123.0)
+        app._chat_message.assert_called_once()
+        _role, detail = app._chat_message.call_args.args
+        options = app._chat_message.call_args.kwargs
+        self.assertIn("Informe de trabajo: 1 completada.", detail)
+        self.assertIn("¿Necesitas algo?", detail)
+        self.assertEqual(options["say_text"], "Ya estás de vuelta. 1 completada. ¿Necesitas algo?")
+        self.assertLessEqual(
+            sum(options["say_text"].count(mark) for mark in ".!?"), 5)
+
+    def test_no_to_return_offer_enters_attentive_then_rest_timing(self):
+        from unittest.mock import Mock
+
+        self.app.presence_controller = Mock()
+        self.app._return_offer_pending = True
+
+        self.assertTrue(self.app._handle_return_offer_reply("No, gracias"))
+
+        self.app.presence_controller.decline_return_offer.assert_called_once()
+        self.assertFalse(self.app._return_offer_pending)
+        self.assertIn("ATENTA", self.app._messages[-1][1])
+
+    def test_return_offer_does_not_intercept_a_pending_confirmation(self):
+        from unittest.mock import Mock
+
+        self.app.presence_controller = Mock()
+        self.app._return_offer_pending = True
+        self.app._pending_skill_confirm = ("knowledge_add_folder", 999999)
+
+        self.assertFalse(self.app._handle_return_offer_reply("no"))
+
+        self.assertTrue(self.app._return_offer_pending)
+        self.app.presence_controller.decline_return_offer.assert_not_called()
 
     def test_calla_persists_a_lower_proactivity_level(self):
         from unittest.mock import Mock

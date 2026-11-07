@@ -284,6 +284,10 @@ class PresenceController:
     def declined_offer(self) -> PresenceRecord:
         return self._set(PresenceMode.RESTING, "declined_offer")
 
+    def decline_return_offer(self) -> PresenceRecord:
+        return self._set(
+            PresenceMode.ATTENTIVE, "declined_offer", activity=True)
+
     def next_farewell(self) -> str:
         self._farewell_index = (self._farewell_index + 1) % len(_FAREWELLS)
         return _FAREWELLS[self._farewell_index]

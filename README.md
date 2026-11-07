@@ -68,6 +68,7 @@ vivo; otras mediciones de voz siguen pendientes.
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
 | **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite. AUSENTE-TRABAJANDO habilita la cola solo para trabajos agregados explícitamente | ✅ transiciones, worker y restricciones con pruebas; notificaciones a servicios externos no verificadas en vivo |
 | **Cola autónoma segura (Fase 5)**: SQLite persistente, prioridades, recurrencias de solo lectura, presupuesto y reintentos acotados, recuperación tras reinicio, kill switch y bandeja de aprobación. Sin shell arbitraria ni ejecución de código externo | ✅ `tests/` completo; skills no permitidas y riesgo ≥2 no corren en ausencia. Medición en reposo incluida abajo; ejecución de servicios externos y ahorro de energía no verificados en vivo |
+| **Informe de regreso (Fase 6)**: al volver por actividad en Aura o con `estoy de vuelta`, informa desde las ejecuciones y estados reales de SQLite; el chat conserva el detalle y la voz usa un resumen breve | ✅ 50 pruebas focalizadas y 13 subtests; contenido hostil no se repite. Suite global: 1462 pasaron, 1 omitida, 1 falló fuera de esta fase. Sin sondeo; el desbloqueo de Windows y una ejecución autónoma real no se verificaron en vivo |
 | **Contexto local (Fase 2 de presencia)**: app/título activo, inactividad, bloqueo, pantalla completa, app de llamada + micrófono, sesión multimedia y hora local; no llama al modelo | ✅ probes inyectables y filtros probados; la lectura de sensores se hace al pedir visión o durante el vigía autorizado, no hay sondeo extra en DESCANSO |
 | **Proactividad con límites (Fase 3 de presencia)**: recordatorios y eventos reales; comentarios del vigía solo con permiso, cuotas persistentes por hora/día, horario silencioso, retroceso tras avisos ignorados y variedad de frases | ✅ reglas y gates cubiertos por pruebas; el modo maestro sigue apagado por defecto; no habla en fullscreen, llamadas/reuniones ni con micrófono activo |
 | **Narración de trabajo (Fase 4 de presencia)**: inicio si el trabajo sigue activo, hitos emitidos por skills y cierre verificado; «qué estás haciendo» consulta eventos activos y confirmaciones pendientes | ✅ tests con reloj/eventos simulados; fuera de ACTIVA/ATENTA desvía los mensajes al registro y bandeja, nunca a voz |
@@ -1293,7 +1294,8 @@ con dobles. La suite `tests/` dio **1456 passed, 1 skipped y 192 subtests**
 (dos deprecaciones de la biblioteca de voz). No se probó en vivo la API de
 Groq, integraciones/servicios externos, mantenimiento de energía de Windows
 ni una tarea autónoma activa. El informe de regreso con resultados de la cola
-pertenece a la Fase 6 y aún no está implementado. Las notificaciones al celular
+se genera desde ejecuciones y estados persistidos; no se probó en vivo con una
+skill autónoma ni con servicios externos. Las notificaciones al celular
 siguen fuera de alcance y apagadas; opciones pendientes de elección: Telegram
 (requiere bot/token y expone el resumen al servicio) o ntfy (requiere elegir
 servidor; un servidor público puede recibir los mensajes).
@@ -1369,7 +1371,16 @@ defecto son `presence.attentive_after_seconds = 120` y
 `presence.rest_after_seconds = 600` en `settings.json`; el segundo debe ser
 mayor que el primero. `calla` reduce un nivel persistente de proactividad antes
 de entrar en descanso. En AUSENTE-TRABAJANDO se procesa la cola segura de la
-Fase 5; el informe detallado al regresar se completa en la Fase 6.
+Fase 5. Al volver por chat, atajo, palabra de activación o con `estoy de
+vuelta`, Aura consulta las ejecuciones guardadas desde la última transición a
+AUSENTE-TRABAJANDO, muestra el detalle en el chat y habla un resumen de máximo
+cinco frases/puntos. Solo reporta estados y nombres de skills; no repite texto
+de resultados externos. Si respondes `no`, vuelve a ATENTA y luego entra en
+DESCANSO según el temporizador configurado.
+
+No existe un listener dedicado para detectar el desbloqueo de Windows: ese
+evento no se declara soportado. El regreso automático ocurre al recibir una
+señal de actividad dentro de Aura, sin polling adicional.
 
 Las cifras vigentes, el comando de medición y los resultados de liberación de
 TTS están en «Medición de recursos». El objetivo histórico de ≈42 MB aún no
