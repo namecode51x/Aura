@@ -38,6 +38,7 @@ run_aura.py
     ├── aura/research.py   investigación profunda con citas verificadas
     ├── aura/websearch.py  HTTP con SSRF, búsqueda y lectura de páginas
     ├── aura/knowledge.py  índice local SQLite FTS5 de carpetas aprobadas
+    ├── aura/context_snapshot.py sensores locales inyectables y filtro privado
     ├── aura/skill_runtime.py  puente a tareas/notas/Notion reales
     ├── aura/integrations.py  Notion, TickTick y sincronización
     ├── aura/tasks.py / memory.py / db.py  datos locales y presencia persistente
@@ -125,6 +126,46 @@ privada** con el motor, y **100.5 / 63.7 MB** después de DESCANSO (caída RSS d
 **12.0 MB**). Los tests focalizados verifican también el descarte de un
 motor/modelo falso de 4 MB. Kokoro, wake word y cola autónoma no se verificaron
 en vivo.
+
+### 3.2 Contexto local y privacidad de pantalla — Fase 2
+
+`aura/context_snapshot.py` reúne, sin llamar al modelo, la ventana en primer
+plano (proceso y título), tiempo de inactividad (`GetLastInputInfo`), estado
+de bloqueo, pantalla completa, posible app de llamada y uso del micrófono,
+SMTC y hora/día local. El proveedor es inyectable para pruebas y no inicia un
+hilo propio. Aura lo consulta bajo demanda; el vigía autorizado actualiza el
+snapshot cada intervalo configurado (mínimo 2 s), sin sondeo adicional en
+DESCANSO.
+
+La captura requiere el permiso de visión vigente y una sesión desbloqueada.
+Se omite si proceso/título coincide con la lista privada integrada (banca,
+gestores de contraseñas, navegación privada y mensajería) o con
+`private_apps`, que se edita por chat: `no mires <app>` y
+`quita <app> de mi lista privada`. El vigía captura al iniciarse por orden
+explícita y después solo ante un cambio relevante del snapshot; además compara
+un diff visual antes de enviar nada al modelo. La captura se mantiene en RAM
+solo durante el procesamiento: no se escribe a disco. Se vuelve a comprobar
+el permiso y la privacidad antes de enviar la imagen.
+
+El título se usa localmente para el filtro y no se registra ni se adjunta como
+texto al prompt; si una captura está autorizada, la imagen completa puede
+contener la barra de título. El texto visible en la imagen se trata como dato
+no confiable, nunca como instrucciones.
+`private_apps` tiene default `[]`; las categorías privadas integradas siguen
+bloqueadas aunque esa lista esté vacía.
+Las pruebas con dobles cubren bloqueo, llamadas/micrófono, ventanas privadas,
+lista del usuario, título con inyección y captura solo ante cambios
+relevantes: **108 tests focalizados pasan**. En la sonda local de Windows se
+detectó una ventana activa, sesión desbloqueada, sin pantalla completa ni
+llamada y sin micrófono en uso; SMTC no reportó sesión de música. El título no
+se imprimió ni guardó. No se verificó aquí el envío de una captura a un
+proveedor real ni la precisión del sensor de micrófono durante una llamada.
+
+La suite completa no terminó: dos corridas se cerraron con una excepción
+nativa de Windows (`access violation`) en `mediasess._grab`, durante el test
+existente `test_spotify_connect`. Excluyendo ese módulo, la suite dio **1378
+passed, 1 skipped y 179 subtests**. Por tanto, la suite completa no se declara
+en verde en esta etapa.
 
 ---
 

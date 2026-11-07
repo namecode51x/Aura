@@ -746,6 +746,11 @@ _OPEN_CONTEXT = re.compile(
     r"^(?:(?:una?|el|la|mi)\s+)?(?:ventana|navegador|browser|app|"
     r"aplicaci[oó]n)\s+(?:(?:de|del)\s+)?",
     re.IGNORECASE)
+_NO_LOOK_APP = re.compile(
+    r"^no\s+mires\s+(?P<app>.+?)\s*[.!?]*$", re.IGNORECASE)
+_ALLOW_LOOK_APP = re.compile(
+    r"^(?:quita|elimina)\s+(?P<app>.+?)\s+de\s+mi\s+lista\s+privada"
+    r"\s*[.!?]*$", re.IGNORECASE)
 
 
 def _clean_app_target(text: str) -> str:
@@ -1179,6 +1184,18 @@ def route(text: str) -> Optional[Command]:
         return Command("set_voice_engine", arg="sapi")
     if _EDGE_VOICE.match(view):
         return Command("set_voice_engine", arg="edge")
+
+    # -- privacidad de contexto y pantalla: instrucciones explícitas ---------
+    private_app = _NO_LOOK_APP.match(view)
+    if private_app:
+        app_name = _extract(private_app, raw, view, "app").strip(" ?.!,")
+        if app_name:
+            return Command("private_app_add", arg=app_name)
+    public_app = _ALLOW_LOOK_APP.match(view)
+    if public_app:
+        app_name = _extract(public_app, raw, view, "app").strip(" ?.!,")
+        if app_name:
+            return Command("private_app_remove", arg=app_name)
 
     # -- permisos y pantalla: decisiones tuyas, frases explicitas ------------
     if _GRANT_STATUS.match(view):

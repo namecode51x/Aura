@@ -117,6 +117,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "screen_vision": False,
         "screen_watch": False,
     },
+    "private_apps": [],                 # nunca capturar ni comentar estas ventanas
     "screen_watch_seconds": 8.0,        # cada cuanto mira el modo vigia
 
     # ---- agente acotado (aura/agent.py) -----------------------------------

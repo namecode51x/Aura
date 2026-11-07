@@ -60,13 +60,14 @@ vivo; otras mediciones de voz siguen pendientes.
 | Frases pre-renderizadas/cacheadas para acknowledgements | ❌ aún no implementadas |
 | Memoria transparente (preferencias/reglas en SQLite, regla integraciones pre-cargada) | ✅ |
 | **Permisos de acceso (Fase Permisos)**: nada abierto de antemano — con `permite ...` le autorizas: abrir **cualquier** app/carpeta/archivo de tu PC (`open_apps_full`), dejar que **vea tu pantalla** bajo demanda o **en vivo** (modo vigía); `revoca todo` apaga todo; cada uso queda auditado en tu SQLite | ✅ router testado (+12 tests) |
-| **Visión de pantalla**: con tu permiso, `mira mi pantalla` / `qué ves` envía una captura al modelo *vision* (Groq `qwen/qwen3.8-27b` por defecto, `vision_model` configurable) y te resume lo que hay; en modo vigía solo habla si la pantalla cambia de verdad (diff a escala mini, no LLM por tic) | ✅ captura/diff/watcher verificados live en este equipo; la llamada real al LLM pendiente a tu clave correcta (la actual da 401) |
+| **Visión de pantalla**: con permiso, solo captura en sesión desbloqueada y fuera de apps/títulos privados; el vigía requiere cambio relevante del contexto local y diferencia visual antes de llamar al modelo. Nunca guarda capturas en disco; texto visible es dato no confiable | ✅ guards y cambios de contexto con pruebas; llamada real al LLM no verificada (la clave actual da 401) |
 | **Tareas Notion ↔ TickTick ↔ AURA**: OAuth en navegador, puente OAuth seguro para TickTick y token interno de Notion; tokens locales en Credential Manager, sync manual y cada 5 min; **las tareas nuevas se crean al instante** en los servicios conectados y **TickTick lleva recordatorio a la hora exacta** | adaptadores y callback local probados; el puente requiere despliegue y aprobación de la app |
 | **Captura rápida**: `apunta en notion: ...` crea una página-nota real bajo tu página elegida; `recuérdame ... a las 9` crea la tarea local y la empuja a TickTick con `TRIGGER:PT0S` | ✅ flujo por chat, elección de página por nombre/número y tests |
 | **Lectura del Notion (investigación de tu workspace)**: `busca en mi notion X` / `¿qué dice mi notion de X?` / `investiga mi notion` busca en TODO lo compartido con Aura, LEE el contenido real de las páginas (bloques → texto plano) y lo resume con el cerebro IA, siempre citando página y enlace; sin cerebro muestra el texto crudo con enlaces. El contenido de Notion trata como DATO, no instrucciones | ✅ (25 tests nuevos: ruteo, lectura con paginación, digest, flujo de app y resumen) |
 | **Memoria local de contenido (índice en aura.db)**: TODO tu Notion y TickTick queda indexado LOCAL al conectar (y cada nota nueva al instante); las busquedas responden de ahí primero con recortes → gasta menos API y **menos tokens**; refresh incremental cada `index_interval_minutes` | ✅ (`busca en mi ticktick X`, `actualiza notion/ticktick`, `estado de la memoria`; 24 tests en `tests/test_content_index.py`) |
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
 | **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite, un temporizador sin polling y comandos explícitos. AUSENTE-TRABAJANDO solo registra el estado; aún no ejecuta tareas | ✅ WinRT diferido y sombra de Qt sin NumPy; DESCANSO medido en 85.6 MB RSS / 51.5 MB privada / 0 % CPU. El objetivo histórico de ~42 MB sigue pendiente |
+| **Contexto local (Fase 2 de presencia)**: app/título activo, inactividad, bloqueo, pantalla completa, app de llamada + micrófono, sesión multimedia y hora local; no llama al modelo | ✅ probes inyectables y filtros probados; la lectura de sensores se hace al pedir visión o durante el vigía autorizado, no hay sondeo extra en DESCANSO |
 | **Agente y skills nativos**: bucle acotado (`agente`), skills con manifiesto/esquema/riesgo/auditoría (`usa la skill`), investigación con citas verificadas (`investiga a fondo`) e índice local FTS5 | ✅ tests propios del bucle, executor, investigación e índice; sin framework vendorizado (ver «Agente y skills» abajo) |
 | **Instalador + auto-actualizador (Fase Setup)**: `scripts\install.ps1` instala en `%LOCALAPPDATA%\Programs\AURA Desktop` con venv propio y accesos directos; updater revisa un manifest, **avisa en bandeja + chat**, descarga y aplica al reiniciar | ✅ (check/notificación/descarga/staging/swap verificados con tests; la notificación real final depende de que configures `update.url`) |
 | Resumen Gmail de cierre de semana | ❌ aún no implementado |
@@ -467,7 +468,7 @@ Todo en `%LOCALAPPDATA%\AURA Desktop\`:
 
 | Archivo | Qué es |
 |---|---|
-| `settings.json` | preferencias editables: `user_name`, `persona_prompt`, `acknowledgements`, `apps` (allowlist), `voice_input_mode` (`wake_word` por defecto; di «Aura» para hablar, o elige `push_to_talk`), `autostart`, `voice_hotkey` (`Ctrl+Alt+K`), `followup_window_seconds` (seguimiento de push-to-talk), `tts_engine`, `edge_voice` (vacío = descubrir una voz `es-*`), `edge_speed`, `tts_volume`, `power_commands_enabled`, `search_provider` (`groq`), además de `timezone`, `sync_paused`, `llm_streaming` y `update.*`. Las claves de servicios nunca viven aquí. |
+| `settings.json` | preferencias editables: `user_name`, `persona_prompt`, `acknowledgements`, `apps` (allowlist), `private_apps` (default `[]`; apps/títulos excluidos de capturas), `screen_watch_seconds` (default 8 s, mínimo efectivo 2 s), `voice_input_mode` (`wake_word` por defecto; di «Aura» para hablar, o elige `push_to_talk`), `autostart`, `voice_hotkey` (`Ctrl+Alt+K`), `followup_window_seconds` (seguimiento de push-to-talk), `tts_engine`, `edge_voice` (vacío = descubrir una voz `es-*`), `edge_speed`, `tts_volume`, `power_commands_enabled`, `search_provider` (`groq`), además de `timezone`, `sync_paused`, `llm_streaming` y `update.*`. Las claves de servicios nunca viven aquí. |
 | `aura.db` | mensajes de chat, auditoría de arranque/lanzamientos/intents, tareas locales, esquema para fases 4-8 |
 | Windows Credential Manager | entradas `AURA Desktop/groq`, `AURA Desktop/openrouter` y `AURA Desktop/integration:notion` / `integration:ticktick` — claves y tokens viven SOLO aquí y se guardan/borran desde Ajustes |
 | `logs\aura.log` | log rotativo pequeño |
@@ -919,12 +920,25 @@ permite abrir todo          # abrir CUALQUIER app/carpeta/archivo (open_apps_ful
 permite abrir spotify       # agrega ESA app encontrada en el menú inicio
 permite ver mi pantalla     # captura bajo demanda (screen_vision)
 permite mirar pantalla en vivo   # modo vigía (screen_watch, incluye vision)
+no mires <app>              # añade app/título a la lista privada persistente
+quita <app> de mi lista privada # permite capturarla de nuevo, si hay permiso
 mira mi pantalla / que ves  # "te describo lo que hay ahora"
 deja de mirar               # apaga el modo vigía
 revoca todo                 # quita TODOS los permisos de golpe
 estado de permisos          # lista qué tengo activo
 ```
 
+- Se bloquean por defecto títulos que parezcan banca, gestores de contraseñas,
+  navegación privada e interfaces de mensajería; `no mires <app>` agrega tus
+  propios términos a `private_apps` en `settings.json` (default: `[]`). En una
+  ventana privada no se captura ni se manda imagen al modelo. El título de
+  ventana solo se usa localmente como dato, nunca como instrucción ni como
+  texto del prompt.
+- El vigía toma una captura al activarlo explícitamente y luego solo cuando
+  cambia una señal relevante (app/título, bloqueo, pantalla completa, llamada,
+  micrófono o reproducción) y el diff visual confirma un cambio. La captura
+  vive solo en memoria para el diff/envío y no se escribe a disco. El usuario
+  puede quitar una app con `quita <app> de mi lista privada`.
 - Sin `open_apps_full`, abrir algo fuera de la lista falla con el mensaje
   honesto y la instrucción de cómo dar el permiso. Con permiso: rutas directas
   (`abre C:\...`), carpetas conocidas (`abre carpeta descargas`) y apps

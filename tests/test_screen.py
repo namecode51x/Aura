@@ -1,5 +1,6 @@
 import io
 import unittest
+from types import SimpleNamespace
 
 from PIL import Image
 
@@ -100,6 +101,65 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(events["starts"], [])
         self.assertEqual(len(events["errors"]), 1)
         self.assertIn("sesion bloqueada", events["errors"][0])
+
+    def test_context_watcher_captures_only_on_relevant_change(self):
+        shots = [jpeg_of((100, 100, 100)), jpeg_of((250, 250, 250))]
+        capture_count = []
+        snapshots = iter((
+            SimpleNamespace(relevant_key=("code.exe", "one.py")),
+            SimpleNamespace(relevant_key=("code.exe", "one.py")),
+            SimpleNamespace(relevant_key=("code.exe", "two.py")),
+        ))
+        events = {"starts": [], "changes": [], "errors": []}
+        watcher = screen.ScreenWatcher(
+            0.1,
+            on_start=lambda shot: events["starts"].append(shot),
+            on_change=lambda shot: (
+                events["changes"].append(shot), watcher.stop()),
+            on_error=events["errors"].append,
+            snapshot_fn=lambda: next(snapshots),
+            context_guard=lambda _: True,
+        )
+
+        def fake_capture():
+            index = len(capture_count)
+            capture_count.append(index)
+            return shots[min(index, len(shots) - 1)]
+
+        orig_capture = screen.capture
+        screen.capture = fake_capture
+        try:
+            watcher._stop.wait = lambda _timeout: False
+            watcher.start()
+            watcher._thread.join(timeout=5)
+        finally:
+            screen.capture = orig_capture
+
+        self.assertEqual(len(capture_count), 2)
+        self.assertEqual(len(events["starts"]), 1)
+        self.assertEqual(len(events["changes"]), 1)
+        self.assertEqual(events["errors"], [])
+
+    def test_context_watcher_does_not_capture_private_context(self):
+        private_context = SimpleNamespace(relevant_key=("bank.exe", "private"))
+        captures = []
+        watcher = screen.ScreenWatcher(
+            0.1,
+            on_start=lambda _: self.fail("private window was captured"),
+            on_change=lambda _: self.fail("private window was captured"),
+            on_error=lambda message: self.fail(message),
+            snapshot_fn=lambda: private_context,
+            context_guard=lambda _: False,
+        )
+        watcher._stop.wait = lambda _timeout: (watcher.stop() or True)
+        orig_capture = screen.capture
+        screen.capture = lambda: captures.append(True)
+        try:
+            watcher.start()
+            watcher._thread.join(timeout=5)
+        finally:
+            screen.capture = orig_capture
+        self.assertEqual(captures, [])
 
 
 if __name__ == "__main__":
