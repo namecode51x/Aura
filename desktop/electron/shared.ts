@@ -181,6 +181,7 @@ export interface AuraDesktopApi {
   onVoiceIdentityStatus(callback: (status: VoiceIdentityStatus) => void): () => void;
   setLocationTracking(enabled: boolean): Promise<void>;
   openLocationSettings(): Promise<void>;
+  openExternal(url: string): Promise<void>;
   onLocation(callback: (event: LocationEvent) => void): () => void;
   setDashboardModule(module: 'weather' | 'system', enabled: boolean, refreshIntervalMs?: number): Promise<void>;
   onWeather(callback: (weather: WeatherState) => void): () => void;

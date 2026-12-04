@@ -4017,6 +4017,24 @@ if (!hasInstanceLock) {
         }
         await shell.openExternal('ms-settings:privacy-location');
       });
+      ipcMain.handle('aura:open-external', async (event, url: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede abrir enlaces externos.');
+        }
+        if (typeof url !== 'string') {
+          throw new TypeError('El enlace externo no es válido.');
+        }
+        let parsed: URL;
+        try {
+          parsed = new URL(url);
+        } catch {
+          throw new TypeError('El enlace externo no es válido.');
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw new TypeError('Solo se permiten enlaces HTTP o HTTPS.');
+        }
+        await shell.openExternal(parsed.toString());
+      });
       ipcMain.handle('aura:set-dashboard-module', (event, module: unknown, enabled: unknown, refreshIntervalMs?: unknown) => {
         if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
           throw new Error('Solo el panel principal puede activar los módulos de telemetría.');

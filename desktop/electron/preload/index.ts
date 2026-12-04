@@ -109,6 +109,7 @@ const api: AuraDesktopApi = {
   },
   setLocationTracking: (enabled) => ipcRenderer.invoke('aura:set-location-tracking', enabled),
   openLocationSettings: () => ipcRenderer.invoke('aura:open-location-settings'),
+  openExternal: (url: string) => ipcRenderer.invoke('aura:open-external', url),
   onLocation: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, location: LocationEvent) => callback(location);
     ipcRenderer.on('aura:location', listener);

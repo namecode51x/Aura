@@ -320,3 +320,47 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 @media (prefers-reduced-motion: reduce) {
   .core-orbit, .core-scanline, .core-visual--thinking .core-readout i, .signal-indicator.is-starting { animation: none !important; }
 }
+
+/* Ayudas directas para conseguir tokens e IDs de integraciones */
+.settings-credential-help {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 10px 0 4px;
+  padding: 9px 11px;
+  border: 1px solid rgba(98, 232, 255, .12);
+  border-radius: 9px;
+  background: rgba(98, 232, 255, .035);
+  color: #8099a7;
+  font-size: 8px;
+  line-height: 1.5;
+}
+.settings-credential-help > span {
+  letter-spacing: .04em;
+}
+.settings-external-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #7fe7ff;
+  cursor: pointer;
+  font: inherit;
+  letter-spacing: .03em;
+  text-decoration: underline;
+  text-decoration-color: rgba(127, 231, 255, .35);
+  text-underline-offset: 3px;
+  transition: color .16s ease, text-decoration-color .16s ease;
+}
+.settings-external-link:hover {
+  color: #c8f7ff;
+  text-decoration-color: rgba(200, 247, 255, .8);
+}
+.settings-external-link:focus-visible {
+  outline: 1px solid rgba(98, 232, 255, .55);
+  outline-offset: 3px;
+  border-radius: 3px;
+}

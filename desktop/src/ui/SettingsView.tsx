@@ -66,6 +66,29 @@ function SettingField({ label, description, children }: {
   );
 }
 
+function ExternalHelpLink({ url, children, onError }: {
+  url: string;
+  children: ReactNode;
+  onError: (message: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="settings-external-link"
+      title={url}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void window.aura.openExternal(url).catch((reason: unknown) => {
+          onError(reason instanceof Error ? reason.message : String(reason));
+        });
+      }}
+    >
+      {children} <span aria-hidden="true">↗</span>
+    </button>
+  );
+}
+
 export function SettingsView({
   page,
   preferences,
@@ -904,6 +927,15 @@ export function SettingsView({
               <button disabled={busy || apiKey.trim().length < 8} onClick={() => void saveApiKey()}>GUARDAR</button>
               <button className="settings-danger-button" disabled={busy || !apiKeyStatus[provider]} onClick={() => void removeApiKey()}>BORRAR</button>
             </div>
+            <div className="settings-credential-help">
+              <span>¿Dónde consigo la clave de {provider === 'groq' ? 'Groq' : 'OpenRouter'}?</span>
+              <ExternalHelpLink
+                url={provider === 'groq' ? 'https://console.groq.com/keys' : 'https://openrouter.ai/keys'}
+                onError={setError}
+              >
+                Abrir {provider === 'groq' ? 'console.groq.com/keys' : 'openrouter.ai/keys'}
+              </ExternalHelpLink>
+            </div>
             <small className="settings-key-status">{apiKeyStatus[provider] ? 'CLAVE CIFRADA CONFIGURADA' : 'SIN CLAVE GUARDADA'}</small>
           </section>
 
@@ -924,6 +956,12 @@ export function SettingsView({
                 <p className="settings-security-note">
                   Registra tu aplicación en {developerUrl}; usa credenciales de aplicación (Client ID y Client Secret), no una clave de transmisión.
                 </p>
+                <div className="settings-credential-help">
+                  <span>¿Dónde creo la app de {label}?</span>
+                  <ExternalHelpLink url={`https://${developerUrl}`} onError={setError}>
+                    Abrir {developerUrl}
+                  </ExternalHelpLink>
+                </div>
                 <div className="settings-fields-grid">
                   <SettingField label={`Client ID de ${label}`}>
                     <input
@@ -1038,6 +1076,12 @@ export function SettingsView({
               Comparte cada página o base con esa integración desde «Connections». Pega aquí su «Internal Integration Secret», no el Integration ID.
               Aura valida el token y lo guarda en el Administrador de credenciales de Windows; nunca lo muestra en el chat.
             </p>
+            <div className="settings-credential-help">
+              <span>¿Dónde consigo el token de Notion?</span>
+              <ExternalHelpLink url="https://www.notion.so/profile/integrations" onError={setError}>
+                Abrir integraciones de Notion
+              </ExternalHelpLink>
+            </div>
             <SettingField label="Token de integración de Notion">
               <input
                 type="password"
@@ -1081,6 +1125,12 @@ export function SettingsView({
               <code className="integration-redirect-uri">{TICKTICK_REDIRECT_URI}</code>.
               Debe coincidir literalmente: mismo protocolo, host, puerto y ruta; sin barra final. Si TickTick muestra “At least one redirect_uri must be registered with the client”, esa URI todavía no está registrada en esa app: introducir el Client ID y el secreto no la registra. Aura abre TickTick para que autorices lectura y escritura; el secreto y los tokens se guardan en el Administrador de credenciales de Windows.
             </p>
+            <div className="settings-credential-help">
+              <span>¿Dónde consigo el Client ID y el Client Secret?</span>
+              <ExternalHelpLink url="https://developer.ticktick.com/manage" onError={setError}>
+                Abrir developer.ticktick.com
+              </ExternalHelpLink>
+            </div>
             <div className="ticktick-redirect-confirmation">
               <button
                 className="settings-action"
@@ -1160,6 +1210,18 @@ export function SettingsView({
             <p className="settings-security-note">
               En Google Cloud crea un cliente OAuth de tipo aplicación de escritorio y activa Gmail API y Google Calendar API. AURA usa el navegador del sistema, un retorno local temporal y PKCE; no necesita Client Secret ni registrar una URL de retorno.
             </p>
+            <div className="settings-credential-help">
+              <span>¿Dónde creo el Client ID?</span>
+              <ExternalHelpLink url="https://console.cloud.google.com/apis/credentials" onError={setError}>
+                Abrir credenciales de Google Cloud
+              </ExternalHelpLink>
+              <ExternalHelpLink url="https://console.cloud.google.com/apis/library/gmail.googleapis.com" onError={setError}>
+                Activar Gmail API
+              </ExternalHelpLink>
+              <ExternalHelpLink url="https://console.cloud.google.com/apis/library/calendar-json.googleapis.com" onError={setError}>
+                Activar Calendar API
+              </ExternalHelpLink>
+            </div>
             <div className="settings-fields-grid">
               <SettingField label="Client ID de Google">
                 <input value={googleClientId} maxLength={256} onChange={(event) => setGoogleClientId(event.target.value)} autoComplete="off" />
