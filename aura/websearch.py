@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import html as html_mod
 import ipaddress
+import json
 import re
 import socket
 import threading
@@ -38,6 +39,7 @@ SPEED_CAP = 60.0
 WIKI_ENDPOINT = "https://{lang}.wikipedia.org/w/api.php"
 WIKI_LANGS = ("es", "en")
 DDG_INSTANT = "https://api.duckduckgo.com/"
+TAVILY_SEARCH = "https://api.tavily.com/search"
 ALLOWED_PORTS = {None, 80, 443}
 MAX_REDIRECTS = 4
 DEFAULT_TIMEOUT = 12.0
@@ -117,6 +119,8 @@ class SearchResult:
     url: str
     title: str
     snippet: str
+    limited: bool = False
+    limited_reason: str = ""
 
     def evidence_line(self) -> str:
         return f"- {self.title} — {self.url} — {self.snippet}"
@@ -313,19 +317,95 @@ def _ddg_instant(query: str, timeout: float, getter) -> SearchResult | None:
     return SearchResult(url=url, title=heading or query, snippet=abstract[:280])
 
 
-def search(query: str, *, limit: int = 5, timeout: float = 10.0,
-           session: requests.Session | None = None) -> list[SearchResult]:
-    """Busca en la web con proveedores sin clave.
+def _tavily_search(query: str, limit: int, timeout: float, api_key: str,
+                    getter) -> tuple[list[SearchResult], str]:
+    """Return Tavily URLs (never its answer) and a safe fallback reason."""
+    try:
+        response = getter.post(
+            TAVILY_SEARCH,
+            headers={"Authorization": f"Bearer {api_key}",
+                     "Content-Type": "application/json"},
+            json={"query": query, "search_depth": "basic",
+                  "max_results": min(8, limit + 3), "include_answer": False,
+                  "exclude_domains": ["reddit.com", "quora.com",
+                                      "stackoverflow.com", "stackexchange.com",
+                                      "facebook.com", "pinterest.com",
+                                      "tiktok.com"]},
+            timeout=timeout, allow_redirects=False,
+        )
+    except requests.RequestException:
+        return [], "error de conexión"
+    if response.status_code == 429:
+        return [], "Tavily respondió 429; no se reintentó"
+    if response.status_code in (432, 433):
+        return [], "Tavily indicó que no hay cuota disponible"
+    if response.status_code == 434:
+        return [], "Tavily no pudo obtener contenido en vivo"
+    if response.status_code != 200:
+        return [], f"Tavily respondió HTTP {response.status_code}"
+    try:
+        payload = response.json()
+    except (ValueError, TypeError):
+        return [], "Tavily devolvió una respuesta inválida"
+    results: list[SearchResult] = []
+    seen: set[str] = set()
+    ranked = []
+    for item in payload.get("results", [])[:8]:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        try:
+            url = check_url(url, resolve=False)
+            key = canonical_url(url)
+        except WebError:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        host = url.split("/", 3)[2].lower().split(":", 1)[0]
+        if any(host == domain or host.endswith("." + domain) for domain in (
+                "reddit.com", "quora.com", "stackoverflow.com",
+                "stackexchange.com", "facebook.com", "pinterest.com",
+                "tiktok.com")):
+            continue
+        official = int(host.endswith((".gov", ".edu", ".int", ".mil"))
+                       or ".gov." in host or ".edu." in host)
+        try:
+            relevance = float(item.get("score") or 0)
+        except (TypeError, ValueError):
+            relevance = 0.0
+        ranked.append((official, relevance, SearchResult(
+            url=url,
+            title=str(item.get("title") or url)[:240],
+            snippet=_text_of(str(item.get("content") or ""))[:280],
+        )))
+    ranked.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    results = [row[2] for row in ranked[:limit]]
+    return results, ""
 
-    Orden: DuckDuckGo Instant Answer (si hay respuesta directa) y Wikipedia
-    (español, luego inglés). Devuelve solo URLs públicas que ``fetch`` puede
-    leer; si no hay nada, lanza WebError en vez de inventar resultados.
+
+def search(query: str, *, limit: int = 5, timeout: float = 10.0,
+           session: requests.Session | None = None,
+           tavily_api_key: str | None = None) -> list[SearchResult]:
+    """Use Tavily first, falling back to DDG/Wikipedia as limited search.
+
+    Search snippets are discovery hints only. Only a later ``fetch`` makes a
+    page a source. A Tavily failure (including quota/429) gets one limited
+    fallback; there are no Tavily retries.
     """
     query = (query or "").strip()
     if not query:
         raise WebError("sin_consulta", "Falta el tema a buscar.")
     limit = max(1, min(int(limit), 8))
     getter = session or requests
+    fallback_reason = ""
+    if tavily_api_key:
+        results, fallback_reason = _tavily_search(
+            query, limit, timeout, tavily_api_key, getter)
+        if results:
+            return results[:limit]
+    else:
+        fallback_reason = "no hay clave de Tavily"
     results: list[SearchResult] = []
     seen: set[str] = set()
 
@@ -344,8 +424,57 @@ def search(query: str, *, limit: int = 5, timeout: float = 10.0,
 
     if not results:
         raise WebError("sin_resultados",
-                       "No encontré resultados utilizables en la web.")
+                       "Búsqueda limitada: " + fallback_reason
+                       + ". No encontré resultados utilizables en Wikipedia "
+                       "ni DuckDuckGo.")
+    if fallback_reason:
+        results = [SearchResult(item.url, item.title, item.snippet, True,
+                                fallback_reason) for item in results]
     return results[:limit]
+
+
+def fetch_json(url: str, *, timeout: float = 8.0,
+               max_bytes: int = 200_000) -> dict:
+    """Read bounded JSON through the same public-address/SSRF protections."""
+    pins: dict[str, str] = {}
+    current = _validated_pin(url, pins)
+    getter = requests.Session()
+    adapter = PinnedAddressAdapter(pins)
+    getter.mount("http://", adapter)
+    getter.mount("https://", adapter)
+    try:
+        response = getter.get(
+            current, headers={"User-Agent": USER_AGENT}, timeout=timeout,
+            allow_redirects=False, stream=True)
+        try:
+            if response.status_code != 200:
+                raise WebError("http_error",
+                               f"El servicio respondió con código {response.status_code}.")
+            content_type = (response.headers.get("Content-Type") or "").lower()
+            if content_type and "json" not in content_type:
+                raise WebError("sin_json", "El servicio no devolvió JSON.")
+            data = bytearray()
+            for chunk in response.iter_content(8192):
+                data.extend(chunk)
+                if len(data) > max_bytes:
+                    raise WebError("demasiado_grande",
+                                   "La respuesta JSON superó el tamaño permitido.")
+            try:
+                value = json.loads(data.decode(
+                    response.encoding or "utf-8", errors="strict"))
+            except (ValueError, UnicodeError) as exc:
+                raise WebError("json_invalido",
+                               "El servicio devolvió JSON inválido.") from exc
+            if not isinstance(value, dict):
+                raise WebError("json_invalido",
+                               "El servicio devolvió un objeto inesperado.")
+            return value
+        finally:
+            response.close()
+    except requests.RequestException as exc:
+        raise WebError("red", "No pude consultar el servicio web.") from exc
+    finally:
+        getter.close()
 
 
 # -- lectura de una página --------------------------------------------------

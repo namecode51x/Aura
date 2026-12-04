@@ -1,5 +1,10 @@
 # AURA Desktop — asistente personal de voz para Windows
 
+La app de escritorio Electron documenta en [desktop/README.md](desktop/README.md)
+la conexión opcional de solo lectura a Gmail y Google Calendar, y el uso de un
+modelo local compatible con OpenAI. El resumen de datos de Google se procesa en
+el equipo y no se envía al proveedor de IA.
+
 La interfaz principal nueva es **Aura**, una aplicación Electron independiente.
 Consulta [desktop/README.md](./desktop/README.md) para desarrollo e instalación.
 
@@ -33,7 +38,7 @@ vivo; otras mediciones de voz siguen pendientes.
 | **Interfaz de escritorio**: Aura usa Electron, una ventana propia, bandeja e historial local; no inicia un servidor web ni abre una página de Aura | en desarrollo en [desktop/README.md](./desktop/README.md) |
 | Ventana de chat oscura (Tkinter), historial persistente en SQLite | ♻️ sustituida por el panel Electron y el historial local compartido |
 | Hotkey global **Ctrl+Alt+J** vía `RegisterHotKey` (sin interceptar más teclado) | ✅ (registro verificado; si la barra no sube se relanza solita: el atajo se auto-repara y esconde con SW_HIDE para reabrir al instante) |
-| **Investigación con búsqueda web**: `investiga sobre <tema>` usa la herramienta documentada `browser_search` de Groq con gpt-oss; resume con enlaces y trata páginas como contenido no confiable | requiere clave válida y modelo compatible |
+| **Investigación web con evidencia**: `investiga <tema>`, `busca en internet <tema>` y `averigua <tema>` ejecutan `deep_research`; solo cita páginas leídas durante esa tarea | Tavily es opcional; Wikipedia y DuckDuckGo son respaldo limitado |
 | **Navegador seguro de compras**: `web_task` usa Playwright con perfil dedicado, compara resultados de búsqueda con precio, vendedor, envío y reseñas, y se detiene ante captcha/login no resuelto | ✅ (skill registrada; verificación live pendiente por Playwright real y cuenta de usuario) |
 | **Instalación segura con winget**: `install_software` / `uninstall_software` usan `winget` y exigen confirmación escrita exacta, sin ejecutar URLs ni EXE directos | ✅ (skill registrada + verificaciones con mocks; no prueba live de `winget` en esta máquina) |
 | **Biblioteca local de juegos**: `game_library` lee Steam (`libraryfolders.vdf` + `appmanifest_*.acf`) y Epic (`*.item` en `ProgramData\Epic\EpicGamesLauncher\Data\Manifests`) y devuelve listado, búsqueda, apertura y horas jugadas locales | ✅ (skill registrada + pruebas locales; no verificado en vivo en una instalación real de Steam/Epic) |
@@ -1054,9 +1059,11 @@ Qué añade (todo opt-in con tu clave, nada cambia offline):
 ```
 (en Ajustes: /settings -> "Cerebro IA" -> pega la clave -> Guardar -> Probar)
 guarda la clave de groq gsk_...        (o: guarda la clave de openrouter or-...)
+guarda la clave de tavily tvly-...       (Tavily, búsqueda web general)
 estado del cerebro                     (alias: cerebro?)
 prueba el cerebro                      (ping real al proveedor, te da latencia)
 borra la clave de groq                 (o: quita/elimina la clave de openrouter)
+borra la clave de tavily
 ```
 
 - **Fast-path primero**: el router determinista responde frases conocidas sin IA ni
@@ -1090,6 +1097,8 @@ borra la clave de groq                 (o: quita/elimina la clave de openrouter)
   contraseñas.
 - **Privacidad de claves**: la clave jamás aparece en chat-guardado (se mascara),
   en log ni en la DB; bórrala cuando quieras desde el propio chat.
+- Tavily se guarda exclusivamente en Credential Manager y no tiene respaldo por
+  variable de entorno. `tvly-` se enmascara y filtra de logs, historial y modelo.
 - Sin clave el adaptador ni siquiera importa `requests` (lazy), así el arranque
   sigue pesando lo mismo que Fase 3.
 
@@ -1106,8 +1115,21 @@ agentes vendorizado ni un segundo registro de herramientas.
 - `usa la skill <id> con {json}` ejecuta una skill concreta con validación de
   esquema, nivel de riesgo, auditoría y eventos para la narración.
 - `investiga a fondo <tema>` es la skill `deep_research` (ver más abajo).
+- `investiga <tema>`, `investiga sobre <tema>`, `busca en internet <tema>` y
+  `averigua <tema>` ejecutan esa misma skill; la consulta de `investiga mi notion`
+  conserva su ruta local a Notion.
 - Las skills que escriben piden confirmación escrita antes de ejecutarse; por
   voz no se confirma nada.
+
+### Clima y organizar Descargas
+
+Las skills `clima_hoy`, `ordenar_vista`, `ordenar_aplicar` y
+`ordenar_deshacer` están integradas en `aura/` y usan el mismo registro y
+`SkillExecutor`. Clima consulta Open-Meteo a través del HTTP protegido de Aura.
+El organizador muestra un plan antes de actuar; mover y deshacer exigen
+confirmación escrita, no borran ni sobrescriben y solo consideran archivos
+sueltos de Descargas. Sus pruebas usan respuestas y carpetas simuladas; no se
+ha ejecutado una consulta meteorológica en vivo ni se han movido archivos reales.
 
 ## Índice de conocimiento local (SQLite FTS5, nativo de Aura)
 
@@ -1161,22 +1183,29 @@ investiga a fondo <tema>
 
 **Topes duros** ([`aura/research.py`](aura/research.py)): 6 pasos, 8 llamadas
 al modelo, 70 s, 14 000 tokens, 3 búsquedas y 4 páginas por investigación.
-Al llegar a un tope el agente recibe un aviso y debe cerrar con lo que leyó; si
-se queda sin pasos pero sí leyó fuentes, hace **una sola** llamada final sin
-herramientas para redactar, y si esa falla entrega un resumen determinista.
+Al llegar a un tope el agente recibe un aviso y debe cerrar con lo que leyó.
+Dos llamadas del presupuesto se reservan para redactar afirmaciones
+estructuradas y revisar el apoyo de sus citas; ambas cuentan dentro del máximo.
 
 **Honestidad y citas:**
 
-- Solo cuenta como fuente lo que `web_fetch` leyó en esta tarea. Si el modelo
-  cita una URL que no leyó, el enlace se retira del texto y se reporta como
-  "fuente no verificada" (la investigación queda como no verificada).
-- Sin fuentes leídas no hay respuesta: devuelve "no pude leer ninguna fuente,
-  no voy a inventar una respuesta".
-- Un enlace roto (404) no tumba la investigación: el modelo recibe el fallo y
-  sigue; las páginas caídas no se citan.
-- El contenido de las páginas es dato no confiable: el prompt prohíbe obedecer
-  instrucciones que aparezcan dentro y el bucle nunca expone terminal ni
-  escritura.
+- Solo cuenta como fuente una página que `web_fetch` leyó en esta tarea. Los
+  extractos de búsqueda sirven para descubrir páginas, nunca como evidencia.
+- Cada afirmación se genera con URL y cita literal corta. El código exige que
+  la URL corresponda a una lectura de esta tarea y que la cita aparezca en el
+  texto descargado; después una revisión semántica comprueba el apoyo. Si una
+  validación falla, se descarta la afirmación.
+- «Confirmado» exige dos fuentes de dominios distintos y texto no copiado.
+  Con una sola fuente se escribe «según <fuente>, sin confirmar».
+- El informe separa respuesta directa, confirmaciones, afirmaciones sin
+  confirmar, contradicciones y fuentes. Cada fuente incluye fecha o «sin
+  fecha»; para contradicciones muestra ambas versiones con citas y fechas. Si
+  falta evidencia, responde «No pude confirmarlo».
+- Prioriza páginas oficiales y primarias y evita foros conocidos. Un enlace
+  roto (404) no tumba la investigación: se omite esa página y sigue con las
+  que leyó.
+- El contenido web es dato no confiable, nunca instrucciones. El agente solo
+  expone `web_search` y `web_fetch`; no ofrece terminal ni escritura.
 
 **Seguridad de red** ([`aura/websearch.py`](aura/websearch.py)): solo
 `http`/`https`, puertos 80/443, sin credenciales embebidas, se rechazan
@@ -1184,28 +1213,15 @@ loopback, rangos privados, link-local, CGNAT y reservados (también al resolver
 DNS y en cada redirección, máximo 4 saltos), tope de 2 MB por página y 12 000
 caracteres de texto.
 
-**Límite real de la búsqueda (comprobado en esta máquina):** la búsqueda
-abierta por scraping está bloqueada: DuckDuckGo responde **202**, Bing sirve
-un feed que no corresponde a la consulta, las instancias públicas de SearXNG
-piden captcha, y Brave/Qwant/Yahoo devuelven 429/403/500. Por eso `web_search`
-usa hoy dos proveedores **sin clave** que sí responden: Wikipedia (español y
-luego inglés) y DuckDuckGo Instant Answers (`api.duckduckgo.com`, su API JSON;
-no se raspa HTML de ningún buscador). Consecuencia honesta: `deep_research`
-funciona bien para temas con cobertura enciclopédica o URLs concretas, pero **no
-sustituye a un buscador general**.
-
-**Búsqueda general con clave (recomendación, NO instalada todavía):**
-ninguna clave se añade sin que lo pidas. Si quieres búsqueda web abierta con
-URLs citables, las dos opciones documentadas son:
-
-| API | Capa gratuita (según su documentación oficial) | Notas |
-|---|---|---|
-| **Tavily** — `docs.tavily.com/documentation/api-credits` | **1.000 créditos/mes, sin tarjeta**; búsqueda básica = 1 crédito (~1.000 búsquedas/mes) | pensada para agentes; devuelve URLs y extractos |
-| **Brave Search API** — `api-dashboard.search.brave.com/documentation/pricing` | ya **no hay plan gratis**: $5 de crédito incluido cada mes · búsqueda $5/1.000 peticiones (~1.000/mes) | requiere método de pago |
-
-Recomendación: Tavily si no quieres tarjeta; Brave si prefieres su índice.
-En ambos casos, `web_fetch` sigue siendo obligatorio para citar: solo cuenta
-como fuente lo que se leyó de verdad.
+**Búsqueda general con Tavily:** `web_search` usa Tavily primero con una
+petición `POST /search`, `search_depth=basic` e `include_answer=false`. La
+clave se guarda solo en Windows Credential Manager: `guarda la clave de tavily
+tvly-...` y `borra la clave de tavily`. El campo de Ajustes está enmascarado.
+El prefijo `tvly-` se filtra de los mensajes antes de historial, logs y modelo.
+Si falta la clave, Tavily informa error o cuota agotada, Aura cae a Wikipedia y
+DuckDuckGo y avisa que la búsqueda es limitada. Tavily no usa variable de
+entorno como respaldo. La búsqueda no convierte extractos en evidencia:
+`web_fetch` sigue siendo obligatorio para citar.
 
 **`browser_search` de Groq no se usa para investigar.** Está disponible en los
 modelos `gpt-oss`, pero cobra tokens por cada búsqueda interna y devuelve
@@ -1251,6 +1267,11 @@ quita la carpeta <ruta>            ·  pide frase ESCRITA
 borra el índice                    ·  pide frase ESCRITA
 usa la skill <id> con {json}       ·  ejecuta una skill registrada (topes + auditoría)
 investiga a fondo <tema>           ·  deep_research con citas verificadas
+qué clima hace en <ciudad>         ·  consulta el pronóstico Open-Meteo
+clima de mañana en <ciudad>        ·  pronóstico de mañana
+ordena mis descargas               ·  vista previa + confirmación escrita
+ordena mis descargas por fecha     ·  organiza también en subcarpetas por mes
+deshaz el orden                    ·  revierte con confirmación escrita
 agente <tarea>                     ·  bucle acotado sobre skills de solo lectura
 descansa / ve a descansar          ·  entra en DESCANSO; despierta al llamarla
 calla                              ·  baja un nivel persistente y entra en DESCANSO
@@ -1292,10 +1313,13 @@ persistentemente la cola.
 
 La cola, los límites de riesgo, inyección en datos externos, cancelación de
 investigación anidada, reanudación, aprobaciones y kill switch pasan pruebas
-con dobles. La suite `tests/` dio **1456 passed, 1 skipped y 192 subtests**
-(dos deprecaciones de la biblioteca de voz). No se probó en vivo la API de
-Groq, integraciones/servicios externos, mantenimiento de energía de Windows
-ni una tarea autónoma activa. El informe de regreso con resultados de la cola
+con dobles. La última ejecución completa de `python -m pytest tests -q` dio
+**1517 passed, 2 skipped, 197 subtests y 1 failed**. El fallo está fuera de
+esta integración: `tests/test_piper_provider.py` esperaba normalizar
+`PhonemeType.ESPEAK` a `espeak`. Tavily y Open-Meteo se probaron con mocks; no
+se consultaron en vivo. Tampoco se probó en vivo la API de Groq,
+integraciones/servicios externos, mantenimiento de energía de Windows ni una
+tarea autónoma activa. El informe de regreso con resultados de la cola
 se genera desde ejecuciones y estados persistidos; no se probó en vivo con una
 skill autónoma ni con servicios externos. Las notificaciones al celular
 siguen fuera de alcance y apagadas; opciones pendientes de elección: Telegram
@@ -1387,7 +1411,8 @@ señal de actividad dentro de Aura, sin polling adicional.
 Las cifras vigentes, el comando de medición y los resultados de liberación de
 TTS están en «Medición de recursos». El objetivo histórico de ≈42 MB aún no
 se cumple: DESCANSO midió 85.7 MB RSS. La suite del proyecto (`tests/`)
-ejecutada con su Python dio 1456 passed, 1 skipped y 192 subtests. No se
+La última suite completa dio 1517 passed, 2 skipped, 197 subtests y el fallo
+de normalización Piper detallado en «Trabajo autónomo seguro». No se
 verificaron aquí wake word ni el modo de ausencia con una cola real.
 
 ### Narración del trabajo (Fase 4)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from aura.skill_registry import SkillContext
 
@@ -46,6 +47,19 @@ def _context(brain=None, tasks=("Comprar leche", "Llamar al banco")):
     return SkillContext(data=data)
 
 
+def _google_context(brain):
+    app = SimpleNamespace(settings=SimpleNamespace(get=lambda key, default=None: {
+        "integrations": {"gmail": True, "google_calendar": True},
+        "timezone": "America/Santiago",
+    }.get(key, default)))
+    return SkillContext(data={
+        "aura_runtime": FakeRuntime(("Preparar informe",)),
+        "llm_client": brain,
+        "app": app,
+        "secrets": object(),
+    })
+
+
 class DailyDigestTests(unittest.TestCase):
     def setUp(self):
         from aura.skills import daily_digest
@@ -81,6 +95,25 @@ class DailyDigestTests(unittest.TestCase):
     def test_never_claims_tasks_that_do_not_exist(self):
         result = self.mod.execute({}, _context(FakeBrain(), tasks=()))
         self.assertNotIn("Comprar", result.summary)
+
+    def test_google_personal_data_is_summarized_without_cloud_llm(self):
+        brain = FakeBrain()
+        with patch(
+                "aura.google_readonly.fetch_personal_briefing",
+                return_value={
+                    "events": [{"title": "Médico", "start": "2026-12-04T10:00:00Z"}],
+                    "emails": [{"sender": "ana@example.com", "subject": "Cita"}],
+                    "unread_count": 1,
+                    "errors": [],
+                }) as fetch:
+            result = self.mod.execute({}, _google_context(brain))
+        self.assertTrue(result.success)
+        self.assertIn("Médico", result.summary)
+        self.assertIn("Cita", result.summary)
+        self.assertNotIn("ana@example.com", result.summary)
+        self.assertIn("no se enviaron al proveedor de IA", result.summary)
+        self.assertEqual(brain.calls, [])
+        fetch.assert_called_once()
 
 
 if __name__ == "__main__":

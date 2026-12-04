@@ -90,7 +90,8 @@ def execute(arguments: dict, context: SkillContext) -> SkillResult:
     context.progress("milestone", "investigando con fuentes")
     researcher = DeepResearcher(registry, _executor(context, registry), client,
                                 caps=caps)
-    run = researcher.run(question, cancel_event=context.cancel_event)
+    run = researcher.run(question, cancel_event=context.cancel_event,
+                         context_data=context.data)
 
     if run.status == "cancelled":
         return SkillResult(False, [], "Investigación cancelada.", "cancelled")

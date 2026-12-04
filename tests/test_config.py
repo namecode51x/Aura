@@ -50,8 +50,11 @@ class SettingsTests(unittest.TestCase):
     def test_long_term_conversation_recall_has_a_bounded_default_budget(self):
         memory = config.Settings().get("memory")
         self.assertTrue(memory["enabled"])
-        self.assertEqual(memory["recall_items"], 6)
-        self.assertEqual(memory["recall_chars"], 2400)
+        self.assertTrue(memory["embeddings_enabled"])
+        self.assertEqual(memory["recall_items"], 8)
+        self.assertEqual(memory["recall_chars"], 4000)
+        self.assertEqual(memory["history_turns"], 20)
+        self.assertEqual(memory["history_chars"], 14000)
 
     def test_legacy_recall_defaults_are_migrated_but_custom_values_stay(self):
         path = config.settings_path()
@@ -60,15 +63,18 @@ class SettingsTests(unittest.TestCase):
             "memory": {"recall_items": 4, "recall_chars": 1200},
         }), encoding="utf-8")
         settings = config.Settings()
-        self.assertEqual(settings.get("memory")["recall_items"], 6)
-        self.assertEqual(settings.get("memory")["recall_chars"], 2400)
+        self.assertEqual(settings.get("memory")["recall_items"], 8)
+        self.assertEqual(settings.get("memory")["recall_chars"], 4000)
+        self.assertTrue(settings.get("memory")["embeddings_enabled"])
         saved = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(saved["memory"]["recall_items"], 6)
-        self.assertEqual(saved["memory"]["recall_chars"], 2400)
+        self.assertEqual(saved["memory"]["recall_items"], 8)
+        self.assertEqual(saved["memory"]["recall_chars"], 4000)
 
-        settings.set("memory", {"recall_items": 2, "recall_chars": 500})
+        settings.set("memory", {"recall_items": 2, "recall_chars": 500,
+                                "embeddings_enabled": False})
         self.assertEqual(config.Settings().get("memory")["recall_items"], 2)
         self.assertEqual(config.Settings().get("memory")["recall_chars"], 500)
+        self.assertFalse(config.Settings().get("memory")["embeddings_enabled"])
 
     def test_legacy_empty_update_url_gets_default_but_explicit_disable_stays(self):
         path = config.settings_path()

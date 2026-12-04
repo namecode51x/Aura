@@ -100,6 +100,38 @@ def get_zone(tz_name: str):
         return dt_timezone(timedelta(hours=-4))
 
 
+WINDOWS_TO_IANA = {
+    "Pacific SA Standard Time": "America/Santiago",
+    "SA Pacific Standard Time": "America/Bogota",
+    "Argentina Standard Time": "America/Argentina/Buenos_Aires",
+    "Eastern Standard Time": "America/New_York",
+    "Central Standard Time": "America/Chicago",
+    "Mountain Standard Time": "America/Denver",
+    "Pacific Standard Time": "America/Los_Angeles",
+    "UTC": "Etc/UTC",
+}
+
+
+def windows_timezone_key() -> str | None:
+    """Read Windows' configured zone name without changing system settings."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation") as key:
+            value, _ = winreg.QueryValueEx(key, "TimeZoneKeyName")
+        return value.strip() if isinstance(value, str) and value.strip() else None
+    except (ImportError, OSError, ValueError):
+        return None
+
+
+def windows_timezone_iana(windows_key: str | None = None) -> str | None:
+    """Translate the detected (or supplied) Windows key to an IANA zone."""
+    key = windows_key if windows_key is not None else windows_timezone_key()
+    return WINDOWS_TO_IANA.get(str(key or "").strip())
+
+
 def _resolve_hour(hour: int, mer: str, part: str) -> int:
     """Apply documented conventions; hour may exceed 24 pre-rollover."""
     mer = (mer or "").strip().lower()

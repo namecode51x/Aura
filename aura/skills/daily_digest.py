@@ -7,6 +7,10 @@ no mueve nada y no manda avisos.
 
 from __future__ import annotations
 
+from datetime import datetime
+
+from aura import sanitize
+from aura.dates_es import get_zone
 from aura.skill_registry import SkillContext, SkillResult
 from aura.skill_runtime import runtime_from
 
@@ -41,15 +45,82 @@ def _pending_lines(context: SkillContext) -> list[str]:
     return lines
 
 
+def _local_personal_summary(context: SkillContext) -> tuple[list[str], str, bool]:
+    """Read connected Google metadata and format it locally, without an LLM."""
+    app = context.data.get("app")
+    secrets = context.data.get("secrets")
+    if app is None or secrets is None:
+        return [], "", False
+    enabled = app.settings.get("integrations", {}) or {}
+    if not (enabled.get("gmail") or enabled.get("google_calendar")):
+        return [], "", False
+    from aura.google_readonly import fetch_personal_briefing
+
+    data = fetch_personal_briefing(
+        secrets, enabled,
+        timezone_name=str(app.settings.get("timezone", "America/Santiago")))
+    lines: list[str] = []
+    events = data.get("events", [])
+    if events:
+        lines.append("Próximas 24 horas en Calendar:")
+        for event in events:
+            start = str(event.get("start") or "")
+            # Date-only events remain date-only; timed events show local time.
+            try:
+                parsed = datetime.fromisoformat(start.replace("Z", "+00:00"))
+                if parsed.tzinfo:
+                    parsed = parsed.astimezone(get_zone(str(
+                        app.settings.get("timezone", "America/Santiago"))))
+                start = parsed.strftime("%H:%M · %d/%m") if "T" in start else parsed.strftime("%d/%m")
+            except ValueError:
+                pass
+            title = sanitize.clean_external_text(
+                str(event.get("title") or "Evento sin título"), 180)
+            lines.append(f"- {start}: {title}")
+    elif enabled.get("google_calendar") and not data.get("errors"):
+        lines.append("No tienes eventos en las próximas 24 horas.")
+
+    unread = int(data.get("unread_count") or 0)
+    if enabled.get("gmail"):
+        lines.append(f"Gmail: {unread} correo(s) sin leer.")
+        for email in data.get("emails", []):
+            sender = sanitize.clean_external_text(
+                str(email.get("sender") or "Remitente desconocido"), 100)
+            subject = sanitize.clean_external_text(
+                str(email.get("subject") or "Sin asunto"), 180)
+            lines.append(
+                f"- {sender} — {subject}")
+    lines.extend(f"Aviso: {error}" for error in data.get("errors", []))
+    note = ("Los datos de Google se leyeron solo para este resumen y se "
+            "formatearon localmente; no se enviaron al proveedor de IA.")
+    return lines, note, True
+
+
 def execute(arguments: dict, context: SkillContext) -> SkillResult:
     if context.cancel_event.is_set():
         return SkillResult(False, [], "Acción cancelada.", "cancelled")
 
     lines = _pending_lines(context)
+    personal_lines, privacy_note, has_google = _local_personal_summary(context)
+    lines.extend(personal_lines)
     if not lines:
         return SkillResult(True, ["0 tareas pendientes."],
                            "Hoy no tienes tareas pendientes en Aura.",
                            verified=True)
+
+    # Google metadata is sensitive personal data. Never hand a briefing that
+    # contains it to a cloud LLM; keep the entire mixed summary local too.
+    if has_google:
+        task_lines = _pending_lines(context)
+        task_count = len(task_lines)
+        parts = []
+        if task_count:
+            parts.append(f"Tienes {task_count} tarea(s) pendiente(s) en Aura.")
+            parts.extend(task_lines)
+        parts.extend(personal_lines)
+        parts.append(privacy_note)
+        summary = "\n".join(parts)
+        return SkillResult(True, lines, summary, verified=True)
 
     context.progress("milestone", "preparando el resumen diario")
     listing = "\n".join(lines)

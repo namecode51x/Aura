@@ -50,7 +50,7 @@ class OAuthTests(unittest.TestCase):
 
     def test_provider_authorization_urls_include_state_and_callback(self):
         redirect_uri = "http://localhost:8737/oauth/callback/notion"
-        for service in ("notion", "ticktick"):
+        for service in ("notion", "ticktick", "gmail", "google_calendar"):
             with self.subTest(service=service):
                 url = integration_oauth.authorization_url(
                     service, "client id", redirect_uri, "random-state")
@@ -61,9 +61,16 @@ class OAuthTests(unittest.TestCase):
                 self.assertEqual(query["client_id"], ["client id"])
                 if service == "notion":
                     self.assertEqual(parsed.netloc, "api.notion.com")
-                else:
+                elif service == "ticktick":
                     self.assertEqual(parsed.netloc, "ticktick.com")
                     self.assertEqual(query["scope"], ["tasks:read tasks:write"])
+                else:
+                    self.assertEqual(parsed.netloc, "accounts.google.com")
+                    expected_scope = (
+                        "https://www.googleapis.com/auth/gmail.metadata"
+                        if service == "gmail" else
+                        "https://www.googleapis.com/auth/calendar.readonly")
+                    self.assertEqual(query["scope"], [expected_scope])
 
     def test_token_exchange_uses_oauth_client_and_validates_response(self):
         response = mock.Mock(ok=True)
@@ -116,6 +123,19 @@ class OAuthTests(unittest.TestCase):
             "notion", "client-id", "client-secret", "old-refresh")
         secrets.set_integration_oauth_tokens.assert_called_once_with(
             "notion", "new-access", "new-refresh", 600)
+
+    def test_google_refresh_uses_google_token_endpoint(self):
+        response = mock.Mock(ok=True)
+        response.json.return_value = {"access_token": "fresh-access"}
+        with mock.patch.object(
+                integration_oauth.requests, "post",
+                return_value=response) as post:
+            tokens = integration_oauth.refresh_access_token(
+                "gmail", "client-id", "", "refresh")
+        self.assertEqual(tokens["access_token"], "fresh-access")
+        self.assertEqual(post.call_args.args[0], integration_oauth.YOUTUBE_TOKEN_URL)
+        self.assertEqual(post.call_args.kwargs["data"]["grant_type"], "refresh_token")
+        self.assertNotIn("client_secret", post.call_args.kwargs["data"])
 
 
 if __name__ == "__main__":

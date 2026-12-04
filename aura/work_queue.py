@@ -25,7 +25,7 @@ _SECRET_FIELD = re.compile(
     r"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|"
     r"credential|authorization|script)", re.IGNORECASE)
 _SECRET_VALUE = re.compile(
-    r"(?i)\b(?:gsk_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|"
+    r"(?i)\b(?:tvly-[A-Za-z0-9_-]*|gsk_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|"
     r"gh[pousr]_[A-Za-z0-9_]{8,}|Bearer\s+\S+)\b")
 _MAX_QUEUED = 100
 _MAX_ATTEMPTS = 3

@@ -27,10 +27,18 @@ class SkillRegistryTests(unittest.TestCase):
         self.assertIn("memory_lookup", skills)
         self.assertIn("memory_manage", skills)
         self.assertIn("memory_forget", skills)
+        self.assertIn("clima_hoy", skills)
+        self.assertIn("ordenar_vista", skills)
+        self.assertIn("ordenar_aplicar", skills)
+        self.assertIn("ordenar_deshacer", skills)
         self.assertEqual(skills["powershell_run"].risk_level, 2)
         self.assertTrue(skills["powershell_run"].confirmation_locked)
         self.assertNotIn("template", skills)
         self.assertEqual(skills["system_info"].risk_level, 0)
+        self.assertEqual(skills["ordenar_vista"].risk_level, 0)
+        self.assertEqual(skills["ordenar_aplicar"].risk_level, 2)
+        self.assertTrue(skills["ordenar_aplicar"].confirmation_required)
+        self.assertTrue(skills["ordenar_deshacer"].confirmation_required)
         self.assertNotIn("_aura_skill_system_info", __import__("sys").modules)
 
     def test_power_and_close_skills_require_confirmation_and_shutdown_is_not_blocked(self):

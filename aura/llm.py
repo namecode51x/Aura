@@ -23,6 +23,7 @@ import os
 import time
 from dataclasses import dataclass
 from typing import Callable, Iterator
+from urllib.parse import urlsplit
 
 log = logging.getLogger("aura.llm")
 
@@ -60,31 +61,80 @@ class ProviderConfig:
     default_model: str
     env_fallback: str               # dev-only env var name for the API key
     vision_model: str = ""          # modelo multimodal para leer pantallas
+    search_model: str = ""          # modelo requerido por tools built-in (browser_search)
+    requires_key: bool = True
 
 
 PROVIDERS: dict[str, ProviderConfig] = {
     "groq": ProviderConfig(
         id="groq", name="Groq",
         base_url="https://api.groq.com/openai/v1",
-        # llama-3.1-8b-instant se apago (deprecated 08/16/26): su reemplazo
-        # recomendado por Groq es gpt-oss-20b (rapido y barato)
-        default_model="openai/gpt-oss-20b",
+        # Modelo conversacional con ventana amplia y alta coherencia multi-turno.
+        default_model="llama-3.3-70b-versatile",
         env_fallback="AURA_GROQ_API_KEY",
         # unico modelo de vision vigente en Groq (oct 2026)
         vision_model="qwen/qwen3.8-27b",
+        # browser_search de Groq requiere un modelo gpt-oss compatible
+        search_model="openai/gpt-oss-20b",
     ),
     "openrouter": ProviderConfig(
         id="openrouter", name="OpenRouter",
         base_url="https://openrouter.ai/api/v1",
-        default_model="meta-llama/llama-3.1-8b-instruct",
+        default_model="meta-llama/llama-3.3-70b-instruct",
         env_fallback="AURA_OPENROUTER_API_KEY",
         vision_model="qwen/qwen3.8-27b",
+    ),
+    "local": ProviderConfig(
+        id="local", name="Modelo local",
+        base_url="http://127.0.0.1:1234/v1",
+        default_model="local-model", env_fallback="",
+        requires_key=False,
     ),
 }
 
 
+def _local_base_url(settings) -> str:
+    config = settings.get("llm") if settings else None
+    raw = str((config or {}).get("local_base_url") or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        return ""
+    if (parsed.scheme != "http" or parsed.hostname not in
+            {"localhost", "127.0.0.1", "::1"} or parsed.username
+            or parsed.password or parsed.query or parsed.fragment
+            or (port is not None and not 1 <= port <= 65535)):
+        return ""
+    path = parsed.path.rstrip("/")
+    if path not in {"", "/v1"}:
+        return ""
+    host = f"[{parsed.hostname}]" if parsed.hostname == "::1" else parsed.hostname
+    return f"http://{host}{':' + str(port) if port else ''}{path or '/v1'}"
+
+
+def _base_url(settings, provider_id: str) -> str:
+    if provider_id == "local":
+        return _local_base_url(settings)
+    return PROVIDERS[provider_id].base_url
+
+
+def _auth_headers(provider_id: str, key: str | None,
+                  *, streaming: bool = False) -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    if streaming:
+        headers["Accept"] = "text/event-stream"
+    return headers
+
+
 def resolve_key(secrets, provider_id: str) -> str | None:
     """Credential Manager first, documented dev-env fallback second."""
+    if provider_id == "local":
+        return ""
     key = secrets.get_key(provider_id)
     if key:
         return key
@@ -105,8 +155,17 @@ class LLMClient:
 
     # -- config -----------------------------------------------------------------
     def configured_providers(self) -> list[str]:
-        """Provider ids that have a usable key, in fallback order."""
+        """Provider ids that have a usable key, in configured fallback order."""
         order = ["groq", "openrouter"]
+        llm_cfg = self._settings.get("llm") if self._settings else None
+        if isinstance(llm_cfg, dict):
+            preferred = str(llm_cfg.get("provider") or "").strip().lower()
+            if preferred == "local":
+                # Selecting local is a privacy boundary: never silently ship
+                # a request to Groq/OpenRouter if the local server is down.
+                return ["local"] if _local_base_url(self._settings) else []
+            if preferred in PROVIDERS and preferred in order:
+                order = [preferred] + [pid for pid in order if pid != preferred]
         return [pid for pid in order if resolve_key(self._secrets, pid)]
 
     def has_brain(self) -> bool:
@@ -122,12 +181,12 @@ class LLMClient:
         for provider_id in providers:
             provider = PROVIDERS[provider_id]
             key = resolve_key(self._secrets, provider_id)
-            if not key:
+            if provider.requires_key and not key:
                 continue
             try:
                 response = requests.get(
-                    f"{provider.base_url}/models",
-                    headers={"Authorization": f"Bearer {key}"},
+                    f"{_base_url(self._settings, provider_id)}/models",
+                    headers=_auth_headers(provider_id, key),
                     timeout=timeout,
                 )
             except requests.RequestException:
@@ -143,9 +202,31 @@ class LLMClient:
         return False
 
     def _model_for(self, provider_id: str) -> str:
-        setting = ((self._settings.get("llm_model") or "").strip()
-                   if self._settings else "")
-        return setting or PROVIDERS[provider_id].default_model
+        if self._settings:
+            llm_cfg = self._settings.get("llm")
+            if isinstance(llm_cfg, dict):
+                provider_key = f"{provider_id}_model"
+                per_provider = str(llm_cfg.get(provider_key) or "").strip()
+                if per_provider:
+                    return per_provider
+            legacy = str(self._settings.get("llm_model") or "").strip()
+            if legacy:
+                return legacy
+        return PROVIDERS[provider_id].default_model
+
+    def _base_url(self, provider_id: str) -> str:
+        return _base_url(self._settings, provider_id)
+
+    def _headers(self, provider_id: str, key: str | None,
+                 *, streaming: bool = False) -> dict[str, str]:
+        return _auth_headers(provider_id, key, streaming=streaming)
+
+    def active_model(self, provider_id: str | None = None) -> str:
+        """Return the resolved model id for the primary or given provider."""
+        pid = provider_id or (self.configured_providers() or ["groq"])[0]
+        if pid not in PROVIDERS:
+            return ""
+        return self._model_for(pid)
 
     # -- request core --------------------------------------------------------------
     def _post_once(self, provider_id: str, key: str, payload: dict,
@@ -155,15 +236,12 @@ class LLMClient:
             import requests
 
             self._transport = requests.post
-        url = f"{provider.base_url}/chat/completions"
+        url = f"{self._base_url(provider_id)}/chat/completions"
         started = time.monotonic()
         try:
             response = self._transport(
                 url,
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "Content-Type": "application/json",
-                },
+                headers=self._headers(provider_id, key),
                 json=payload,
                 timeout=timeout,
             )
@@ -215,15 +293,12 @@ class LLMClient:
             import requests
 
             self._transport = requests.post
-        url = f"{provider.base_url}/chat/completions"
+        url = f"{self._base_url(provider_id)}/chat/completions"
         started = time.monotonic()
         try:
             response = self._transport(
                 url,
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "Content-Type": "application/json",
-                },
+                headers=self._headers(provider_id, key),
                 json=payload,
                 timeout=timeout,
             )
@@ -267,7 +342,7 @@ class LLMClient:
                              max_tokens: int, timeout: float) -> tuple[dict, dict]:
         """One provider, <=2 attempts; auth/quota/model fail immediately."""
         key = resolve_key(self._secrets, provider_id)
-        if not key:
+        if PROVIDERS[provider_id].requires_key and not key:
             raise LLMError("no_key", f"{provider_id} sin clave", provider_id)
         payload = {
             "model": self._model_for(provider_id),
@@ -361,7 +436,7 @@ class LLMClient:
                        temperature: float, max_tokens: int,
                        timeout: float, model: str | None = None) -> str:
         key = resolve_key(self._secrets, provider_id)
-        if not key:
+        if PROVIDERS[provider_id].requires_key and not key:
             raise LLMError("no_key", f"{provider_id} sin clave", provider_id)
         payload = {
             "model": model or self._model_for(provider_id),
@@ -386,7 +461,8 @@ class LLMClient:
     def _post_stream_once(self, provider_id: str, messages: list[dict],
                           temperature: float, max_tokens: int,
                           timeout: float,
-                          tools: list[dict] | None = None) -> Iterator[str]:
+                          tools: list[dict] | None = None,
+                          model: str | None = None) -> Iterator[str]:
         """SSE OpenAI-compatible: rinde trozos 'content' tal cual llegan.
 
         Mismo taxón de errores que `_post_once`; si la conexión muere a mitad,
@@ -395,10 +471,10 @@ class LLMClient:
         """
         provider = PROVIDERS[provider_id]
         key = resolve_key(self._secrets, provider_id)
-        if not key:
+        if PROVIDERS[provider_id].requires_key and not key:
             raise LLMError("no_key", f"{provider_id} sin clave", provider_id)
         payload = {
-            "model": self._model_for(provider_id),
+            "model": model or self._model_for(provider_id),
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -414,15 +490,11 @@ class LLMClient:
             import requests
 
             self._transport = requests.post
-        url = f"{provider.base_url}/chat/completions"
+        url = f"{self._base_url(provider_id)}/chat/completions"
         try:
             response = self._transport(
                 url,
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "Content-Type": "application/json",
-                    "Accept": "text/event-stream",
-                },
+                headers=self._headers(provider_id, key, streaming=True),
                 json=payload,
                 timeout=timeout,
                 stream=True,
@@ -616,20 +688,32 @@ class LLMStreamer:
         last_error: LLMError | None = None
         for provider_id in ready[:2]:
             tools = None
+            model_override = None
             if self._browser_search:
                 model = self._client._model_for(provider_id)
-                if provider_id != "groq" or "gpt-oss" not in model:
+                if provider_id != "groq":
                     last_error = LLMError(
                         "model",
                         "La búsqueda web documentada requiere Groq "
                         "con un modelo gpt-oss compatible.",
                         provider_id)
                     continue
+                if "gpt-oss" not in model:
+                    search_model = PROVIDERS[provider_id].search_model
+                    if not search_model or "gpt-oss" not in search_model:
+                        last_error = LLMError(
+                            "model",
+                            "La búsqueda web documentada requiere Groq "
+                            "con un modelo gpt-oss compatible.",
+                            provider_id)
+                        continue
+                    model_override = search_model
                 tools = [{"type": "browser_search"}]
             try:
                 for delta in self._client._post_stream_once(
                         provider_id, self._messages, self._temperature,
-                        self._max_tokens, self._timeout, tools=tools):
+                        self._max_tokens, self._timeout, tools=tools,
+                        model=model_override):
                     self.meta = {"provider": provider_id}
                     self.partial += delta
                     yield delta

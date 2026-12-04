@@ -34,7 +34,7 @@ _STOP_WORDS = {
     "my", "me", "and", "or", "for", "with", "about",
 }
 _SECRET_VALUE_RE = re.compile(
-    r"(?i)\b(?:gsk_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|"
+    r"(?i)\b(?:tvly-[A-Za-z0-9_-]*|gsk_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|"
     r"sk_(?:live|test)_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9_]{8,}|"
     r"AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z_-]{20,}|"
     r"xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|Bearer\s+\S+)\b"
@@ -122,6 +122,14 @@ _PREFERENCE_RE = re.compile(
 _PROJECT_RE = re.compile(
     r"\b(?:mi\s+proyecto|su\s+proyecto|estoy\s+trabajando\s+en|"
     r"trabaja\s+en|proyecto\s+actual)\b"
+)
+_DECISION_RE = re.compile(
+    r"\b(?:decid(?:i|io|imos|ieron)|acord(?:e|o|amos|aron)|"
+    r"elig(?:io|ieron)|elegimos|se\s+definio|usara|van\s+a\s+usar)\b"
+)
+_FOLLOWUP_RE = re.compile(
+    r"\b(?:pendiente|seguimiento|retomar|revisar\s+despues|"
+    r"quedo\s+por|falta\s+(?:definir|ver|hacer|revisar))\b"
 )
 _STORE_RE = re.compile(
     r"\b(?:tienda\s+(?:habitual|favorita|preferida)|"
@@ -245,6 +253,10 @@ def infer_kind(content: str) -> str:
         return "preference"
     if _PROJECT_RE.search(normalized):
         return "project"
+    if _DECISION_RE.search(normalized):
+        return "decision"
+    if _FOLLOWUP_RE.search(normalized):
+        return "followup"
     return "summary"
 
 
@@ -334,7 +346,7 @@ class MemoryStore:
             (item_id, content, replaced_by, source[:80], changed_at))
 
     # -- memoria semantica automatica ---------------------------------------
-    def add_inferred_facts(self, facts: list[str],
+    def add_inferred_facts(self, facts: list[str | dict],
                            source: str = "charla") -> int:
         """Guarda hechos aprendidos de la charla, sin duplicar ni crecer sin tope."""
         saved = 0
@@ -345,15 +357,27 @@ class MemoryStore:
             self._fact_key(item.kind, item.content)
             for item in active_items if item.approved
         }
-        for fact in facts or []:
+        inferred_kinds = {"preference", "project", "decision", "followup",
+                          "summary"}
+        for raw_fact in facts or []:
+            explicit_kind = ""
+            if isinstance(raw_fact, dict):
+                fact_text = str(raw_fact.get("content") or "")
+                raw_kind = str(raw_fact.get("kind") or "").strip().lower()
+                if raw_kind in inferred_kinds:
+                    explicit_kind = raw_kind
+            elif isinstance(raw_fact, str):
+                fact_text = raw_fact
+            else:
+                continue
             try:
-                content = self._validate_content(fact)
+                content = self._validate_content(fact_text)
             except ValueError:
                 continue
             normalized = self._normalized_content(content)
             if any(self._same_fact(normalized, other) for other in existing):
                 continue
-            kind = infer_kind(content)
+            kind = explicit_kind or infer_kind(content)
             fact_key = self._fact_key(kind, content)
             if fact_key and fact_key in approved_fact_keys:
                 continue
@@ -403,14 +427,15 @@ class MemoryStore:
                            source="user")
         return item_id, True
 
-    def context_items(self, *, limit: int = 8,
-                      budget_chars: int = 1000) -> list[MemoryItem]:
+    def context_items(self, *, limit: int = 12,
+                      budget_chars: int = 2400) -> list[MemoryItem]:
         """Return durable facts under a fixed prompt budget, independent of query."""
-        limit = max(0, min(int(limit), 20))
-        budget_chars = max(0, min(int(budget_chars), 3000))
+        limit = max(0, min(int(limit), 30))
+        budget_chars = max(0, min(int(budget_chars), 6000))
         if not limit or not budget_chars:
             return []
         items = self.items(active_only=True)
+
         def priority(item: MemoryItem) -> tuple[int, bool, float]:
             if item.kind == "task_rule":
                 rank = 0
@@ -420,8 +445,12 @@ class MemoryStore:
                 rank = 2
             elif item.kind == "project":
                 rank = 3
-            else:
+            elif item.kind == "decision":
                 rank = 4
+            elif item.kind == "followup":
+                rank = 5
+            else:
+                rank = 6
             return rank, not item.approved, -item.updated_at
 
         items.sort(key=priority)

@@ -3,6 +3,7 @@ from aura.wake_word import (
     command_after_wake_word,
     WakeWordListener,
 )
+from aura.wake_word import _redact_sensitive_transcript
 from pathlib import Path
 from unittest.mock import patch
 import time
@@ -12,6 +13,12 @@ def test_extracts_command_after_wake_word():
     assert command_after_wake_word("Aura, abre Spotify") == "abre Spotify"
     assert command_after_wake_word("oye aura agrega gym manana") == \
         "agrega gym manana"
+
+
+def test_tavily_prefix_is_redacted_before_wake_word_logging():
+    assert _redact_sensitive_transcript(
+        "Aura guarda esto tvly-secret-value-123") == \
+        "Aura guarda esto [REDACTED]"
 
 
 def test_bare_wake_word_has_no_command():

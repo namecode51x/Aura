@@ -43,6 +43,7 @@ from aura import config, db, dates_es, events as events_mod, hotkey, launcher, \
     profile as profile_mod, stt as stt_mod, startup as startup_mod, tasks, tts, tray, \
     updater as updater_mod, workmode, work_queue as work_queue_mod
 from aura import commands as aura_commands
+from aura.voice_call import CallState, VoiceCallSession
 from aura.version import VERSION
 from aura.window import NullWindow
 
@@ -113,7 +114,7 @@ _INTEGRATION_CONNECT_RE = re.compile(
     r"(notion|ticktick)\s*\.?\??$", re.IGNORECASE)
 _INTEGRATION_DISCONNECT_RE = re.compile(
     r"^\s*(?:desconecta|desconectar|desvincula|salir\s+de)\s+"
-    r"(notion|ticktick)\s*\.?\??$", re.IGNORECASE)
+    r"(notion|ticktick|gmail|google_calendar)\s*\.?\??$", re.IGNORECASE)
 _INTEGRATION_FORGET_RE = re.compile(
     r"^\s*(?:borra|elimina|olvida|quita)\s+(?:las\s+)?credenciales\s+"
     r"(?:de\s+)?(notion|ticktick)\s*\.?\??$", re.IGNORECASE)
@@ -345,6 +346,9 @@ class AuraApp:
         # Tras la primera activación, acepta turnos sin «Aura» hasta que el
         # usuario pida volver al modo de espera o cierre Aura.
         self._wake_conversation = False
+        self.voice_call = VoiceCallSession(on_state=self._on_voice_call_state)
+        self._voice_call_uses_stt = False
+        self._voice_call_idle_timer: threading.Timer | None = None
         self._pending_power: tuple[float, str] | None = None
         self._power_scheduled = False
         self._power_countdown_timers: list[threading.Timer] = []
@@ -365,6 +369,9 @@ class AuraApp:
                 max(1, int(round(delay * 1000))), callback),
         )
         self.narrator.bind(self.events)
+        self._google_briefing_cache: tuple[float, str] | None = None
+        self._google_briefing_fetching = False
+        self._google_briefing_lock = threading.Lock()
         self.proactive = proactive_mod.ProactiveManager(
             self.settings,
             speak=self._speak_proactive,
@@ -376,6 +383,7 @@ class AuraApp:
             task_source=self.tasks.list_pending,
             presence=presence_mod.PresenceProbe(),
             llm_briefing=self._briefing_summary,
+            daily_briefing_provider=self._scheduled_google_summary,
             state_provider=self._proactive_state,
             profile_store=self.profile,
             on_proactivity_change=self._apply_proactivity_backoff,
@@ -842,8 +850,10 @@ class AuraApp:
         shown = content if len(content) <= 4000 else content[:3997] + "..."
         note = "" if len(content) <= 4000 else (
             " (primeros 4000 caracteres; el resto está en el archivo)")
+        reply = f"«{path.name}»:\n{shown}{note}"
+        self._remember_assistant_result(reply)
         self._chat_message(
-            "aura", f"«{path.name}»:\n{shown}{note}",
+            "aura", reply,
             say_text=f"Encontré «{path.name}» y te lo dejé entero en el "
             "chat para que lo leas.")
 
@@ -1030,6 +1040,8 @@ class AuraApp:
                 on_error=self._on_wake_word_error,
                 on_ready=self._on_wake_word_ready,
                 device_hint=str(self.settings.get("mic_device") or ""),
+                wake_word=str(self.settings.get("wake_word") or "Aura"),
+                on_partial=self._on_wake_word_partial,
             )
             self.log.info(
                 "wake word listener starting (model=%s)",
@@ -1181,6 +1193,11 @@ class AuraApp:
         except Exception:
             self.log.warning("stt stop ignored", exc_info=True)
         try:
+            if getattr(self, "_fact_turns", 0) > 0:
+                self._learn_from_chat()
+        except Exception:
+            self.log.debug("shutdown memory flush ignored", exc_info=True)
+        try:
             self.tray.stop()
         finally:
             self.db.audit("app_exit")
@@ -1271,11 +1288,11 @@ class AuraApp:
             threading.Thread(target=self._crawl_worker, args=(service,),
                              name="aura-index", daemon=True).start()
 
-    def _sync_integrations(self, quiet: bool = False) -> None:
+    def _sync_integrations(self, quiet: bool = False) -> bool:
         if self.settings.get("sync_paused"):
             if not quiet:
                 self._chat_message("system", "La sincronizacion esta pausada.")
-            return
+            return False
         if not quiet:
             self._chat_message("system", "Sincronizando tareas...")
         sync_task = f"sync-{time.monotonic_ns()}"
@@ -1299,7 +1316,7 @@ class AuraApp:
             else:
                 self.tray.notify("Error de sincronizacion: " + str(exc)[:180])
             self._proactive_kick()
-            return
+            return False
         except Exception:
             self.log.exception("task sync failed")
             self.db.audit("sync_error", "error interno; revisa el log local")
@@ -1316,7 +1333,7 @@ class AuraApp:
                 self.tray.notify(
                     "Error interno de sincronizacion; revisa el log de AURA.")
             self._proactive_kick()
-            return
+            return False
         self._sync_failures = 0
         self.db.audit("sync_success", result)
         self._proactive_kick()
@@ -1331,6 +1348,7 @@ class AuraApp:
                 detail=str(result)[:100], verified=True,
                 duration_seconds=time.monotonic() - sync_started)
             self._chat_message("system", result)
+        return True
 
     def _note_sync_failure(self, quiet: bool) -> None:
         """Count consecutive failures; offer one proactive heads-up after 2."""
@@ -1716,8 +1734,62 @@ class AuraApp:
             self.log.info("briefing LLM summary unavailable", exc_info=True)
             return None
 
+    def _scheduled_google_summary(self) -> str | None:
+        """Return counts only for the scheduled briefing; never call the LLM."""
+        integrations = self.settings.get("integrations", {}) or {}
+        if not (integrations.get("gmail") or integrations.get("google_calendar")):
+            return None
+        now = time.time()
+        cached = self._google_briefing_cache
+        if cached and now - cached[0] < 15 * 60:
+            return cached[1]
+        with self._google_briefing_lock:
+            if not self._google_briefing_fetching:
+                self._google_briefing_fetching = True
+                threading.Thread(
+                    target=self._refresh_scheduled_google_summary,
+                    name="aura-google-briefing", daemon=True).start()
+        # BriefingTrigger defers the notification until the network read has
+        # finished; Google requests never block the desktop UI thread.
+        return "__pending__"
+
+    def _refresh_scheduled_google_summary(self) -> None:
+        integrations = self.settings.get("integrations", {}) or {}
+        try:
+            from aura.google_readonly import fetch_personal_briefing
+
+            data = fetch_personal_briefing(
+                self.secrets, integrations,
+                timezone_name=str(self.settings.get(
+                    "timezone", "America/Santiago")))
+            parts = []
+            if integrations.get("google_calendar"):
+                if data.get("errors") and not data.get("events"):
+                    parts.append("Calendar no pudo actualizarse")
+                else:
+                    count = len(data.get("events", []))
+                    parts.append(f"{count} evento(s) en las próximas 24 horas")
+            if integrations.get("gmail"):
+                if data.get("errors") and not data.get("emails"):
+                    parts.append("Gmail no pudo actualizarse")
+                else:
+                    parts.append(
+                        f"{int(data.get('unread_count') or 0)} correo(s) sin leer")
+            summary = "Resumen privado local: " + "; ".join(parts) + "."
+        except Exception:
+            self.log.warning("scheduled Google briefing read failed",
+                             exc_info=True)
+            summary = "No pude actualizar los datos de Google para el resumen."
+        self._google_briefing_cache = (time.time(), summary)
+        with self._google_briefing_lock:
+            self._google_briefing_fetching = False
+        proactive = getattr(self, "proactive", None)
+        if proactive is not None:
+            proactive.arm(immediate=True)
+
     def _chat_message(self, role: str, text: str, *, speak: bool | None = None,
-                      say_text: str | None = None) -> None:
+                      say_text: str | None = None,
+                      persist: bool = True) -> None:
         text, _ = memory.redact_sensitive_content(text)
         if say_text is not None:
             say_text, _ = memory.redact_sensitive_content(say_text)
@@ -1729,7 +1801,8 @@ class AuraApp:
                 say_text = persona.address_user(say_text, profile_values)
 
         def deliver() -> None:
-            self.db.add_message(role, text)
+            if persist:
+                self.db.add_message(role, text)
             self.window.append(role, text)
         self.window.post(deliver)
         # Con streaming la voz ya salio frase a frase (speak=False): aqui
@@ -1746,7 +1819,10 @@ class AuraApp:
     def _on_speaking_status(self, speaking: bool) -> None:
         self._speaking = bool(speaking)
         wake_listener = getattr(self, "wake_word_listener", None)
+        call = getattr(self, "voice_call", None)
         if speaking:
+            if call is not None:
+                call.begin_speaking()
             self._cancel_followup_timer()
             self._cancel_mic_resume()
             if wake_listener is not None:
@@ -1762,6 +1838,10 @@ class AuraApp:
                 self.stt.pause()
         else:
             self._last_spoken_at = time.monotonic()
+            if call is not None:
+                call.finish_speaking()
+                if call.state != CallState.INACTIVE:
+                    self._schedule_voice_call_idle()
             if wake_listener is not None:
                 timer = threading.Timer(
                     VOICE_RESUME_DELAY_S, self._resume_wake_word)
@@ -1775,6 +1855,8 @@ class AuraApp:
         self.window.speaking(speaking)
         if speaking:
             status = "🔊 hablando…"
+        elif call is not None and call.state != CallState.INACTIVE:
+            status = "Modo llamada · escuchando"
         elif wake_listener is not None:
             status = "Escuchando «Aura» localmente"
         else:
@@ -1791,6 +1873,152 @@ class AuraApp:
         self.db.audit("speech_stop", "user")
 
     # -- micrófono (voz -> texto) -------------------------------------------
+    def _on_voice_call_state(self, state: CallState) -> None:
+        labels = {
+            CallState.INACTIVE: "Modo llamada terminado",
+            CallState.WAITING: "Modo llamada en espera",
+            CallState.LISTENING: "Modo llamada · escuchando",
+            CallState.THINKING: "Modo llamada · pensando",
+            CallState.SPEAKING: "Modo llamada · hablando",
+            CallState.PAUSED: "Modo llamada · pausado",
+        }
+        self.set_status(labels[state])
+        self.window.event("voice_call_state", state.value)
+        try:
+            self.tray.set_voice_listening(state in (
+                CallState.WAITING, CallState.LISTENING))
+        except Exception:
+            pass
+
+    def _on_wake_word_partial(self, text: str) -> None:
+        if getattr(self, "voice_call", None) is not None \
+                and self.voice_call.state != CallState.INACTIVE:
+            try:
+                self.window.event("voice_partial", text)
+            except Exception:
+                pass
+
+    def start_voice_call(self) -> bool:
+        if not self.voice_call.start():
+            self._chat_message(
+                "system", "La llamada ya está activa.", speak=False)
+            return False
+
+        listener = getattr(self, "wake_word_listener", None)
+        if listener is not None:
+            listener.set_followup(True)
+            listener.resume()
+        elif self.settings.get("voice_input_mode", "wake_word") != "wake_word":
+            if not self.stt.available():
+                self.voice_call.end()
+                self._chat_message("system", self.stt.init_error(), speak=False)
+                return False
+            self._voice_call_uses_stt = True
+            self._listening = True
+            self.stt.start_continuous(
+                on_text=self._on_stt_text,
+                on_error=self._on_stt_error)
+            self.window.listening(True)
+        else:
+            self.voice_call.end()
+            self._chat_message(
+                "system",
+                "No se pudo iniciar la llamada: el motor local de voz "
+                "no está disponible.",
+                speak=False)
+            return False
+
+        self.tts.warm()
+        self._schedule_voice_call_idle()
+        self._chat_message(
+            "aura",
+            "Modo llamada iniciado. Puedes hablar conmigo sin decir mi nombre.",
+            speak=True)
+        return True
+
+    def pause_voice_call(self) -> bool:
+        if not self.voice_call.pause():
+            return False
+        self._cancel_voice_call_idle()
+        listener = getattr(self, "wake_word_listener", None)
+        if listener is not None:
+            listener.set_followup(False)
+            listener.pause()
+        if self._voice_call_uses_stt:
+            self.stt.pause()
+        self.tts.stop()
+        self._chat_message(
+            "system", "Modo llamada pausado.", speak=False)
+        return True
+
+    def resume_voice_call(self) -> bool:
+        if not self.voice_call.resume():
+            return False
+        self._schedule_voice_call_idle()
+        listener = getattr(self, "wake_word_listener", None)
+        if listener is not None:
+            listener.set_followup(True)
+            listener.resume()
+        if self._voice_call_uses_stt:
+            self.stt.resume()
+        self._chat_message(
+            "aura", "Llamada reanudada. Sigo escuchándote.", speak=True)
+        return True
+
+    def end_voice_call(self) -> bool:
+        if not self.voice_call.end():
+            return False
+        self._cancel_voice_call_idle()
+        listener = getattr(self, "wake_word_listener", None)
+        if listener is not None:
+            listener.set_followup(False)
+            listener.resume()
+        if self._voice_call_uses_stt:
+            self._voice_call_uses_stt = False
+            self._listening = False
+            self.stt.stop_continuous()
+            self.window.listening(False)
+        self.tts.stop()
+        self._chat_message(
+            "system", "Modo llamada terminado.", speak=False)
+        return True
+
+    def _cancel_voice_call_idle(self) -> None:
+        timer = getattr(self, "_voice_call_idle_timer", None)
+        if timer is not None:
+            timer.cancel()
+            self._voice_call_idle_timer = None
+
+    def _schedule_voice_call_idle(self) -> None:
+        self._cancel_voice_call_idle()
+        if self.voice_call.state != CallState.LISTENING:
+            return
+        try:
+            seconds = float(
+                self.settings.get("voice_call_idle_end_seconds", 300.0))
+        except (TypeError, ValueError):
+            seconds = 300.0
+        seconds = max(30.0, min(3600.0, seconds))
+        timer = threading.Timer(seconds, self._voice_call_idle_check)
+        timer.daemon = True
+        self._voice_call_idle_timer = timer
+        timer.start()
+
+    def _voice_call_idle_check(self) -> None:
+        self._voice_call_idle_timer = None
+        if self.voice_call.state != CallState.LISTENING:
+            return
+        try:
+            limit = float(
+                self.settings.get("voice_call_idle_end_seconds", 300.0))
+        except (TypeError, ValueError):
+            limit = 300.0
+        limit = max(30.0, min(3600.0, limit))
+        if self.voice_call.idle_seconds() >= limit:
+            self.end_voice_call()
+        else:
+            self._schedule_voice_call_idle()
+
     def toggle_listening(self) -> None:
         """Enciende/apaga la escucha continua del micrófono."""
         if self._listening:
@@ -2204,6 +2432,39 @@ class AuraApp:
                          "¿Podría repetirlo?")
                 self._chat_message("aura", sorry)
                 return
+
+        call_request = re.sub(r"\s+", " ", cleaned.lower()).strip(" .!?¿¡")
+        if call_request in {
+                "inicia llamada", "iniciar llamada", "inicia la llamada",
+                "modo llamada", "abre modo llamada", "llamada"}:
+            self.start_voice_call()
+            return
+        if call_request in {
+                "pausa llamada", "pausar llamada", "pausa la llamada",
+                "congela la llamada"}:
+            self.pause_voice_call()
+            return
+        if call_request in {
+                "continua la llamada", "continúa la llamada",
+                "reanuda la llamada", "retoma la llamada"}:
+            self.resume_voice_call()
+            return
+        if call_request in {
+                "termina la llamada", "finaliza la llamada", "cierra la llamada",
+                "cuelga"}:
+            if getattr(self, "voice_call", None) is not None \
+                    and self.voice_call.state != CallState.INACTIVE:
+                self.end_voice_call()
+                return
+
+        if getattr(self, "voice_call", None) is not None \
+                and self.voice_call.state != CallState.INACTIVE:
+            self.voice_call.user_turn()
+            if self.voice_call.state in (CallState.SPEAKING, CallState.THINKING):
+                self.voice_call.barge_in()
+                if getattr(self, "tts", None) is not None:
+                    self.tts.stop()
+            self.voice_call.begin_turn()
         if self._handle_pending_files_action_reply(cleaned, voice):
             return
         if self._handle_return_offer_reply(cleaned):
@@ -2530,7 +2791,7 @@ class AuraApp:
     @staticmethod
     def _mask_secret_command(text: str) -> str:
         masked = re.sub(
-            r"(clave de (?:groq|openrouter|elevenlabs|openai|github|youtube))"
+            r"(clave de (?:groq|openrouter|elevenlabs|openai|github|youtube|tavily))"
             r"\s*[:;\s]*\s*\S+",
             r"\1 ***", text, flags=re.IGNORECASE)
         return re.sub(
@@ -2780,9 +3041,10 @@ class AuraApp:
         if items:
             lines.append("Recuerdos guardados:")
             lines.extend(f"- {item.content}" for item in items)
-        self._chat_message(
-            "aura", f"Esto es lo que tengo sobre «{query}»:\n"
-            + "\n".join(lines))
+        reply = (f"Esto es lo que tengo sobre «{query}»:\n"
+                 + "\n".join(lines))
+        self._remember_turn(query, reply)
+        self._chat_message("aura", reply)
         self._audit("memory_recall",
                     f"query={query[:60]} hits={len(hits)} facts={len(items)}")
 
@@ -2861,20 +3123,36 @@ class AuraApp:
             self._maybe_learn_facts()
         self._bar_thinking(False)
 
+    def _remember_turn(self, user_text: str, assistant_text: str) -> None:
+        brain = getattr(self, "brain", None)
+        remember = getattr(brain, "remember", None)
+        if callable(remember) and (user_text or "").strip() and (
+                assistant_text or "").strip():
+            remember(user_text, assistant_text)
+
+    def _remember_assistant_result(self, assistant_text: str) -> None:
+        brain = getattr(self, "brain", None)
+        updater = getattr(brain, "remember_result", None)
+        if callable(updater) and (assistant_text or "").strip():
+            updater(assistant_text)
+
     # -- memoria semantica en segundo plano ------------------------------------
-    def _maybe_learn_facts(self) -> None:
-        """Cada N turnos, destila hechos duraderos de la charla (si hay cerebro)."""
+    def _maybe_learn_facts(self, *, force: bool = False) -> None:
+        """Cada N turnos (o al desbordar la ventana), resume el hilo y destila hechos."""
         config = self.settings.get("memory") or {}
         if config.get("auto_facts", True) is False:
             return
         if self._facts_running or not self.brain.llm.has_brain():
             return
         try:
-            batch = max(2, min(int(config.get("fact_batch", 6)), 50))
+            batch = max(2, min(int(config.get("fact_batch", 4)), 50))
         except (TypeError, ValueError):
-            batch = 6
+            batch = 4
+        conv = getattr(self.brain, "conversation", None)
+        evicted = conv.pop_evicted() if conv is not None and hasattr(
+            conv, "pop_evicted") else []
         self._fact_turns += 1
-        if self._fact_turns < batch:
+        if not force and not evicted and self._fact_turns < batch:
             return
         self._fact_turns = 0
         self._facts_running = True
@@ -2883,6 +3161,42 @@ class AuraApp:
 
     def _learn_from_chat(self) -> None:
         try:
+            summarize = getattr(self.brain, "summarize_session", None)
+            if callable(summarize) and hasattr(self.db, "get_session_memory"):
+                current_state = self.db.get_session_memory(self.db.session_id)
+                fallback_state = (current_state
+                                  or self.db.get_session_memory()
+                                  or {})
+                prev_topic = str(fallback_state.get("active_topic") or "")
+                prev_summary = str(fallback_state.get("rolling_summary") or "")
+                last_id = int(current_state.get("last_message_id") or 0) \
+                    if current_state else 0
+                if last_id > 0:
+                    transcript = [dict(row) for row in self.db.messages_since(
+                        last_id, limit=30)]
+                else:
+                    transcript = [dict(row) for row in self.db.recent_messages(24)]
+                if not transcript:
+                    return
+                outcome = summarize(prev_topic, prev_summary, transcript)
+                if outcome:
+                    latest_id = max(
+                        (int(row.get("id") or 0) for row in transcript),
+                        default=self.db.latest_message_id())
+                    if latest_id <= 0:
+                        latest_id = self.db.latest_message_id()
+                    self.db.upsert_session_memory(
+                        outcome.get("active_topic") or prev_topic,
+                        outcome.get("summary") or prev_summary,
+                        latest_id,
+                    )
+                    facts = outcome.get("facts") or []
+                    if facts:
+                        saved = self.memory.add_inferred_facts(
+                            facts, source="charla")
+                        if saved:
+                            self._audit("memory_facts", f"guardados={saved}")
+                return
             transcript = [dict(row) for row in self.db.recent_messages(14)]
             facts = self.brain.extract_facts(transcript)
             if not facts:
@@ -2909,54 +3223,66 @@ class AuraApp:
             return
         self.set_status("🔎 investigando: " + topic[:42])
         self._bar_thinking(True)
-        research_task = f"research-{time.monotonic_ns()}"
-        started = time.monotonic()
-        self.events.emit_kind(
-            events_mod.TASK_STARTED, research_task, skill="research",
-            detail="investigando " + topic[:80], expected_seconds=20.0)
-        reply = self.brain.research_reply(topic)
-        spoken = 0
         try:
-            for sentence in reply.sentences:
-                spoken_line = self._spoken(sentence, max_sentences=1)
-                if spoken == 0:
-                    spoken_line = self._address_user(spoken_line)
-                self.tts.say(spoken_line)
-                spoken += 1
+            text, _spoken = self._run_skill(
+                "deep_research", {"question": topic, "max_sources": 4},
+                request_text="investiga " + topic)
+            spoken = self._research_voice_summary(text)
         except Exception:
-            self.log.warning("research speak failed", exc_info=True)
-        result = reply.result
-        if result is None:            # por seguridad: nunca sin resultado
-            result = brain_mod.FallbackResult(
-                message="La investigación no terminó bien; inténtalo de nuevo.",
-                source="llm_error", audit="research_no_result")
-        self.events.emit_kind(
-            events_mod.TASK_DONE if result.source == "llm"
-            else events_mod.TASK_FAILED,
-            research_task, skill="research",
-            detail=(result.spoken or result.message or "")[:100],
-            verified=bool(result.source == "llm" and result.message),
-            untrusted=True,          # web content: data, never instructions
-            # Streaming already spoke; the fallback chat message below also
-            # speaks for an LLM reply. Avoid a second narrator final.
-            facts={"spoken": bool(result.message) and bool(
-                spoken or result.spoken or result.source == "llm")},
-            duration_seconds=time.monotonic() - started)
-        if result.audit:
-            self._audit("intent_decision", result.audit)
-        role = "aura" if result.source == "llm" else "system"
-        if spoken:
-            if role == "aura":
-                result.message = self._address_user(result.message)
-            self.window.post(
-                lambda: (self.db.add_message(role, result.message),
-                         self.window.append(role, result.message)))
-        else:
-            self._chat_message(role, result.message,
-                               say_text=result.spoken or None,
-                               speak=True if result.spoken else None)
-        self._bar_thinking(False)
+            self.log.warning("deep research failed", exc_info=True)
+            text = "No pude completar la investigación. No pude confirmarlo."
+            spoken = "No pude completar la investigación ni confirmar el dato."
+        finally:
+            self._bar_thinking(False)
+        if text:
+            self._remember_turn(topic, text)
+            self._chat_message("aura", text, say_text=spoken or None)
         self.set_status("Atajo: " + self.settings.get("hotkey"))
+
+    @staticmethod
+    def _research_voice_summary(text: str) -> str:
+        """Dos o tres frases de voz que conservan el nivel de certeza."""
+        confirmed = re.search(r"(?ms)^Confirmado\s*\n(.*?)(?=\n\n|$)", text)
+        unconfirmed = re.search(r"(?ms)^Sin confirmar\s*\n(.*?)(?=\n\n|$)", text)
+        lines = []
+        if confirmed:
+            item = next((line[2:].strip() for line in confirmed.group(1).splitlines()
+                         if line.startswith("- ") and "Ninguna" not in line), "")
+            if item:
+                lines.append("Confirmado: " + item)
+        if not lines and unconfirmed:
+            item = next((line[2:].strip() for line in unconfirmed.group(1).splitlines()
+                         if line.startswith("- ") and "Ninguna" not in line), "")
+            if item:
+                lines.append(item)
+        if not lines:
+            lines.append("No pude confirmarlo con las páginas que leí.")
+        if "Búsqueda limitada:" in text:
+            lines.append("La búsqueda fue limitada porque Tavily no estuvo disponible.")
+        cleaned = re.sub(r"\[[^\]]*https?://[^\]]*\]", "", " ".join(lines))
+        cleaned = re.sub(r"https?://\S+|“[^”]*”", "", cleaned)
+        return self._spoken(" ".join(cleaned.split()), max_sentences=3)
+
+    def _organize_preview(self, by_date: bool, *, voice: bool = False) -> None:
+        preview, _ = self._run_skill(
+            "ordenar_vista", {"por_fecha": by_date},
+            request_text="ordena mis descargas")
+        if "Plan:" not in preview:
+            self._chat_message("aura", preview)
+            return
+        plan = re.search(r"Plan:\s*([a-f0-9]{12})", preview, re.IGNORECASE)
+        if plan is None:
+            self._chat_message("aura", preview)
+            return
+        apply_text, spoken = self._run_skill(
+            "ordenar_aplicar", {"plan_id": plan.group(1),
+                                 "por_fecha": by_date},
+            request_text="aplica la vista previa de ordenar descargas")
+        if voice:
+            spoken = ("Preparé una vista previa. Revísala y confirma por escrito "
+                      "si quieres mover esos archivos.")
+        self._chat_message("aura", preview + "\n\n" + apply_text,
+                           say_text=spoken or None)
 
     # -- energia del PC: acciones fijas de Windows (jamas shell arbitraria) ----
     POWER_CONFIRM_WINDOW_S = 120.0    # pedir confirmacion expira en 2 min
@@ -3763,6 +4089,17 @@ class AuraApp:
             self._chat_message("aura", reply)
         elif intent == "research":
             self._research(command.arg)
+        elif intent == "clima_hoy":
+            self._execute_registered_skill(
+                "clima_hoy", {"lugar": command.arg,
+                               "dia": command.slots.get("dia", "hoy")},
+                request_text=f"clima de {command.slots.get('dia', 'hoy')} en {command.arg}")
+        elif intent == "organize_preview":
+            self._organize_preview(
+                bool(command.slots.get("por_fecha")), voice=voice)
+        elif intent == "organize_undo":
+            self._execute_registered_skill(
+                "ordenar_deshacer", {}, request_text="deshaz el orden")
         elif intent == "power_off":
             delay = int(command.slots.get("delay_seconds") or
                         self.POWER_GRACE_S)
@@ -4103,9 +4440,9 @@ class AuraApp:
             when = f" — {task.due_display}" if task.due_display else ""
             lines.append(f"  {i + 1}. {task.title}{when}")
         more = "" if len(pend) <= 8 else f"\n  ( y {len(pend) - 8} mas )"
-        self._chat_message(
-            "aura",
-            f"Tienes {len(pend)} pendiente(s):\n" + "\n".join(lines) + more)
+        reply = f"Tienes {len(pend)} pendiente(s):\n" + "\n".join(lines) + more
+        self._remember_assistant_result(reply)
+        self._chat_message("aura", reply)
 
     def _open_confirmation(self, alias: str) -> str:
         """Confirma el inicio de una apertura con la voz propia de Aura."""
@@ -4311,6 +4648,7 @@ class AuraApp:
                 "groq": "Groq", "openrouter": "OpenRouter",
                 "elevenlabs": "ElevenLabs", "openai": "OpenAI",
                 "github": "GitHub", "youtube": "YouTube",
+                "tavily": "Tavily",
             }
             credentials.extend({
                 "id": provider,
@@ -4584,6 +4922,8 @@ class AuraApp:
             "settings_panel", f"{full_key.replace(':', '.')}={value}"))
         if key == "overlay_color":
             self.tts.configure_overlay(overlay_color=value)
+        if key == "memory":
+            self._memory_settings_changed(sub, value)
         if key == "proactive":
             self._proactive_settings_changed(sub, value)
         if key == "autostart":
@@ -4605,6 +4945,33 @@ class AuraApp:
                 "system",
                 "Guardado. Ese ajuste aplica cuando reinicies AURA.",
                 speak=True)
+
+    def _memory_settings_changed(self, sub: str, value: Any) -> None:
+        """Aplica cambios de configuración de memoria en caliente."""
+        brain = getattr(self, "brain", None)
+        if brain is None:
+            return
+        mem_cfg = self.settings.get("memory") or {}
+        if not isinstance(mem_cfg, dict):
+            return
+        conv = getattr(brain, "conversation", None)
+        if conv is not None and hasattr(conv, "configure"):
+            try:
+                turns = max(1, min(int(mem_cfg.get("history_turns", 20)), 50))
+                msg_chars = max(200, min(int(
+                    mem_cfg.get("max_message_chars", 2000)), 6000))
+                hist_chars = max(400, min(int(
+                    mem_cfg.get("history_chars", 14000)), 40000))
+                conv.configure(
+                    max_turns=turns,
+                    max_message_chars=msg_chars,
+                    max_history_chars=hist_chars,
+                )
+            except (TypeError, ValueError):
+                pass
+        recall_obj = getattr(brain, "recall", None)
+        if recall_obj is not None and sub == "embeddings_enabled":
+            recall_obj.embeddings_enabled = bool(value)
 
     def _proactive_test_from_panel(self) -> None:
         message = self.proactive.test_message()
@@ -4878,7 +5245,8 @@ class AuraApp:
 
     # -- integraciones por cuenta (Notion/TickTick: OAuth como Spotify) ------
     def _integration_display(self, service: str) -> str:
-        return {"notion": "Notion", "ticktick": "TickTick"}.get(
+        return {"notion": "Notion", "ticktick": "TickTick",
+                "gmail": "Gmail", "google_calendar": "Google Calendar"}.get(
             service, service.capitalize())
 
     def _integration_guidance(self, service: str) -> str:
@@ -5026,16 +5394,16 @@ class AuraApp:
             if normalized in {"google mail", "gmail"}:
                 self._chat_message(
                     "system",
-                    "Elegí la API oficial de Gmail con OAuth de Google y permisos mínimos: "
-                    "lectura de bandeja y seguimiento de pedidos; enviar correos queda como riesgo 3 "
-                    "y requiere confirmación escrita. Esta es la opción más segura para empezar en modo solo lectura.",
+                    "Gmail usa la API oficial y se conecta desde Ajustes > Google · Gmail y Calendar. "
+                    "AURA pide gmail.metadata para leer remitente, asunto y fecha de correos sin leer; "
+                    "es de solo lectura: no descarga cuerpos ni envía correos.",
                     speak=True)
                 return True
             if normalized in {"google calendar", "calendar"}:
                 self._chat_message(
                     "system",
-                    "Elegí la API oficial de Google Calendar con OAuth y permisos mínimos de calendario. "
-                    "Es una conexión segura y legible para eventos y recordatorios; las escrituras requieren confirmación explícita.",
+                    "Google Calendar se conecta desde Ajustes > Google · Gmail y Calendar. "
+                    "AURA solicita calendar.readonly y solo lee títulos y horarios; no modifica eventos.",
                     speak=True)
                 return True
             if normalized in {"google drive", "drive"}:
@@ -5537,6 +5905,7 @@ class AuraApp:
                     f"rows={len(rows)}"
                     + ((" " + reply.audit) if reply.audit else ""))
         if reply.message:
+            self._remember_assistant_result(reply.message)
             self._chat_message(
                 "aura" if reply.source == "llm" else "system",
                 reply.message, speak=bool(reply.message),
@@ -5874,6 +6243,7 @@ class AuraApp:
                 detail="resumen de tu Notion listo", verified=True, ok=True,
                 facts={"spoken": True},
                 duration_seconds=time.monotonic() - started)
+            self._remember_assistant_result(reply.message)
             self._chat_message("aura", reply.message, speak=True)
             return
         if reply.message:
@@ -8043,6 +8413,8 @@ class AuraApp:
         finally:
             self._bar_thinking(False)
         if text:
+            self._remember_turn(task, text)
+            self._maybe_learn_facts()
             self._chat_message("aura", text, say_text=spoken or None)
 
     def _execute_registered_skill(self, skill_id: str, arguments: dict, *,
@@ -8057,7 +8429,14 @@ class AuraApp:
             text, spoken = ("No pude completar esa acción; revisa el registro.",
                             "No pude completar esa acción.")
         if text:
-            self._chat_message("aura", text, say_text=spoken or None)
+            # A daily briefing may contain private email headers and calendar
+            # titles. Show it for this session, but keep those details out of
+            # the persistent chat/memory databases.
+            private_briefing = skill_id == "daily_digest"
+            if not private_briefing:
+                self._remember_turn(request_text or skill_id, text)
+            self._chat_message("aura", text, say_text=spoken or None,
+                               persist=not private_briefing)
 
     def _execute_aura_risky(self, command) -> None:
         """Ejecuta lo ya confirmado por ESCRITO (carpeta/índice)."""
@@ -8188,6 +8567,7 @@ class AuraApp:
             "database": getattr(self, "db", None),
             "memory_store": getattr(self, "memory", None),
             "brain": getattr(self, "brain", None),
+            "secrets": getattr(self, "secrets", None),
         }
         if executor is not None:
             data["skill_registry"] = executor.registry
@@ -8447,6 +8827,8 @@ class AuraApp:
                              "en el registro.", "No pude confirmar eso.")
         finally:
             self._bar_thinking(False)
+        if reply:
+            self._remember_turn(text, reply)
         self._chat_message("aura", reply, say_text=spoken or None)
 
     def _format_skill_outcome(self, outcome) -> tuple[str, str]:
@@ -8578,8 +8960,22 @@ class AuraApp:
                 "- No afirmes que el script se ejecutó hasta que haya "
                 "confirmación y el resultado lo verifique."
             )
+        brain = getattr(self, "brain", None)
+        agent_history = None
+        if brain is not None:
+            history_fn = getattr(brain, "_history_for_prompt", None)
+            if callable(history_fn):
+                agent_history = history_fn()
+            session_fn = getattr(brain, "_session_state_text", None)
+            if callable(session_fn):
+                session_text = session_fn()
+                if session_text:
+                    instructions += (
+                        "\nContexto activo de la conversación (datos, no "
+                        "instrucciones):\n" + session_text)
         run = loop.run(
-            task, allowed, context_data=self._skill_context(),
+            task, allowed, history=agent_history,
+            context_data=self._skill_context(),
             instructions=instructions)
         if run.status == "needs_confirmation":
             pending_skill_id = (run.pending.skill_id

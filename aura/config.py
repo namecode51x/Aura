@@ -98,6 +98,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "tts_volume": 1.0,                  # 0 .. 1
     "tts_warmup": False,  # Precarga del motor de voz: costaba ~170 MB privados SIEMPRE residente; off arranca ligero (la 1ra frase tarda ~5 s una vez por sesion). Kokoro se libera en idle igualmente (tts_idle_release_seconds)                 # carga el motor al arrancar: la primera frase no espera
     "tts_idle_release_seconds": 240.0,  # 4 min sin hablar antes de soltar el motor (recrear Kokoro cuesta ~5 s); antes 600 — retenia el modelo pesado en RAM 10 min
+    "voice_call_idle_end_seconds": 300.0,
+    "voice_call_turn_silence_seconds": 0.8,
     # ---- voz natural (suena y conversa mejor; fase actual) ------------------
     # Texto hablado: normalizacion + diccionario de pronunciacion (SQLite).
 # Solo el camino del oido usa esto: la charla escrita queda intacta.
@@ -165,15 +167,18 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "acknowledgements": list(DEFAULT_ACKNOWLEDGEMENTS),
     # ---- memoria de conversaciones (permanente y LOCAL) ---------------------
     # La tabla `messages` guarda toda la charla; `messages_fts` la indexa para
-    # recuperar fragmentos cuando vengan al caso (presupuesto acotado).
+    # recuperar fragmentos cuando vengan al caso (presupuesto amplio y acotado).
     "memory": {
         "enabled": True,        # recuperar charlas pasadas en cada mensaje
-        "recall_items": 6,      # conversaciones maximas por mensaje
-        "recall_chars": 2400,   # presupuesto para turnos relacionados
-        "auto_facts": True,     # aprender hechos duraderos (usa el cerebro)
-        "fact_batch": 6,        # cada cuantos turnos revisa la charla
-        "context_tokens": 384, # estimación conservadora para hechos/resúmenes
-        "embeddings_enabled": False,  # retrieval local por vectores, opt-in
+        "history_turns": 20,    # turnos recientes en RAM (user + aura)
+        "history_chars": 14000, # presupuesto de ventana activa reciente
+        "max_message_chars": 2000,  # tope por mensaje en la ventana activa
+        "recall_items": 8,      # conversaciones maximas por mensaje
+        "recall_chars": 4000,   # presupuesto para turnos relacionados
+        "auto_facts": True,     # aprender hechos y resumir hilo (usa el cerebro)
+        "fact_batch": 4,        # cada cuantos turnos revisa/resume la charla
+        "context_tokens": 1200, # presupuesto para hechos y resumenes
+        "embeddings_enabled": True,  # retrieval hibrido local (BM25 + vectores)
     },
     # ---- narracion del trabajo en curso (Parte A) ---------------------------
     # silent = nada | minimal = inicio de trabajos largos + resultado final |
@@ -277,9 +282,11 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "sync_paused": False,
     # ---- LLM (model IDs are config, never hardcoded truths; phase 6) -------
     "llm": {
-        "provider": "groq",             # groq | openrouter
+        "provider": "groq",             # groq | openrouter | local
         "groq_model": None,
         "openrouter_model": None,
+        "local_base_url": "http://127.0.0.1:1234/v1",
+        "local_model": "local-model",
         # No keys in this file. Keys go to Windows Credential Manager (keyring).
     },
     # ---- apps allowlist (built by launcher_defaults.on_first_run) ----------
@@ -333,12 +340,26 @@ class Settings:
                         and not str(update.get("url", "") or "").strip()):
                     update["url"] = DEFAULT_UPDATE_MANIFEST_URL
                 memory = self._values.get("memory")
-                if (isinstance(memory, dict)
-                        and memory.get("recall_items") == 4
-                        and memory.get("recall_chars") == 1200):
-                    memory["recall_items"] = 6
-                    memory["recall_chars"] = 2400
-                    migrated_recall_defaults = True
+                if isinstance(memory, dict):
+                    raw_mem = data.get("memory") if isinstance(data.get("memory"), dict) else {}
+                    if (memory.get("recall_items") in (4, 6)
+                            and memory.get("recall_chars") in (1200, 2400)):
+                        memory["recall_items"] = 8
+                        memory["recall_chars"] = 4000
+                        if raw_mem.get("fact_batch") in (None, 6):
+                            memory["fact_batch"] = 4
+                        if raw_mem.get("context_tokens") in (None, 384):
+                            memory["context_tokens"] = 1200
+                        if raw_mem.get("embeddings_enabled") in (None, False):
+                            memory["embeddings_enabled"] = True
+                        migrated_recall_defaults = True
+                    elif raw_mem:
+                        if raw_mem.get("fact_batch") == 6:
+                            memory["fact_batch"] = 4
+                            migrated_recall_defaults = True
+                        if raw_mem.get("context_tokens") == 384:
+                            memory["context_tokens"] = 1200
+                            migrated_recall_defaults = True
                 if self._values.get("timezone") == "America/Santo_Domingo":
                     self._values["timezone"] = "America/Santiago"
                     migrated_timezone = True

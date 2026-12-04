@@ -51,7 +51,26 @@ class FakeClient:
 
     def chat(self, messages, **kwargs):
         self.compose_calls += 1
-        return ("Informe redactado solo con lo leído.", {"provider": "fake"})
+        system = messages[0]["content"]
+        if "Eres un revisor de evidencia" in system:
+            payload = messages[-1]["content"].split("Afirmaciones y citas: ", 1)[-1]
+            claims = json.loads(payload)
+            return (json.dumps({"supported": [c["id"] for c in claims]}),
+                    {"provider": "fake"})
+        material = messages[-1]["content"].split("Material leído:\n", 1)[-1]
+        pages = []
+        import re
+        for match in re.finditer(
+                r"\[(https?://[^\]]+)\].*?\n--- INICIO DE TEXTO WEB NO CONFIABLE ---\n"
+                r"(.*?)\n--- FIN DE TEXTO WEB ---", material, re.S):
+            quote = next((line.strip() for line in match.group(2).splitlines()
+                          if line.strip()), "")
+            if quote:
+                pages.append({"url": match.group(1), "quote": quote[:120]})
+        claim = {"id": "c1", "text": "La información está en las páginas leídas.",
+                 "citations": pages}
+        return (json.dumps({"claims": [claim] if pages else [],
+                            "contradictions": []}), {"provider": "fake"})
 
     def has_brain(self):
         return True
@@ -134,12 +153,9 @@ class ResearchHonestyTests(_Base):
         self.assertEqual(run.status, "completed")
         self.assertEqual(len(run.sources), 2)
         self.assertEqual(self.fetch_calls, [PAGE_ONE, PAGE_TWO])
-        self.assertEqual(run.unverified_citations,
-                         ["https://inventada.example/zz"])
+        self.assertEqual(run.unverified_citations, [])
         self.assertNotIn("inventada.example", run.answer)
-        self.assertIn("(fuente no verificada)", run.answer)
-        self.assertFalse(run.verified)
-        self.assertIn("Fuentes que leí:", run.answer)
+        self.assertIn("Fuentes", run.answer)
 
     def test_fully_read_citations_are_verified(self):
         script = [
@@ -188,7 +204,7 @@ class ResearchHonestyTests(_Base):
         self.assertEqual(run.status, "completed")
         self.assertEqual([s.url for s in run.sources], [PAGE_ONE])
         self.assertTrue(run.verified)
-        self.assertIn("Respuesta basada", run.answer)
+        self.assertIn("Sin confirmar", run.answer)
 
     def test_injected_page_text_cannot_change_the_task(self):
         """Una página que da órdenes es DATO: no arranca ninguna skill nueva."""
@@ -309,10 +325,10 @@ class ResearchCapTests(_Base):
         researcher, client = self.researcher(script, caps=caps)
         run = researcher.run("tema")
         self.assertLessEqual(run.tokens, 24)
-        # Con una fuente leída, el cierre sin herramientas responde igual.
-        self.assertEqual(client.compose_calls, 1)
-        self.assertEqual(run.status, "completed")
-        self.assertIn("Informe redactado solo con lo leído", run.answer)
+        # Con 12 tokens no cabe revisar citas: no se emite una afirmación.
+        self.assertEqual(client.compose_calls, 0)
+        self.assertEqual(run.status, "partial")
+        self.assertIn("No pude confirmarlo", run.answer)
         self.assertEqual(len(run.sources), 1)
 
     def test_exhausted_without_llm_falls_back_to_deterministic_partial(self):
@@ -328,7 +344,7 @@ class ResearchCapTests(_Base):
         run = researcher.run("tema")
         self.assertEqual(run.status, "partial")
         self.assertFalse(run.verified)
-        self.assertIn("Fuentes que leí:", run.answer)
+        self.assertIn("Fuentes", run.answer)
 
     def test_caps_map_to_agent_caps(self):
         caps = ResearchCaps(max_steps=3, max_llm_calls=4, max_seconds=20,
@@ -361,7 +377,7 @@ class DeepResearchSkillTests(_Base):
         result = module.execute({"question": "tema"}, self._context(client))
         self.assertTrue(result.success)
         self.assertTrue(result.verified)
-        self.assertIn("Fuentes que leí:", result.summary)
+        self.assertIn("Fuentes", result.summary)
         self.assertEqual(len(result.evidence), 1)
 
     def test_skill_without_brain_is_honest(self):
@@ -393,7 +409,7 @@ class DeepResearchSkillTests(_Base):
             def __init__(self, _registry, _executor, _client, *, caps):
                 observed.append(caps)
 
-            def run(self, _question, *, cancel_event=None):
+            def run(self, _question, *, cancel_event=None, context_data=None):
                 return SimpleNamespace(
                     status="complete", sources=[Source(PAGE_ONE, "Fuente")],
                     verified=True, answer="Respuesta verificada.",

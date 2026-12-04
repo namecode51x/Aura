@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { CommandSource, DesktopPreferences, DesktopState, LocationState, SystemMetrics, UpdateState, VoiceIdentityStatus, WeatherState } from '../../electron/shared';
+import type { CommandSource, DesktopPreferences, DesktopState, LocationState, SystemMetrics, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState } from '../../electron/shared';
 import { AnimatePresence, motion } from 'framer-motion';
 import { QuickBar } from './QuickBar';
 import { Reactor } from './Reactor';
@@ -13,8 +13,9 @@ const LocationMap = lazy(() => import('./LocationMap').then((module) => ({ defau
 const WeatherView = lazy(() => import('./WeatherView').then((module) => ({ default: module.WeatherView })));
 const SystemView = lazy(() => import('./SystemView').then((module) => ({ default: module.SystemView })));
 const SettingsView = lazy(() => import('./SettingsView').then((module) => ({ default: module.SettingsView })));
+const TasksView = lazy(() => import('./TasksView').then((module) => ({ default: module.TasksView })));
 
-type Section = 'inicio' | 'chat' | 'mapa' | 'clima' | 'sistema' | 'configuracion' | 'personalizacion';
+type Section = 'inicio' | 'chat' | 'tareas' | 'mapa' | 'clima' | 'sistema' | 'configuracion' | 'personalizacion';
 
 const initialState: DesktopState = {
   microphone: 'starting',
@@ -36,6 +37,9 @@ const initialUpdateState: UpdateState = {
   message: 'Las actualizaciones se instalan manualmente con AuraSetup.exe.',
 };
 const initialPreferences: DesktopPreferences = {
+  aiProvider: 'groq',
+  localModelUrl: 'http://127.0.0.1:1234/v1',
+  localModel: 'local-model',
   assistantName: 'Aura',
   wakeWord: 'Aura',
   personality: 'casual',
@@ -59,18 +63,20 @@ const initialPreferences: DesktopPreferences = {
 };
 
 const navigation: { id: Section; label: string; icon: string }[] = [
-  { id: 'inicio', label: 'Inicio', icon: '⌂' },
-  { id: 'chat', label: 'Chat', icon: '◌' },
-  { id: 'mapa', label: 'Mapa', icon: '⌖' },
-  { id: 'clima', label: 'Clima', icon: '◉' },
-  { id: 'sistema', label: 'Sistema', icon: '▦' },
-  { id: 'configuracion', label: 'Configuración', icon: '⚙' },
-  { id: 'personalizacion', label: 'Personalización', icon: '✳' },
+  { id: 'inicio', label: 'Inicio', icon: 'home' },
+  { id: 'chat', label: 'Conversación', icon: 'chat' },
+  { id: 'tareas', label: 'Tareas', icon: 'tasks' },
+  { id: 'mapa', label: 'Mapa', icon: 'map' },
+  { id: 'clima', label: 'Clima', icon: 'weather' },
+  { id: 'sistema', label: 'Sistema', icon: 'system' },
+  { id: 'configuracion', label: 'Ajustes', icon: 'settings' },
+  { id: 'personalizacion', label: 'Personalizar', icon: 'spark' },
 ];
 
 const sectionTitles: Record<Section, string> = {
   inicio: 'Centro de control',
   chat: 'Conversación',
+  tareas: 'Tareas e integraciones',
   mapa: 'Mapa en tiempo real',
   clima: 'Centro meteorológico',
   sistema: 'Estado del sistema',
@@ -109,6 +115,25 @@ function WindowControls() {
   );
 }
 
+function NavGlyph({ name }: { name: string }) {
+  const paths: Record<string, string> = {
+    home: 'M3.5 10.5 12 3l8.5 7.5M5.5 9v11h13V9M9 20v-6h6v6',
+    chat: 'M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-2 2v-6a7.5 7.5 0 1 1 17-3.5Z M7.5 10h9M7.5 14h6',
+    tasks: 'm4 12 5 5L20 6M4 4h4M4 20h4',
+    map: 'M12 21s7-6.1 7-12a7 7 0 1 0-14 0c0 5.9 7 12 7 12Z M12 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z',
+    mic: 'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3ZM5 11a7 7 0 0 0 14 0M12 18v3M9 21h6',
+    weather: 'M7.5 18.5h9a4.5 4.5 0 0 0 .4-9 6 6 0 0 0-11.5 1.8 3.7 3.7 0 0 0 2.1 7.2Z M8 3.5v1M3.5 8h1M17.5 4.8l-.7.7',
+    system: 'M8 3h8v18H8zM3 8h5M16 8h5M3 16h5M16 16h5M11 7h2M11 12h2M11 17h2',
+    settings: 'M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.6 2.8-.2-.1a1.7 1.7 0 0 0-1.8.3l-.2.1h-3.2l-.1-.2a1.7 1.7 0 0 0-1.6-1l-.3.1-2.8-1.6.1-.2a1.7 1.7 0 0 0-.3-1.8l-.1-.2v-3.2l.2-.1a1.7 1.7 0 0 0 1-1.6l-.1-.3 1.6-2.8.2.1a1.7 1.7 0 0 0 1.8-.3l.2-.1h3.2l.1.2a1.7 1.7 0 0 0 1.6 1l.3-.1 2.8 1.6-.1.2a1.7 1.7 0 0 0 .3 1.8l.1.2v3.2Z',
+    spark: 'm12 2 1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8L12 2ZM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z',
+  };
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d={paths[name] ?? paths.spark} />
+    </svg>
+  );
+}
+
 function Sidebar({
   active,
   onSelect,
@@ -127,10 +152,10 @@ function Sidebar({
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">
-        <span className="sidebar-emblem" aria-hidden="true">A</span>
-        <span className="sidebar-brand-copy"><b>AURA</b><small>SISTEMA PERSONAL</small></span>
+        <span className="sidebar-emblem" aria-hidden="true"><span>A</span><i /></span>
+        <span className="sidebar-brand-copy"><b>AURA</b><small>INTELLIGENCE SYSTEM</small></span>
       </div>
-      <div className="nav-caption">PLATAFORMA</div>
+      <div className="nav-caption">WORKSPACE <span>01</span></div>
       <nav className="side-nav" aria-label="Navegación principal">
         {visibleNavigation.map((item) => (
           <button
@@ -140,16 +165,16 @@ function Sidebar({
             aria-current={active === item.id ? 'page' : undefined}
             title={item.label}
           >
-            <span className="nav-icon" aria-hidden="true">{item.icon}</span>
+            <span className="nav-icon"><NavGlyph name={item.icon} /></span>
             <span className="nav-label">{item.label}</span>
             {active === item.id && <span className="nav-active-mark" />}
           </button>
         ))}
       </nav>
       <div className="sidebar-bottom">
-        <span className="sidebar-bottom-dot" />
-        <span className="sidebar-bottom-copy">SISTEMA OPERATIVO</span>
-        <strong>EN LÍNEA</strong>
+        <span className="sidebar-bottom-mark"><i /></span>
+        <span className="sidebar-bottom-copy"><b>ENTORNO LOCAL</b><small>Privacidad activa</small></span>
+        <strong>01</strong>
       </div>
     </aside>
   );
@@ -208,6 +233,8 @@ function HomeView({
   telemetryHistory,
   lowPowerMode,
   animationStyle,
+  callState,
+  onOpenChat,
 }: {
   state: DesktopState;
   message: string;
@@ -215,7 +242,13 @@ function HomeView({
   telemetryHistory: number[];
   lowPowerMode: boolean;
   animationStyle: DesktopPreferences['animationStyle'];
+  callState: VoiceCallState;
+  onOpenChat: () => void;
 }) {
+  const [callPending, setCallPending] = useState(false);
+  const [callError, setCallError] = useState('');
+  const assistantPhase = useConversationStore((store) => store.phase);
+  const callActive = callState !== 'inactive';
   const microphoneLabel = {
     starting: 'Iniciando',
     listening: 'Escuchando Aura',
@@ -224,79 +257,94 @@ function HomeView({
   }[state.microphone];
 
   return (
-    <>
-      <section className="hero-panel hud-panel">
-        <div className="hero-copy">
-          <p className="eyebrow">INTERFAZ DE INTELIGENCIA PERSONAL <span>·</span> NÚCLEO 01</p>
-          <h2>Hola, señor. <span>Soy Aura.</span></h2>
-          <p className="hero-subtitle">Tu centro de control está preparado.</p>
+    <div className="aura-dashboard">
+      <section className="dashboard-intro">
+        <div className="dashboard-intro-copy">
+          <p className="eyebrow"><span className="eyebrow-line" /> AURA INTELLIGENCE <span className="eyebrow-divider">/</span> CENTRO DE MANDO</p>
+          <h2>Buenas. <span>¿Qué hacemos hoy?</span></h2>
+          <p>Tu espacio de control personal, listo cuando lo necesites.</p>
         </div>
-        <div className={`listen-pill listen-pill--${state.microphone}`}>
-          <i />
-          <span>{microphoneLabel}</span>
-        </div>
-        <div className="hero-corners" aria-hidden="true" />
+        <div className="dashboard-intro-clock"><HomeClock seconds /><span>HORA LOCAL · SESIÓN SEGURA</span></div>
       </section>
 
-      <section className="main-grid">
-        <aside className="readout-panel hud-panel">
-          <div className="panel-heading"><span>ESTADO DE AURA</span><i>SYS.01</i></div>
-          <div className="readout-row">
-            <span className="readout-symbol">⌁</span>
-            <span><small>INTERFAZ</small><b>HUD activa</b></span>
-            <i className="readout-ok" />
-          </div>
-          <div className="readout-row">
-            <span className="readout-symbol">◉</span>
-            <span><small>MICRÓFONO</small><b>{microphoneLabel}</b></span>
-            <i className={state.microphone === 'listening' ? 'readout-ok' : 'readout-idle'} />
-          </div>
-          <div className="readout-row">
-            <span className="readout-symbol">⌘</span>
-            <span><small>ACTIVACIÓN LOCAL</small><b>{state.wakeWordEnabled ? 'Palabra Aura' : 'Desactivada'}</b></span>
-            <i className={state.wakeWordEnabled ? 'readout-ok' : 'readout-idle'} />
-          </div>
-          <div className="readout-note">{state.message}</div>
-        </aside>
+      <section className="dashboard-signal-strip" aria-label="Estado en tiempo real">
+        <article className="signal-cell signal-cell--assistant">
+          <span className="signal-icon signal-icon--voice"><NavGlyph name="spark" /></span>
+          <span className="signal-copy"><small>ASISTENTE</small><b>{microphoneLabel}</b></span>
+          <i className={`signal-indicator ${state.microphone === 'unavailable' ? 'is-warning' : state.microphone === 'starting' ? 'is-starting' : state.microphone === 'muted' ? 'is-muted' : ''}`} />
+        </article>
+        <article className="signal-cell">
+          <span className="signal-icon signal-icon--cpu"><NavGlyph name="system" /></span>
+          <span className="signal-copy"><small>PROCESADOR</small><b>{systemMetrics ? `${Math.round(systemMetrics.cpu.usage)}%` : '—'} <em>uso actual</em></b></span>
+          <MiniBars history={telemetryHistory} />
+        </article>
+        <article className="signal-cell">
+          <span className="signal-icon signal-icon--memory">◒</span>
+          <span className="signal-copy"><small>MEMORIA</small><b>{systemMetrics ? `${Math.round(systemMetrics.memory.usage)}%` : '—'} <em>en uso</em></b></span>
+          <span className="signal-meter"><i style={{ width: `${systemMetrics?.memory.usage ?? 0}%` }} /></span>
+        </article>
+        <article className="signal-cell signal-cell--connection">
+          <span className="signal-icon signal-icon--online"><NavGlyph name="chat" /></span>
+          <span className="signal-copy"><small>RED Y SERVICIOS</small><b>{systemMetrics ? (systemMetrics.online ? 'Operativos' : 'Sin conexión') : 'Verificando'}</b></span>
+          <i className={`signal-indicator ${systemMetrics?.online !== true ? 'is-warning' : ''}`} />
+        </article>
+      </section>
 
-        <div className="reactor-stage">
-          <div className="reactor-grid" aria-hidden="true" />
-          <Reactor lowPower={lowPowerMode} style={animationStyle} />
-          <ReactorCaption />
-          <div className="reactor-readout reactor-readout--left">CORE // 01<br /><b>ENERGÍA ESTABLE</b></div>
-          <div className="reactor-readout reactor-readout--right">LINK // LOCAL<br /><b>CIFRADO ACTIVO</b></div>
+      <section className="dashboard-command-grid">
+        <article className="core-console">
+          <header className="core-console-header">
+            <div className="core-title"><span className="core-index">01</span><div><small>AURA CORE</small><h3>Núcleo de asistencia</h3></div></div>
+            <span className={`core-status ${callActive || state.microphone === 'listening' ? 'is-active' : ''}`}><i /> {callActive ? 'SESIÓN ACTIVA' : state.microphone === 'listening' ? 'AURA ACTIVA' : state.microphone === 'starting' ? 'INICIANDO SISTEMA' : state.microphone === 'unavailable' ? 'REVISAR AUDIO' : 'MICRÓFONO EN PAUSA'}</span>
+          </header>
+          <div className={`core-visual core-visual--${assistantPhase}`}>
+            <div className="core-grid-lines" aria-hidden="true" />
+            <div className="core-coordinate core-coordinate--left">AURA / CORE-01<br /><b>ENCRYPTED · LOCAL</b></div>
+            <div className="core-coordinate core-coordinate--right">VOICE CHANNEL<br /><b>{state.microphone === 'muted' ? 'MUTED' : state.microphone.toUpperCase()}</b></div>
+            <div className="core-orbit core-orbit--one" /><div className="core-orbit core-orbit--two" />
+            <Reactor lowPower={lowPowerMode} style={animationStyle} />
+            <div className="core-readout"><i /><span>{assistantPhase === 'idle' ? 'EN ESPERA' : assistantPhase === 'listening' ? 'ESCUCHANDO' : assistantPhase === 'thinking' ? 'PROCESANDO' : 'RESPONDIENDO'}</span></div>
+            <span className="core-scanline" aria-hidden="true" />
+          </div>
+          <footer className="core-console-footer">
+            <div className="core-footnote"><span className="core-footnote-mark">A</span><span><b>{assistantPhase === 'idle' ? 'A tu disposición' : assistantPhase === 'listening' ? 'Te estoy escuchando' : assistantPhase === 'thinking' ? 'Estoy analizando tu solicitud' : 'Preparando una respuesta'}</b><small>Habla con Aura o envía un mensaje seguro.</small></span></div>
+            <div className="core-actions">
+              <button className="core-action-primary" onClick={onOpenChat}><NavGlyph name="chat" /><span>Iniciar conversación</span><b>↗</b></button>
+              <button className={`core-action-mic ${state.microphone === 'muted' ? 'is-muted' : ''}`} onClick={() => void window.aura.setMicrophoneMuted(state.microphone !== 'muted')} aria-label={state.microphone === 'muted' ? 'Activar micrófono' : 'Silenciar micrófono'} title={state.microphone === 'muted' ? 'Activar micrófono' : 'Silenciar micrófono'}><NavGlyph name="mic" /></button>
+            </div>
+          </footer>
+        </article>
+
+        <div className="dashboard-intel-column">
+          <article className="intel-card intel-card--activity">
+            <header className="intel-heading"><div><small>SEÑAL RECIENTE</small><h3>Actividad</h3></div><span className="intel-time"><HomeClock /></span></header>
+            <div className="intel-timeline">
+              <div className="intel-event"><span className="intel-event-mark"><i /></span><div><b>Estado de Aura</b><p>{state.message}</p><small>AHORA · SISTEMA</small></div></div>
+              <div className="intel-event intel-event--conversation"><span className="intel-event-mark"><i /></span><div><b>Conversación reciente</b><p><HomeActivityText message="Aún no hay actividad reciente." /></p><small>CANAL LOCAL</small></div></div>
+            </div>
+            <button className="intel-link" onClick={onOpenChat}>Abrir conversación <span>↗</span></button>
+          </article>
+
+          <article className="intel-card intel-card--actions">
+            <header className="intel-heading"><div><small>OPERACIONES</small><h3>Accesos rápidos</h3></div><span className="intel-index">02</span></header>
+            <div className="intel-quick-actions">
+              <button onClick={() => void window.aura.setMicrophoneMuted(state.microphone !== 'muted')}><span className="quick-action-icon"><NavGlyph name="mic" /></span><span><b>{state.microphone === 'muted' ? 'Activar micrófono' : 'Silenciar micrófono'}</b><small>Entrada de voz</small></span><i>↗</i></button>
+              <button disabled={callPending} onClick={() => { const command = callActive ? 'termina la llamada' : 'inicia la llamada'; setCallPending(true); setCallError(''); void window.aura.sendConversation(command).catch((reason: unknown) => setCallError(reason instanceof Error ? reason.message : String(reason))).finally(() => setCallPending(false)); }}><span className="quick-action-icon quick-action-icon--violet"><NavGlyph name="chat" /></span><span><b>{callPending ? 'Conectando…' : callActive ? 'Finalizar llamada' : 'Abrir modo llamada'}</b><small>Audio en tiempo real</small></span><i>↗</i></button>
+            </div>
+            {callError && <p role="alert" className="tasks-error">{callError}</p>}
+          </article>
+          <MediaWidget />
         </div>
-
-        <aside className="readout-panel hud-panel telemetry">
-          <div className="panel-heading"><span>TELEMETRÍA</span><i>LIVE</i></div>
-          <div className="clock-readout"><HomeClock /></div>
-          <div className="date-readout"><DateReadout /></div>
-          <div className="telemetry-divider" />
-          <div className="telemetry-metric"><span>ESTADO DEL SISTEMA</span><b><i />{systemMetrics ? (systemMetrics.online ? ' CONECTADO' : ' SIN RED') : ' LEYENDO'}</b></div>
-          <div className="telemetry-bars" aria-hidden="true">
-            {telemetryHistory.map((usage, index) => <i key={`${index}-${telemetryHistory.length}`} style={{ height: `${Math.max(4, usage)}%` }} />)}
-          </div>
-          <div className="telemetry-caption">CPU {systemMetrics ? `${Math.round(systemMetrics.cpu.usage)}%` : '—'} <span>{systemMetrics ? `RAM ${Math.round(systemMetrics.memory.usage)}%` : 'ESPERANDO DATOS'}</span></div>
-        </aside>
       </section>
 
-      <MediaWidget />
-
-      <section className="transcript-panel hud-panel" aria-live="polite">
-        <span className="transcript-mark">›</span>
-        <span className="transcript-label">ÚLTIMA ACTIVIDAD</span>
-        <span className="transcript-text"><HomeActivityText message={message} /></span>
-        <button
-          className="mic-toggle"
-          onClick={() => void window.aura.setMicrophoneMuted(state.microphone !== 'muted')}
-          title={state.microphone === 'muted' ? 'Activar micrófono' : 'Silenciar micrófono'}
-        >
-          <span>{state.microphone === 'muted' ? '◉' : '◎'}</span>
-          {state.microphone === 'muted' ? 'ACTIVAR MICRO' : 'SILENCIAR MICRO'}
-        </button>
-      </section>
-    </>
+      <footer className="dashboard-footer-strip">
+        <span><i /> ENLACE LOCAL CIFRADO</span><span>PRIVACIDAD POR DISEÑO</span><span>TELEMETRÍA EN TIEMPO REAL <b>·</b> {lowPowerMode ? 'BAJO CONSUMO' : 'NORMAL'}</span>
+      </footer>
+    </div>
   );
+}
+
+function MiniBars({ history }: { history: number[] }) {
+  return <span className="stat-bars" aria-hidden="true">{history.slice(-12).map((value, index) => <i key={`${index}-${history.length}`} style={{ height: `${Math.max(12, value)}%` }} />)}</span>;
 }
 
 const MemoizedHomeView = memo(HomeView);
@@ -328,6 +376,7 @@ function SectionPlaceholder({ section }: { section: Section }) {
   const descriptions: Record<Section, string> = {
     inicio: '',
     chat: 'La conversación unificada de voz y texto comparte historial y respuestas en streaming.',
+    tareas: 'Tareas locales, Notion y TickTick unificadas en una vista verificable.',
     mapa: 'La ubicación se obtiene mediante el servicio de ubicación de Windows.',
     clima: 'Consulta condiciones y pronósticos meteorológicos basados en tu ubicación.',
     sistema: 'Consulta métricas actuales de hardware y conectividad.',
@@ -395,6 +444,7 @@ function AuraAccessLock({ message }: { message: string }) {
 export function App() {
   const [panelAnimation, setPanelAnimation] = useState<'enter' | 'exit' | null>('enter');
   const [state, setState] = useState(initialState);
+  const [callState, setCallState] = useState<VoiceCallState>('inactive');
   const [activeSection, setActiveSection] = useState<Section>('inicio');
   const [location, setLocation] = useState(initialLocation);
   const [weather, setWeather] = useState(initialWeather);
@@ -438,8 +488,15 @@ export function App() {
       if (active) setMessage(error instanceof Error ? error.message : String(error));
     });
     const unsubscribe = window.aura.onState(setState);
+    const unsubscribeVoiceCallState = window.aura.onVoiceCallState(setCallState);
+    void window.aura.getVoiceCallState().then(setCallState).catch((error: unknown) => {
+      if (active) setMessage(error instanceof Error ? error.message : String(error));
+    });
     const unsubscribeCommand = window.aura.onWakeCommand((command) => {
       setMessage(`Te escuché: “${command}”`);
+    });
+    const unsubscribeControlPanelOpen = window.aura.onControlPanelOpen(() => {
+      setActiveSection('inicio');
     });
     const unsubscribeUserCommand = window.aura.onUserCommand((command, source: CommandSource) => {
       setMessage(`${source === 'voice' ? 'Te escuché' : 'Comando escrito'}: “${command}”`);
@@ -469,6 +526,8 @@ export function App() {
     return () => {
       active = false;
       unsubscribe();
+      unsubscribeControlPanelOpen();
+      unsubscribeVoiceCallState();
       unsubscribeCommand();
       unsubscribeUserCommand();
       unsubscribeConversation();
@@ -585,15 +644,17 @@ export function App() {
           <WindowControls />
         </header>
         <div className="content">
-          <div className="page-heading">
-            <div>
-              <p className="eyebrow">AURA PERSONAL INTELLIGENCE</p>
-              <h1>{sectionTitles[activeSection]}</h1>
+          {activeSection !== 'inicio' && (
+            <div className="page-heading">
+              <div>
+                <p className="eyebrow">AURA PERSONAL INTELLIGENCE <span>/</span> MÓDULO</p>
+                <h1>{sectionTitles[activeSection]}</h1>
+              </div>
+              <div className="heading-time">
+                <HomeClock seconds />
+              </div>
             </div>
-            <div className="heading-time">
-              <HomeClock seconds />
-            </div>
-          </div>
+          )}
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               className="section-transition"
@@ -608,15 +669,19 @@ export function App() {
                 ? (
                   <MemoizedHomeView
                     state={state}
+                    callState={callState}
                     message={message}
                     systemMetrics={systemMetrics}
                     telemetryHistory={telemetryHistory}
                     lowPowerMode={preferences.lowPowerMode}
                     animationStyle={preferences.animationStyle}
+                    onOpenChat={() => setActiveSection('chat')}
                   />
                 )
                 : activeSection === 'chat'
                   ? <ChatView />
+                  : activeSection === 'tareas'
+                    ? <TasksView />
                   : activeSection === 'mapa'
                     ? <LocationMap
                       location={location}

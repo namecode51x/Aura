@@ -109,6 +109,7 @@ class ProviderConfigTests(unittest.TestCase):
                          "https://api.groq.com/openai/v1")
         self.assertTrue(PROVIDERS["groq"].default_model)
         self.assertTrue(PROVIDERS["openrouter"].env_fallback.startswith("AURA_"))
+        self.assertFalse(PROVIDERS["local"].requires_key)
 
 
 class ResolveKeyTests(unittest.TestCase):
@@ -179,6 +180,35 @@ class ErrorMappingTests(unittest.TestCase):
         self.assertIn("/chat/completions", url)
         self.assertTrue(authorization.startswith("Bearer "))
         self.assertEqual(payload["model"], PROVIDERS["groq"].default_model)
+
+    def test_local_provider_uses_loopback_without_key_or_cloud_fallback(self):
+        transport = TransportRecorder([FakeResponse(200, OK_PAYLOAD)])
+        client, _ = make_client(
+            {"groq": "cloud-key", "openrouter": "other-cloud-key"},
+            transport=transport,
+            settings={"llm": {
+                "provider": "local",
+                "local_base_url": "http://127.0.0.1:1234/v1",
+                "local_model": "my-installed-model",
+            }})
+        self.assertEqual(client.configured_providers(), ["local"])
+        text, meta = client.chat([{"role": "user", "content": "hola"}])
+        self.assertEqual(text, "hola de vuelta")
+        self.assertEqual(meta["provider"], "local")
+        url, authorization, payload = transport.calls[0]
+        self.assertEqual(url, "http://127.0.0.1:1234/v1/chat/completions")
+        self.assertIsNone(authorization)
+        self.assertEqual(payload["model"], "my-installed-model")
+
+    def test_local_provider_rejects_non_loopback_server(self):
+        client, _ = make_client(
+            {"groq": "cloud-key"}, transport=TransportRecorder([]),
+            settings={"llm": {
+                "provider": "local",
+                "local_base_url": "http://example.com/v1",
+                "local_model": "model",
+            }})
+        self.assertEqual(client.configured_providers(), [])
 
     def test_network_exception_becomes_retryable_network_error(self):
         transport = TransportRecorder(

@@ -180,6 +180,17 @@ class SecretCommandTests(unittest.TestCase):
         self.assertEqual(self.ring.store["AURA:youtube"],
                          "youtube-secret-123")
 
+    def test_tavily_key_is_saved_and_removed_without_echoing(self):
+        key = "tvly-test-secret-123456"
+        saved = self.brain.secret_command(
+            "guarda la clave de tavily " + key)
+        self.assertTrue(saved.handled)
+        self.assertNotIn(key, saved.message)
+        self.assertEqual(self.ring.store["AURA:tavily"], key)
+        removed = self.brain.secret_command("borra la clave de tavily")
+        self.assertTrue(removed.handled)
+        self.assertNotIn("AURA:tavily", self.ring.store)
+
     def test_twitch_credentials_are_saved_and_removed_from_keyring(self):
         reply = self.brain.secret_command(
             "guarda las credenciales de Twitch twitch-id twitch-secret-value")

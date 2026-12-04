@@ -147,6 +147,28 @@ class RouterTests(unittest.TestCase):
         cmd = router.route("busca en internet sobre el clima de hoy")
         self.assertEqual(cmd.intent, "research")
 
+    def test_new_research_verbs_and_notion_lookup_are_preserved(self):
+        for phrase in ("investiga la historia de Chile",
+                       "investiga sobre energía solar",
+                       "busca en internet avances de vacunas",
+                       "averigua sobre los volcanes de Islandia"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(router.route(phrase).intent, "research")
+        notion = router.route("investiga mi notion recetas")
+        self.assertEqual(notion.intent, "notion_lookup")
+
+    def test_weather_and_download_organizer_skills_have_fast_paths(self):
+        weather = router.route("qué clima hace en Valparaíso")
+        self.assertEqual(weather.intent, "clima_hoy")
+        self.assertEqual(weather.arg, "Valparaíso")
+        tomorrow = router.route("clima de mañana en Santiago")
+        self.assertEqual(tomorrow.slots["dia"], "mañana")
+        organize = router.route("ordena mis descargas por fecha")
+        self.assertEqual(organize.intent, "organize_preview")
+        self.assertTrue(organize.slots["por_fecha"])
+        self.assertEqual(router.route("deshaz el orden").intent,
+                         "organize_undo")
+
     def test_play_music_routes_to_search(self):
         cases = {
             "pon blinding lights": "blinding lights",

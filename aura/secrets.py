@@ -13,7 +13,7 @@ from __future__ import annotations
 
 SERVICE = "AURA Desktop"
 PROVIDER_IDS = ("groq", "openrouter", "elevenlabs", "openai", "github",
-                "youtube", "discord")
+                "youtube", "discord", "tavily")
 INTEGRATION_IDS = (
     "notion", "ticktick", "spotify", "youtube",
     "gmail", "google_calendar", "google_drive",
@@ -98,7 +98,7 @@ class SecretStore:
             self._service, f"integration:{integration}:client_id") or "").strip()
         client_secret = (keyring.get_password(
             self._service, f"integration:{integration}:client_secret") or "").strip()
-        if not client_id or not client_secret:
+        if not client_id:
             return None
         return client_id, client_secret
 
@@ -107,14 +107,16 @@ class SecretStore:
         self._validate_integration(integration)
         client_id = (client_id or "").strip()
         client_secret = (client_secret or "").strip()
-        if not client_id or not client_secret:
-            raise ValueError("client_id y client_secret son requeridos")
+        if not client_id:
+            raise ValueError("client_id es requerido")
         keyring = self._keyring()
         keyring.set_password(
             self._service, f"integration:{integration}:client_id", client_id)
-        keyring.set_password(
-            self._service, f"integration:{integration}:client_secret",
-            client_secret)
+        secret_key = f"integration:{integration}:client_secret"
+        if client_secret:
+            keyring.set_password(self._service, secret_key, client_secret)
+        elif keyring.get_password(self._service, secret_key) is not None:
+            keyring.delete_password(self._service, secret_key)
 
     def set_integration_oauth_tokens(
             self, integration: str, access_token: str,

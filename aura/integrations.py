@@ -29,6 +29,18 @@ class IntegrationError(RuntimeError):
     """A remote integration failed without exposing credentials."""
 
 
+def integration_task_sources(
+    notion_page_id: str | None,
+    ticktick_task_id: str | None,
+) -> list[str]:
+    sources = []
+    if notion_page_id:
+        sources.append("notion")
+    if ticktick_task_id:
+        sources.append("ticktick")
+    return sources or ["aura"]
+
+
 _HEX32 = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
 _DASHED_UUID = re.compile(
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"

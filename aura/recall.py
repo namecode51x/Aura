@@ -27,10 +27,10 @@ from datetime import date, datetime, time as datetime_time, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 log = logging.getLogger(__name__)
-MAX_CLIP_CHARS = 240
-DEFAULT_ITEMS = 6
-DEFAULT_BUDGET_CHARS = 2400
-RECENT_TURNS_EXCLUDED = 12          # = 2 * la memoria corta (6 turnos)
+MAX_CLIP_CHARS = 400
+DEFAULT_ITEMS = 8
+DEFAULT_BUDGET_CHARS = 4000
+RECENT_TURNS_EXCLUDED = 12          # mínimo de turnos recientes excluidos por defecto
 
 _STOP_WORDS = frozenset({
     "que", "con", "por", "para", "como", "los", "las", "del", "una", "uno",
@@ -249,13 +249,15 @@ class ConversationRecall:
 
         query_vector = embeddings.embed_text(query)
         candidates = self.db.recent_messages_for_embedding(
-            limit=1000, exclude_recent=exclude_recent)
+            limit=3000, exclude_recent=exclude_recent)
         scored = []
+        version = getattr(embeddings, "EMBEDDING_VERSION", 1)
         for row in candidates:
             if context_bounds is not None and not (
                     context_bounds[0] <= row["ts"] < context_bounds[1]):
                 continue
-            encoded = self.db.message_embedding(row["id"])
+            encoded = self.db.message_embedding(
+                row["id"], expected_version=version)
             try:
                 vector = tuple(json.loads(encoded)) if encoded else ()
             except (TypeError, ValueError):
@@ -263,7 +265,8 @@ class ConversationRecall:
             if len(vector) != embeddings.DIMENSIONS:
                 vector = embeddings.embed_text(row["text"])
                 self.db.save_message_embedding(
-                    row["id"], json.dumps(vector, separators=(",", ":")))
+                    row["id"], json.dumps(vector, separators=(",", ":")),
+                    version=version)
             score = embeddings.cosine(query_vector, vector)
             if score > 0:
                 scored.append((score, row))

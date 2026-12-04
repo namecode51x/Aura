@@ -27,6 +27,11 @@ _WAKE_RE = re.compile(
     re.IGNORECASE)
 _WAKE_STRONG = frozenset({"aura", "aurora", "laura"})
 _PENDING_WAKE_WINDOW_S = 5.0
+_SENSITIVE_TRANSCRIPT = re.compile(r"(?i)\btvly-[A-Za-z0-9_-]*")
+
+
+def _redact_sensitive_transcript(text: str) -> str:
+    return _SENSITIVE_TRANSCRIPT.sub("[REDACTED]", text or "")
 
 
 def command_after_wake_word(text: str, wake_word: str = "Aura") -> str | None:
@@ -396,8 +401,9 @@ class WakeWordListener:
                     self._publish_partial("")
                     # Transparencia: en el log queda SIEMPRE qué se oyó
                     # (filtro de "Aura no responde" sin adivinar).
+                    safe_heard = _redact_sensitive_transcript(heard)
                     log.info("vosk texto reconocido: %r (followup=%s)",
-                             heard, self.followup_open())
+                             safe_heard, self.followup_open())
                     if speaker_mode == "enroll":
                         if self._on_voice_sample is not None:
                             self._on_voice_sample(embedding, frames)

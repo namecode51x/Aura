@@ -49,7 +49,7 @@ DEFAULT_MAX_STEPS = 8
 DEFAULT_MAX_LLM_CALLS = 12
 DEFAULT_MAX_SECONDS = 90.0
 DEFAULT_MAX_TOKENS = 30000
-DEFAULT_PER_CALL_TOKENS = 700
+DEFAULT_PER_CALL_TOKENS = 1000
 DEFAULT_TIMEOUT_PER_CALL = 20.0
 
 #: Bounds the raw material fed back to the model per observation.
@@ -185,7 +185,25 @@ class AgentLoop:
                                   catalogs)
         system = SYSTEM_PROMPT + (instructions or "")
         messages = [{"role": "system", "content": system}]
-        messages.extend(history or [])
+        safe_history: list[dict] = []
+        used_chars = 0
+        for turn in reversed(history or []):
+            if not isinstance(turn, dict) or turn.get("persisted") is True:
+                continue
+            role = turn.get("role")
+            content = str(turn.get("content") or "").strip()
+            if role not in ("user", "assistant") or not content:
+                continue
+            if safe_history and used_chars + len(content) > 6000:
+                break
+            safe_history.append({"role": role, "content": content})
+            used_chars += len(content)
+            if len(safe_history) >= 12:
+                break
+        safe_history.reverse()
+        while safe_history and safe_history[0]["role"] != "user":
+            safe_history.pop(0)
+        messages.extend(safe_history)
         messages.append({"role": "user", "content": str(task)})
 
         run = AgentRun(status="failed")

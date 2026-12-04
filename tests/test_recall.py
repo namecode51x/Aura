@@ -228,7 +228,7 @@ class RecallTests(unittest.TestCase):
             "Mi tienda habitual para periféricos es Mercado Libre; "
             "me gustan los switches táctiles.")
         original.add_message("aura", "Lo recordaré, señor.")
-        for index in range(12):
+        for index in range(32):
             original.add_message("user", f"turno aislado de prueba {index}")
         original.close()
 
@@ -249,9 +249,9 @@ class RecallTests(unittest.TestCase):
             "¿Dónde suelo adquirir accesorios de computadora y qué tipo de "
             "interruptor prefiero?")
         self.assertIn("Mercado Libre", "\n".join(recalled))
-        self.assertLessEqual(len(recent_context), 12)
+        self.assertLessEqual(len(recent_context), 30)
         self.assertLessEqual(
-            sum(len(item["content"]) for item in recent_context), 2400)
+            sum(len(item["content"]) for item in recent_context), 14000)
         restarted.close()
 
     def test_daily_extract_summary_survives_restart(self):

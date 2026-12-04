@@ -2,6 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './ui/App';
 import './ui/styles.css';
+import './ui/premium-theme.css';
 
 if (new URLSearchParams(window.location.search).has('mediaWidget')) {
   document.documentElement.classList.add('media-widget-html');

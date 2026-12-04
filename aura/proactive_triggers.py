@@ -95,8 +95,8 @@ TRIGGERS: dict[str, TriggerManifest] = {
     "daily_briefing": TriggerManifest(
         name="daily_briefing", label_es="Resumen diario",
         priority="normal", cooldown_seconds=3600.0, enabled_by_default=True,
-        reads=("tasks", "calendar", "weather_optional"),
-        description="Tareas de hoy, pendientes y clima si hay proveedor.",
+        reads=("tasks", "calendar", "gmail_metadata", "weather_optional"),
+        description="Tareas de hoy, conteos de Gmail/Calendar y clima si hay proveedor.",
     ),
     "return_away": TriggerManifest(
         name="return_away", label_es="Saludo al volver",
@@ -293,6 +293,18 @@ class BriefingTrigger:
         weather = ctx.settings.get("weather_summary")
         if isinstance(weather, str) and weather.strip():
             parts.append(sanitize.clean_external_text(weather, 90))
+        personal_data = False
+        google_provider = ctx.settings.get("google_briefing_provider")
+        if callable(google_provider):
+            try:
+                google_summary = google_provider()
+            except Exception:
+                google_summary = None
+            if isinstance(google_summary, str) and google_summary.strip():
+                if google_summary == "__pending__":
+                    return []
+                parts.append(sanitize.clean_external_text(google_summary, 180))
+                personal_data = True
         return [Candidate(
             trigger=self.manifest.name,
             key=f"briefing:{day}",
@@ -301,6 +313,7 @@ class BriefingTrigger:
             expires_in=4 * 3600,
             dedupe_state=day,
             untrusted_text=True,
+            item={"personal_data": personal_data},
         )]
 
     def mark_delivered(self, now: float) -> None:

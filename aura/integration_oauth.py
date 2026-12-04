@@ -1,4 +1,4 @@
-"""OAuth endpoints used by the local Notion and TickTick integrations."""
+"""OAuth endpoints used by Aura's local account integrations."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ SPOTIFY_SCOPES = (
 )
 YOUTUBE_SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.force-ssl"
 GOOGLE_SCOPES = {
-    "gmail": "https://www.googleapis.com/auth/gmail.readonly",
+    "gmail": "https://www.googleapis.com/auth/gmail.metadata",
     "google_calendar": "https://www.googleapis.com/auth/calendar.readonly",
     "google_drive": "https://www.googleapis.com/auth/drive.readonly",
     "youtube": YOUTUBE_SCOPES,
@@ -195,7 +195,7 @@ def refresh_access_token(service: str, client_id: str, client_secret: str,
         response = _post_token(
             SPOTIFY_TOKEN_URL, service, client_id, client_secret,
             data=payload)
-    elif service == "youtube":
+    elif service in {"youtube", "gmail", "google_calendar"}:
         response = _post_token(
             YOUTUBE_TOKEN_URL, service, client_id, client_secret,
             data=payload)
@@ -231,9 +231,19 @@ def refresh_if_expiring(service: str, secret_store) -> str:
 def _post_token(url: str, service: str, client_id: str, client_secret: str,
                 **kwargs) -> dict[str, Any]:
     try:
-        response = requests.post(
-            url, auth=(client_id, client_secret), timeout=REQUEST_TIMEOUT,
-            **kwargs)
+        if service in {"youtube", "gmail", "google_calendar"}:
+            # Google's OAuth token endpoint expects these fields in the form
+            # body; HTTP Basic authentication is not its documented client auth.
+            data = dict(kwargs.pop("data", {}) or {})
+            data["client_id"] = client_id
+            if client_secret:
+                data["client_secret"] = client_secret
+            response = requests.post(
+                url, data=data, timeout=REQUEST_TIMEOUT, **kwargs)
+        else:
+            response = requests.post(
+                url, auth=(client_id, client_secret), timeout=REQUEST_TIMEOUT,
+                **kwargs)
     except requests.RequestException as exc:
         raise OAuthError(
             f"{_service_name(service)}: no se pudo completar la conexión. "
@@ -271,4 +281,6 @@ def _validate_tokens(data: dict[str, Any], service: str) -> dict[str, Any]:
 
 def _service_name(service: str) -> str:
     return {"notion": "Notion", "ticktick": "TickTick",
-            "spotify": "Spotify", "youtube": "YouTube"}.get(service, service)
+            "spotify": "Spotify", "youtube": "YouTube",
+            "gmail": "Gmail", "google_calendar": "Google Calendar"}.get(
+                service, service)

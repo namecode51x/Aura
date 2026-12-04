@@ -12,6 +12,7 @@ from aura.integrations import (
     NotionAdapter,
     RemoteTask,
     TickTickAdapter,
+    integration_task_sources,
     list_notion_data_sources,
     notion_note_title,
     notion_page_id_from_url,
@@ -62,6 +63,12 @@ NOTION_SCHEMA = {
 
 
 class AdapterTests(unittest.TestCase):
+    def test_integration_task_sources_preserve_both_remote_services(self):
+        self.assertEqual(integration_task_sources(None, None), ["aura"])
+        self.assertEqual(
+            integration_task_sources("notion-page", "ticktick-task"),
+            ["notion", "ticktick"])
+
     def test_notion_lists_current_data_source_results(self):
         response = {
             "results": [{

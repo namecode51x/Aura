@@ -8,9 +8,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from aura import commands, knowledge, skill_registry
 from aura.app import AuraApp
+from aura.integrations import IntegrationError
 
 
 class FakeSettings:
@@ -128,6 +130,30 @@ class AuraCommandTests(unittest.TestCase):
         self.assertEqual(
             self.app._open_confirmation("Visual Studio Code"),
             "Por supuesto, señor, abriendo Visual Studio Code.")
+
+    def test_integration_sync_reports_success_to_callers(self):
+        self.app.settings = FakeSettings()
+        self.app.integration_sync = SimpleNamespace(
+            sync=Mock(return_value="Sincronizacion lista."))
+        self.app.proactive = SimpleNamespace(
+            notify_watched=lambda *_args, **_kwargs: None)
+        self.app._proactive_kick = lambda: None
+        self.app._sync_failures = 0
+
+        self.assertTrue(self.app._sync_integrations(quiet=True))
+
+    def test_integration_sync_reports_failure_to_callers(self):
+        self.app.settings = FakeSettings()
+        self.app.integration_sync = SimpleNamespace(
+            sync=Mock(side_effect=IntegrationError("Notion no disponible.")))
+        self.app.proactive = SimpleNamespace(
+            notify_watched=lambda *_args, **_kwargs: None,
+            notify_failure=lambda *_args, **_kwargs: None)
+        self.app.tray = SimpleNamespace(notify=lambda *_args, **_kwargs: None)
+        self.app._proactive_kick = lambda: None
+        self.app._sync_failures = 0
+
+        self.assertFalse(self.app._sync_integrations(quiet=True))
         self.assertNotIn("jarvis_mode", self.app.settings.data)
 
     def test_presence_commands_use_controller_without_claiming_away_work(self):

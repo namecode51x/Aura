@@ -38,11 +38,11 @@ def _estimated_tokens(text: str) -> int:
 
 _SAVE_KEY_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:la\s+)?clav[e]?[ae]?\s+de\s+"
-    r"(groq|openrouter|elevenlabs|openai|github|youtube)"
+    r"(groq|openrouter|elevenlabs|openai|github|youtube|tavily)"
     r"\s*[:;\s]*\s*(\S+)\s*$", re.IGNORECASE)
 _REMOVE_KEY_RE = re.compile(
     r"^\s*(?:borra(?:r)?|quita(?:me)?|elimina)\s+(?:la\s+)?clav[e]?[ae]?\s+de"
-    r"\s+(groq|openrouter|elevenlabs|openai|github|youtube)\s*$", re.IGNORECASE)
+    r"\s+(groq|openrouter|elevenlabs|openai|github|youtube|tavily)\s*$", re.IGNORECASE)
 _SAVE_TWITCH_CLIENT_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:las?\s+)?credenciales\s+de\s+twitch\s+"
     r"(\S+)\s+(\S+)\s*$", re.IGNORECASE)
@@ -57,17 +57,20 @@ _BRAIN_STATUS_RE = re.compile(
     r"^\s*(?:cerebro|brain)\s*\?\s*$", re.IGNORECASE)
 _SAVE_KEY_MISSING_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:la\s+|mi\s+)?clave\s+de\s+"
-    r"(?:groq|openrouter|elevenlabs|openai|github|youtube)\s*[:;\s]*$",
+    r"(?:groq|openrouter|elevenlabs|openai|github|youtube|tavily)\s*[:;\s]*$",
     re.IGNORECASE)
 
 # Proveedores con clave: los LLM viven en llm.PROVIDERS (su env var este ahi
 # definida); github protege las descargas de updates de un repo privado.
 _SECRET_PROVIDERS = (("groq", "Groq"), ("openrouter", "OpenRouter"),
                      ("elevenlabs", "ElevenLabs"), ("openai", "OpenAI"),
-                     ("github", "GitHub"), ("youtube", "YouTube"))
+                     ("github", "GitHub"), ("youtube", "YouTube"),
+                     ("tavily", "Tavily"))
 
 
 def _env_fallback_for(provider: str) -> str:
+    if provider == "tavily":
+        return ""
     config = llm.PROVIDERS.get(provider)
     return config.env_fallback if config else \
         f"AURA_{provider.upper()}_API_KEY"
@@ -218,7 +221,85 @@ FACT_PROMPT = (
     "- Si no hay nada duradero, responde {\"facts\": []}.\n"
     "- Copia el sentido sin inventar: si duda, no lo guardes."
 )
-MAX_FACT_CHARS = 200
+SESSION_SUMMARY_PROMPT = (
+    "Mantienes la memoria de trabajo continua de Aura. Recibes el tema y "
+    "resumen acumulado previo de la conversacion junto con los turnos "
+    "recientes. Devuelve EXCLUSIVAMENTE un JSON con esta forma:\n"
+    '{"active_topic": "<tema actual en <= 12 palabras>", '
+    '"summary": "<resumen compacto y acumulativo del hilo completo: tema '
+    'inicial, temas tratados, entidades clave, decisiones tomadas y asuntos '
+    'pendientes, max 800 caracteres>", '
+    '"facts": [{"kind": "preference|project|decision|followup|summary", '
+    '"content": "<hecho o decision duradera en tercera persona>"}]}\n'
+    "Reglas:\n"
+    "- No borres el objetivo inicial ni las decisiones importantes mientras "
+    "sigan vigentes en la conversacion.\n"
+    "- Incluye 0 a 3 elementos en facts solo si hay datos duraderos del "
+    "usuario, proyectos, decisiones o seguimientos claros.\n"
+    "- Jamas guardes contrasenas, claves, tokens, tarjetas ni datos medicos.\n"
+    "- No inventes informacion que no este en los mensajes."
+)
+MAX_FACT_CHARS = 240
+MAX_SESSION_SUMMARY_CHARS = 1200
+
+_ANAPHORA_RE = re.compile(
+    r"\b(?:eso|esa|ese|esos|esas|esto|esta|este|estos|estas|aquello|"
+    r"aquel|aquella|lo\s+anterior|lo\s+mismo|ese\s+tema|el\s+tema|"
+    r"el\s+primero|el\s+segundo|la\s+primera|la\s+segunda|ahi|despues|"
+    r"entonces|sigue|continua|retoma|explica(?:me)?|amplia|profundiza|"
+    r"y\s+ahora|y\s+luego|como\s+asi|por\s+que)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_session_summary(raw: str) -> dict | None:
+    """Parse structured rolling summary + typed facts safely."""
+    from aura import memory as memory_mod
+
+    blob = intents._extract_json(raw or "")
+    if blob is None:
+        return None
+    try:
+        data = json.loads(blob)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    topic = " ".join(str(data.get("active_topic") or "").split())[:160]
+    summary = " ".join(str(data.get("summary") or "").split())[:MAX_SESSION_SUMMARY_CHARS]
+    if topic and memory_mod.is_sensitive_content(topic):
+        topic = ""
+    if summary:
+        summary, _ = memory_mod.redact_sensitive_content(summary)
+    facts: list[dict] = []
+    seen: set[str] = set()
+    allowed_kinds = {"preference", "project", "decision", "followup", "summary"}
+    for item in data.get("facts") or []:
+        if isinstance(item, str):
+            kind = ""
+            text = item
+        elif isinstance(item, dict):
+            kind = str(item.get("kind") or "").strip().lower()
+            if kind not in allowed_kinds:
+                kind = ""
+            text = str(item.get("content") or "")
+        else:
+            continue
+        clean = " ".join(text.split()).strip(" .-\t")
+        if not clean or len(clean) > MAX_FACT_CHARS:
+            continue
+        if memory_mod.is_sensitive_content(clean):
+            continue
+        key = clean.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        facts.append({"kind": kind, "content": clean} if kind else {"content": clean})
+    return {
+        "active_topic": topic,
+        "summary": summary,
+        "facts": facts[:3],
+    }
 
 
 def _parse_fact_list(raw: str) -> list[str]:
@@ -344,7 +425,7 @@ class StreamReply:
             streamer = brain.llm.streamer(
                 brain._build_stream_messages(self.user_text,
                                              voice=self.voice),
-                temperature=0.55, max_tokens=900, timeout=12.0)
+                temperature=0.55, max_tokens=1400, timeout=20.0)
             chunks, mode, alive = yield from self._pass_stream(streamer,
                                                                buffer)
             if not alive:
@@ -580,19 +661,39 @@ class Brain:
         self.profile_store = profile_store
         # Memoria corta de ESTA sesion: los ultimos turnos viajan al modelo
         # para que "y eso?", "ciérralo" u "otra vez" tengan contexto.
-        self.conversation = conversation.ConversationMemory()
-        # Memoria permanente: la tabla `messages` es la evidencia cruda y
-        # `messages_fts` la busqueda. Aqui solo se recupera un punado.
-        store_db = getattr(memory_store, "db", None)
         memory_settings = (settings.get("memory")
                            if settings is not None else {})
         if not isinstance(memory_settings, dict):
             memory_settings = {}
+        try:
+            history_turns = max(
+                1, min(int(memory_settings.get("history_turns", 20)), 50))
+        except (TypeError, ValueError):
+            history_turns = 20
+        try:
+            max_msg_chars = max(
+                200, min(int(memory_settings.get("max_message_chars", 2000)), 6000))
+        except (TypeError, ValueError):
+            max_msg_chars = 2000
+        try:
+            history_chars = max(
+                400, min(int(memory_settings.get("history_chars", 14000)), 40000))
+        except (TypeError, ValueError):
+            history_chars = 14000
+        self.conversation = conversation.ConversationMemory(
+            max_turns=history_turns,
+            max_message_chars=max_msg_chars,
+            max_history_chars=history_chars,
+        )
+        # Memoria permanente: la tabla `messages` es la evidencia cruda y
+        # `messages_fts` la busqueda. Aqui solo se recupera un punado.
+        store_db = getattr(memory_store, "db", None)
         timezone_name = (settings.get("timezone")
                          if settings is not None else None)
         if store_db is not None and memory_settings.get(
                 "enabled", True) is not False:
-            persisted = store_db.recent_messages(limit=12)
+            persisted = store_db.recent_messages(
+                limit=min(30, history_turns * 2))
             self.conversation.restore([
                 {"role": "assistant" if row["role"] == "aura" else row["role"],
                  "content": row["text"]}
@@ -600,8 +701,8 @@ class Brain:
                 if row["role"] in ("user", "aura")
             ])
         embeddings_enabled = (
-            isinstance(memory_settings, dict)
-            and memory_settings.get("embeddings_enabled", False) is True
+            memory_settings.get("embeddings_enabled", True) is True
+            if memory_settings else True
         )
         self.recall = (recall.ConversationRecall(
             store_db, timezone_name=timezone_name,
@@ -614,6 +715,10 @@ class Brain:
         """Guarda el turno ya respondido (chat o accion ejecutada)."""
         self.conversation.add_exchange(user_text, assistant_text)
 
+    def remember_result(self, assistant_text: str) -> bool:
+        """Actualiza el último turno del asistente con la respuesta real mostrada."""
+        return self.conversation.update_last_assistant(assistant_text)
+
     # -- live memory rules (spec §6) --------------------------------------------
     def _memory_rules(self, user_text: str = "") -> list[str]:
         if self.memory is None:
@@ -621,30 +726,50 @@ class Brain:
         config = self._memory_settings()
         try:
             token_budget = max(
-                0, min(int(config.get("context_tokens", 384)), 2000))
+                0, min(int(config.get("context_tokens", 1200)), 4000))
         except (TypeError, ValueError):
-            token_budget = 384
+            token_budget = 1200
         if not token_budget:
             return []
         context: list[str] = []
         used_tokens = 0
+        included_ids: set[int] = set()
         budget_chars = token_budget * 3
         for item in self.memory.context_items(
-                limit=8, budget_chars=max(0, budget_chars - 350)):
+                limit=15, budget_chars=max(0, budget_chars - 500)):
             date = time.strftime("%Y-%m-%d", time.localtime(item.updated_at))
             origin = f"; origen {item.source}" if item.source else ""
             prefix = ("Recuerdo aprobado" if item.approved
                       else "Recuerdo inferido, sin confirmar")
             line = (f"{prefix} [{date}{origin}]: "
-                    f"{html.escape(item.content[:300], quote=False)}")
+                    f"{html.escape(item.content[:350], quote=False)}")
             line_tokens = _estimated_tokens(line)
             if used_tokens + line_tokens > token_budget:
                 continue
             context.append(line)
+            included_ids.add(item.id)
             used_tokens += line_tokens
 
+        if user_text.strip():
+            for item in self.memory.relevant_items(
+                    user_text, limit=6, include_inferred=True):
+                if item.id in included_ids:
+                    continue
+                date = time.strftime("%Y-%m-%d", time.localtime(item.updated_at))
+                origin = f"; origen {item.source}" if item.source else ""
+                prefix = ("Recuerdo aprobado" if item.approved
+                          else "Recuerdo inferido, sin confirmar")
+                line = (f"{prefix} [{date}{origin}]: "
+                        f"{html.escape(item.content[:350], quote=False)}")
+                line_tokens = _estimated_tokens(line)
+                if used_tokens + line_tokens > token_budget:
+                    continue
+                context.append(line)
+                included_ids.add(item.id)
+                used_tokens += line_tokens
+
         if config.get("enabled", True) is not False:
-            for summary in self.memory.recent_summaries(limit=2):
+            for summary in self.memory.recent_summaries(limit=3):
                 line = (f"Resumen de conversación [{summary['local_date']}]: "
                         f"{html.escape(summary['summary'], quote=False)}")
                 remaining = token_budget - used_tokens
@@ -656,7 +781,7 @@ class Brain:
                 if line:
                     context.append(line)
                     used_tokens += _estimated_tokens(line)
-        for action in self.memory.relevant_actions(user_text, limit=2):
+        for action in self.memory.relevant_actions(user_text, limit=3):
             line = ("Cambio previo confirmado: "
                     + html.escape(action.summary, quote=False))
             line_tokens = _estimated_tokens(line)
@@ -664,7 +789,7 @@ class Brain:
                 break
             context.append(line)
             used_tokens += line_tokens
-        return context[:10]
+        return context[:20]
 
     def _persona_settings(self) -> tuple[str | None, str, dict | None]:
         persona_prompt = (
@@ -696,6 +821,58 @@ class Brain:
                     if item.get("persisted") is not True]
         return history
 
+    def _session_state_text(self) -> str:
+        """Devuelve el resumen rodante activo de la sesión desde SQLite."""
+        if self.memory is None or self._memory_settings().get("enabled", True) is False:
+            return ""
+        store_db = getattr(self.memory, "db", None)
+        if store_db is None or not hasattr(store_db, "get_session_memory"):
+            return ""
+        try:
+            state = store_db.get_session_memory()
+        except Exception:
+            return ""
+        if not state:
+            return ""
+        parts: list[str] = []
+        topic = str(state.get("active_topic") or "").strip()
+        summary = str(state.get("rolling_summary") or "").strip()
+        if topic:
+            parts.append(f"Tema activo: {topic}")
+        if summary:
+            parts.append(f"Hilo acumulado: {summary}")
+        return "\n".join(parts)
+
+    def _expand_recall_query(self, user_text: str) -> str:
+        """Enriquece consultas breves o anafóricas con el hilo reciente."""
+        clean = (user_text or "").strip()
+        if not clean:
+            return clean
+        tokens = recall.tokens_for_query(clean)
+        needs_context = len(tokens) < 3 or bool(_ANAPHORA_RE.search(clean))
+        if not needs_context:
+            return clean
+        extra_tokens: list[str] = []
+        seen = set(tokens)
+        state = self._session_state_text()
+        if state:
+            for tok in recall.tokens_for_query(state):
+                if tok not in seen:
+                    seen.add(tok)
+                    extra_tokens.append(tok)
+        for msg in reversed(self.conversation.messages()[-4:]):
+            for tok in recall.tokens_for_query(msg.get("content", "")):
+                if tok not in seen:
+                    seen.add(tok)
+                    extra_tokens.append(tok)
+                if len(extra_tokens) >= 8:
+                    break
+            if len(extra_tokens) >= 8:
+                break
+        if not extra_tokens:
+            return clean
+        return clean + " " + " ".join(extra_tokens[:8])
+
     def _recall_lines(self, user_text: str) -> list[str]:
         """Extractos de charlas viejas relevantes para este mensaje."""
         self.recall_error = None
@@ -705,21 +882,22 @@ class Brain:
         if config.get("enabled", True) is False:
             return []
         self.recall.embeddings_enabled = (
-            config.get("embeddings_enabled", False) is True)
+            config.get("embeddings_enabled", True) is True)
         try:
-            limit = max(0, min(int(config.get("recall_items", 6)), 8))
-            budget = max(0, min(int(config.get("recall_chars", 2400)), 4000))
+            limit = max(0, min(int(config.get("recall_items", 8)), 15))
+            budget = max(0, min(int(config.get("recall_chars", 4000)), 8000))
         except (TypeError, ValueError):
-            limit, budget = 6, 2400
+            limit, budget = 8, 4000
         if not limit or not budget:
             return []
         live = tuple(item["content"] for item in self.conversation.messages())
+        query = self._expand_recall_query(user_text)
         try:
             # exclude_recent=0: se filtra por TEXTO (lo que ya esta en la
             # memoria corta). Asi, tras reiniciar Aura, la charla de ayer
             # sigue siendo recuperable.
             return self.recall.context_lines(
-                user_text, limit=limit, budget_chars=budget,
+                query, limit=limit, budget_chars=budget,
                 exclude_texts=live, exclude_recent=0)
         except Exception:
             self.recall_error = (
@@ -741,7 +919,8 @@ class Brain:
             history=self._history_for_prompt(),
             recall=self._recall_lines(user_text), voice=voice,
             listening_note=self._listening_note(),
-            persona_profile=profile)
+            persona_profile=profile,
+            session_state=self._session_state_text())
 
     def _listening_note(self) -> str:
         """Nota del prompt: la activación por voz está activa y funcionando.
@@ -783,6 +962,11 @@ class Brain:
                 self.secrets.set_key(provider, key)
             except Exception as exc:              # keyring may be missing/broked
                 log.warning("secret set failed: %s", exc, exc_info=True)
+                if provider == "tavily":
+                    return SecretReply(
+                        True, "No pude guardar la clave de Tavily en "
+                        "Credential Manager. Para mantenerla protegida, "
+                        "no la guardaré en otro lugar.")
                 return SecretReply(
                     True,
                     "No pude escribir en Credential Manager; log tiene el "
@@ -790,6 +974,9 @@ class Brain:
                     f"{_env_fallback_for(provider)}.")
             response = f"Clave de {provider} guardada en Credential " \
                        "Manager. Escribe 'prueba el cerebro' para chequear."
+            if provider == "tavily":
+                response = ("Clave de Tavily guardada en Credential Manager. "
+                            "La búsqueda web general ya está habilitada.")
             if provider == "youtube":
                 response = ("Clave de YouTube guardada en Credential "
                             "Manager para resolver canales y videos.")
@@ -863,8 +1050,14 @@ class Brain:
                          ("credenciales configuradas" if twitch_ready
                           else "sin credenciales"))
             ready = self.llm.configured_providers()
-            head = ("Cerebro activo (" + " -> ".join(ready) + ")"
-                    if ready else "Cerebro sin clave todavía.")
+            active_model = getattr(self.llm, "active_model", None)
+            if ready and callable(active_model):
+                chain = " -> ".join(
+                    f"{pid} [{active_model(pid)}]" for pid in ready)
+                head = f"Cerebro activo ({chain})"
+            else:
+                head = ("Cerebro activo (" + " -> ".join(ready) + ")"
+                        if ready else "Cerebro sin clave todavía.")
             return SecretReply(True, head + "\n" + "\n".join(lines))
         if _TEST_BRAIN_RE.match(raw):
             return SecretReply(True, "", thread_needed=True,
@@ -1022,7 +1215,8 @@ class Brain:
             history=self._history_for_prompt(),
             recall=self._recall_lines(user_text), voice=voice,
             listening_note=self._listening_note(),
-            persona_profile=profile)
+            persona_profile=profile,
+            session_state=self._session_state_text())
         result = None
         meta: dict = {}
         for _attempt in (1, 2):
@@ -1030,7 +1224,7 @@ class Brain:
             # presupuesto se fue al razonamiento): 2 pasadas maximo.
             try:
                 raw, meta = self.llm.chat(messages, temperature=0.55,
-                                          max_tokens=900, timeout=12.0)
+                                          max_tokens=1400, timeout=20.0)
             except llm.LLMError as exc:
                 log.warning("brain llm failed: %s (%s)", exc.category, exc)
                 copy = ERROR_COPY.get(exc.category,
@@ -1200,6 +1394,84 @@ class Brain:
             log.warning("extraccion de hechos fallo", exc_info=True)
             return []
         return _parse_fact_list(raw)
+
+    def summarize_session(self, previous_topic: str, previous_summary: str,
+                          transcript: list[dict]) -> dict | None:
+        """Actualiza el resumen rodante de la sesión y extrae hechos tipados.
+
+        Usa el LLM en segundo plano si está disponible; si falla o no hay
+        cerebro configurado, produce un resumen extractivo determinista para
+        no perder el hilo inicial.
+        """
+        if not transcript:
+            return None
+        lines: list[str] = []
+        for row in transcript[-20:]:
+            role = row.get("role")
+            text = " ".join(str(row.get("text") or "").split())
+            if role not in ("user", "aura", "assistant") or not text:
+                continue
+            who = "Usuario" if role == "user" else "Aura"
+            lines.append(f"{who}: {text[:500]}")
+        if not lines:
+            return None
+        if self.llm.has_brain():
+            payload_parts = []
+            if previous_topic:
+                payload_parts.append(f"Tema previo: {previous_topic}")
+            if previous_summary:
+                payload_parts.append(f"Resumen previo: {previous_summary}")
+            payload_parts.append("Turnos recientes:\n" + "\n".join(lines))
+            messages = [
+                {"role": "system", "content": SESSION_SUMMARY_PROMPT},
+                {"role": "user", "content": "\n\n".join(payload_parts)},
+            ]
+            try:
+                raw, _meta = self.llm.chat(
+                    messages, temperature=0.1, max_tokens=500, timeout=20.0)
+                parsed = _parse_session_summary(raw)
+                if parsed is not None and (
+                        parsed["active_topic"] or parsed["summary"]
+                        or parsed["facts"]):
+                    return parsed
+            except LLMError as exc:
+                log.warning("resumen rodante fallo: %s", exc.category)
+            except Exception:
+                log.warning("resumen rodante fallo", exc_info=True)
+        return self._extractive_session_fallback(
+            previous_topic, previous_summary, transcript)
+
+    @staticmethod
+    def _extractive_session_fallback(previous_topic: str,
+                                     previous_summary: str,
+                                     transcript: list[dict]) -> dict:
+        """Fallback determinista sin LLM: conserva el tema inicial y el reciente."""
+        from aura import memory as memory_mod
+
+        user_turns = [
+            " ".join(str(row.get("text") or "").split())
+            for row in transcript
+            if row.get("role") == "user" and str(row.get("text") or "").strip()
+        ]
+        topic = previous_topic or (user_turns[0][:100] if user_turns else "")
+        snippets = []
+        for row in transcript[-6:]:
+            role = row.get("role")
+            text = " ".join(str(row.get("text") or "").split())
+            if role in ("user", "aura", "assistant") and text:
+                who = "Tú" if role == "user" else "Aura"
+                safe_text, _ = memory_mod.redact_sensitive_content(text[:160])
+                snippets.append(f"{who}: {safe_text}")
+        combined = " | ".join(snippets)
+        if previous_summary:
+            summary = f"{previous_summary[:600]} || Reciente: {combined}"
+        else:
+            summary = combined
+        return {
+            "active_topic": topic[:160],
+            "summary": summary[:MAX_SESSION_SUMMARY_CHARS],
+            "facts": [],
+        }
 
     # -- 'prueba el cerebro' -----------------------------------------------------
     def test_brain(self) -> str:

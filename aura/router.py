@@ -576,6 +576,20 @@ _TIMER = re.compile(
 _TIMER_CANCEL = re.compile(
     r"^(?:cancela(?:r)?\s+(?:el\s+)?(?:temporizador|timer|alarma)|"
     r"cancela(?:r)?\s+(?:mi\s+)?temporizador)\s*\??$")
+_REMINDER_LIST = re.compile(
+    r"^(?:mis\s+recordatorios|lista(?:me)?\s+(?:mis\s+)?recordatorios)\s*[?.!]*$")
+_REMINDER_DONE = re.compile(r"^hecho(?:\s+(\d+))?\s*[?.!]*$")
+_REMINDER_SNOOZE = re.compile(
+    r"^pospon(?:me)?\s+(?P<amount>\d{1,4})\s*"
+    r"(?P<unit>minutos?|mins?|horas?|hrs?)\s*[?.!]*$")
+_REMINDER_CANCEL = re.compile(
+    r"^cancela(?:r)?\s+(?:el\s+)?recordatorio\s+#?(?P<number>\d+)\s*[?.!]*$")
+_TIMEZONE_STATUS = re.compile(
+    r"^(?:zona\s+horaria|zona\s+horaria\s+de\s+windows|"
+    r"zona\s+horaria\s+actual)\s*[?.!]*$")
+_TIMEZONE_SET = re.compile(
+    r"^cambia(?:r)?\s+(?:la\s+)?zona(?:\s+horaria)?\s+"
+    r"(?:de\s+aura\s+)?a\s+(?P<zone>[a-z0-9_./+-]+)\s*[?.!]*$")
 _ALARM = re.compile(
     r"^(?:pon(?:me)?\s+)?(?:una\s+)?alarma\s+(?:a\s+las?\s+)?"
     r"(?P<time>\d{1,2}(?::\d{2})?\s*(?:am|pm)?)"
@@ -611,10 +625,19 @@ def _clock_delay(text: str) -> int:
 # -- investigar (cerebro con busqueda web si el modelo la trae) ---------------
 _RESEARCH = re.compile(
     r"^(?:investig(?:a|ame|ueme|ar|ue)|google(?:a|ame|ar)"
+    r"|averigu(?:a|ame|ar)"
     r"|busc(?:a|ame)\s+en\s+internet"
     r"|search\s+(?:the\s+)?(?:web|internet)|inform(?:a|ame)\s+(?:en\s+internet\s+)?)"
     r"\s+(?:en\s+(?:internet|la\s+web)\s+)?(?:sobre\s+|acerca\s+de\s+|de\s+)?"
     r"(?P<topic>.+?)\s*\??$")
+
+_CLIMATE = re.compile(
+    r"^(?:que\s+)?(?:clima|tiempo)(?:\s+(?:hace|de|para))?\s+"
+    r"(?:(?P<day>hoy|manana)\s+)?(?:en\s+)?(?P<place>.+?)\s*[?.!]*$")
+_ORGANIZE = re.compile(
+    r"^ordena(?:r)?\s+(?:mis\s+)?descargas"
+    r"(?P<date>\s+por\s+fecha)?\s*[?.!]*$")
+_UNDO_ORGANIZE = re.compile(r"^(?:deshaz|deshacer)\s+(?:el\s+)?orden\s*[?.!]*$")
 
 # -- captura rapida en Notion -------------------------------------------------------
 # "apunta en notion: idea" / "anota esto en mi notion" / "guarda en Notion que...".
@@ -982,6 +1005,22 @@ def route(text: str) -> Optional[Command]:
 
     if _HELP.match(view):
         return Command("help")
+    if _REMINDER_LIST.match(view):
+        return Command("reminder_list")
+    if (reminder_done := _REMINDER_DONE.match(view)):
+        return Command("reminder_done", arg=reminder_done.group(1) or "")
+    if (reminder_snooze := _REMINDER_SNOOZE.match(view)):
+        amount = int(reminder_snooze.group("amount"))
+        multiplier = 60 if reminder_snooze.group("unit").startswith(("min", "mins")) else 3600
+        return Command("reminder_snooze", slots={
+            "minutes": max(1, min(1_440, amount * multiplier // 60))})
+    if (reminder_cancel := _REMINDER_CANCEL.match(view)):
+        return Command("reminder_cancel", arg=reminder_cancel.group("number"))
+    if _TIMEZONE_STATUS.match(view):
+        return Command("timezone_status")
+    if (timezone_set := _TIMEZONE_SET.match(view)):
+        return Command("timezone_set", arg=_extract(
+            timezone_set, raw, view, "zone"))
     if _SYNCH.match(view):
         return Command("sync_now")
     if _MUTE.match(view):
@@ -1217,6 +1256,19 @@ def route(text: str) -> Optional[Command]:
                            slots={"service": service})
 
     # -- investigacion --------------------------------------------------------
+    climate = _CLIMATE.match(view)
+    if climate:
+        place = _extract(climate, raw, view, "place").strip(" ?!.,")
+        if place:
+            return Command("clima_hoy", arg=place, slots={
+                "dia": "mañana" if climate.group("day") == "manana" else "hoy"})
+    if _UNDO_ORGANIZE.match(view):
+        return Command("organize_undo")
+    organize = _ORGANIZE.match(view)
+    if organize:
+        return Command("organize_preview", slots={
+            "por_fecha": bool(organize.group("date"))})
+
     research_m = _RESEARCH.match(view)
     if research_m:
         topic = _extract(research_m, raw, view, "topic").strip(" ?!,.")

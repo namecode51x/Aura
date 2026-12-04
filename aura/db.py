@@ -38,7 +38,16 @@ CREATE TABLE IF NOT EXISTS conversation_summaries (
 CREATE TABLE IF NOT EXISTS message_embeddings (
     message_id INTEGER PRIMARY KEY,
     vector     TEXT NOT NULL,
+    version    INTEGER NOT NULL DEFAULT 1,
     updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_memory (
+    session_id      TEXT PRIMARY KEY,
+    active_topic    TEXT NOT NULL DEFAULT '',
+    rolling_summary TEXT NOT NULL DEFAULT '',
+    last_message_id INTEGER NOT NULL DEFAULT 0,
+    updated_at      REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -172,6 +181,26 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, updated_at);
+
+CREATE TABLE IF NOT EXISTS reminders (
+    id           TEXT PRIMARY KEY,
+    task_id      INTEGER UNIQUE,
+    kind         TEXT NOT NULL CHECK (kind IN ('task', 'timer')),
+    title        TEXT NOT NULL,
+    due_utc      TEXT NOT NULL,
+    due_display  TEXT NOT NULL DEFAULT '',
+    state        TEXT NOT NULL DEFAULT 'pending'
+                 CHECK (state IN ('pending', 'done', 'cancelled')),
+    notified_at  REAL,
+    retry_after  REAL,
+    retry_count  INTEGER NOT NULL DEFAULT 0,
+    last_error   TEXT,
+    created_at   REAL NOT NULL,
+    updated_at   REAL NOT NULL,
+    FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_reminders_due
+    ON reminders(state, notified_at, due_utc);
 
 CREATE TABLE IF NOT EXISTS autonomous_jobs (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -315,6 +344,12 @@ class Database:
             self._conn.execute(
                 "ALTER TABLE preferences ADD COLUMN source TEXT NOT NULL "
                 "DEFAULT ''")
+        embedding_columns = {row[1] for row in self._conn.execute(
+            "PRAGMA table_info(message_embeddings)")}
+        if "version" not in embedding_columns:
+            self._conn.execute(
+                "ALTER TABLE message_embeddings ADD COLUMN version INTEGER "
+                "NOT NULL DEFAULT 1")
 
     # -- chat history --------------------------------------------------------
     def add_message(self, role: str, text: str, channel: str = "text") -> None:
@@ -343,12 +378,12 @@ class Database:
             return
         local_date = datetime.fromtimestamp(ts).astimezone().date().isoformat()
         safe_text = re.sub(
-            r"(?i)\b(?:gsk_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|"
+            r"(?i)\b(?:tvly-[A-Za-z0-9_-]*|gsk_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|"
             r"gh[pousr]_[A-Za-z0-9_]{8,}|Bearer\s+\S+)\b", "***", text or "")
         clean = " ".join(safe_text.split())
         if not clean:
             return
-        clip = clean[:180].rstrip()
+        clip = clean[:240].rstrip()
         if len(clean) > len(clip):
             clip += "…"
         label = "Tú" if role == "user" else "Aura"
@@ -358,7 +393,12 @@ class Database:
             (self.session_id, local_date)).fetchone()
         lines = (row["summary"].splitlines() if row else [])
         lines.append(f"- {label}: {clip}")
-        while lines and len("\n".join(lines)) > 1400:
+        # Conserva las primeras 4 líneas de la sesión como ancla temática y
+        # recorta del medio cuando crece demasiado, sin olvidar cómo empezó.
+        anchor_keep = 4
+        while len(lines) > anchor_keep + 1 and len("\n".join(lines)) > 2400:
+            lines.pop(anchor_keep)
+        while lines and len("\n".join(lines)) > 2400:
             lines.pop(0)
         self._conn.execute(
             "INSERT INTO conversation_summaries "
@@ -369,7 +409,7 @@ class Database:
             (self.session_id, local_date, "\n".join(lines),
              (row["message_count"] if row else 0) + 1, ts))
 
-    def recent_conversation_summaries(self, limit: int = 2) -> list[sqlite3.Row]:
+    def recent_conversation_summaries(self, limit: int = 3) -> list[sqlite3.Row]:
         limit = max(0, min(int(limit), 10))
         if not limit:
             return []
@@ -379,10 +419,60 @@ class Database:
                 "updated_at FROM conversation_summaries "
                 "ORDER BY updated_at DESC LIMIT ?", (limit,)))
 
-    def recent_messages_for_embedding(self, limit: int = 1000,
+    def get_session_memory(self, session_id: str | None = None) -> dict | None:
+        """Devuelve la memoria rodante de la sesión pedida o la más reciente."""
+        with self._lock:
+            if session_id:
+                row = self._conn.execute(
+                    "SELECT session_id, active_topic, rolling_summary, "
+                    "last_message_id, updated_at FROM session_memory "
+                    "WHERE session_id=?", (session_id,)).fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT session_id, active_topic, rolling_summary, "
+                    "last_message_id, updated_at FROM session_memory "
+                    "WHERE rolling_summary != '' OR active_topic != '' "
+                    "ORDER BY updated_at DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def upsert_session_memory(self, active_topic: str, rolling_summary: str,
+                              last_message_id: int,
+                              session_id: str | None = None) -> None:
+        sid = session_id or self.session_id
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO session_memory "
+                "(session_id, active_topic, rolling_summary, last_message_id, "
+                "updated_at) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(session_id) DO UPDATE SET "
+                "active_topic=excluded.active_topic, "
+                "rolling_summary=excluded.rolling_summary, "
+                "last_message_id=MAX(session_memory.last_message_id, "
+                "excluded.last_message_id), "
+                "updated_at=excluded.updated_at",
+                (sid, (active_topic or "")[:240],
+                 (rolling_summary or "")[:3000], int(last_message_id or 0),
+                 time.time()))
+            self._conn.commit()
+
+    def messages_since(self, last_id: int, limit: int = 40) -> list[sqlite3.Row]:
+        bounded = max(1, min(int(limit), 200))
+        with self._lock:
+            return list(self._conn.execute(
+                "SELECT id, ts, role, text, channel FROM messages "
+                "WHERE id > ? AND role IN ('user', 'aura') "
+                "ORDER BY id ASC LIMIT ?", (int(last_id), bounded)))
+
+    def latest_message_id(self) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()
+        return int(row[0] if row else 0)
+
+    def recent_messages_for_embedding(self, limit: int = 3000,
                                       exclude_recent: int = 0) \
             -> list[sqlite3.Row]:
-        limit = max(0, min(int(limit), 2000))
+        limit = max(0, min(int(limit), 5000))
         if not limit:
             return []
         with self._lock:
@@ -395,20 +485,28 @@ class Database:
                 "ORDER BY id DESC LIMIT ?", (cutoff, limit)).fetchall()
         return list(reversed(rows))
 
-    def message_embedding(self, message_id: int) -> str | None:
+    def message_embedding(self, message_id: int,
+                          expected_version: int | None = None) -> str | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT vector FROM message_embeddings WHERE message_id=?",
-                (message_id,)).fetchone()
-        return row["vector"] if row else None
+                "SELECT vector, version FROM message_embeddings "
+                "WHERE message_id=?", (message_id,)).fetchone()
+        if row is None:
+            return None
+        if expected_version is not None and int(row["version"] or 1) != expected_version:
+            return None
+        return row["vector"]
 
-    def save_message_embedding(self, message_id: int, vector: str) -> None:
+    def save_message_embedding(self, message_id: int, vector: str,
+                               version: int = 1) -> None:
         with self._lock:
             self._conn.execute(
-                "INSERT INTO message_embeddings (message_id, vector, updated_at) "
-                "VALUES (?, ?, ?) ON CONFLICT(message_id) DO UPDATE SET "
-                "vector=excluded.vector, updated_at=excluded.updated_at",
-                (message_id, vector, time.time()))
+                "INSERT INTO message_embeddings "
+                "(message_id, vector, version, updated_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(message_id) DO UPDATE SET "
+                "vector=excluded.vector, version=excluded.version, "
+                "updated_at=excluded.updated_at",
+                (message_id, vector, int(version), time.time()))
             self._conn.commit()
 
     def recent_messages(self, limit: int = 30) -> list[sqlite3.Row]:
@@ -567,6 +665,7 @@ class Database:
             self._conn.execute("DELETE FROM messages")
             self._conn.execute("DELETE FROM conversation_summaries")
             self._conn.execute("DELETE FROM message_embeddings")
+            self._conn.execute("DELETE FROM session_memory")
             if self._fts_enabled:
                 self._conn.execute("DELETE FROM messages_fts")
             self._conn.commit()

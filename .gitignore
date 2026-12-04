@@ -18,6 +18,13 @@ dist/
 
 # binarios de release (se generan localmente; nunca un commit)
 desktop/release-fixed/
+desktop/release/
+
+# copias locales / respaldos de trabajo
+_before/
+_backup-antes-actualizar-*.zip
+Aura-Desktop-Setup-v0.6.1.zip
+aura-skills - Acceso directo.lnk
 
 # local runtime data (DB, logs) - normally under %LOCALAPPDATA%\AURA Desktop
 aura_data/

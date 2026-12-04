@@ -224,6 +224,37 @@ class VoiceTurnTests(unittest.TestCase):
         app.tts.say.assert_called_once_with(
             "Como ordene, señor. Esperaré a que vuelva a llamarme.")
 
+    def test_voice_call_commands_control_the_session(self):
+        from aura.voice_call import CallState, VoiceCallSession
+
+        app = self._app()
+        app.voice_call = VoiceCallSession(on_state=lambda _state: None)
+        listener = Mock()
+        app.wake_word_listener = listener
+        app.tts = Mock()
+        app._voice_call_uses_stt = False
+
+        self.assertTrue(AuraApp.start_voice_call(app))
+        listener.set_followup.assert_called_once_with(True)
+        listener.resume.assert_called_once()
+        app.tts.warm.assert_called_once()
+        self.assertEqual(app.voice_call.state, CallState.LISTENING)
+
+        self.assertTrue(AuraApp.pause_voice_call(app))
+        listener.set_followup.assert_called_with(False)
+        listener.pause.assert_called_once()
+        app.tts.stop.assert_called()
+        self.assertEqual(app.voice_call.state, CallState.PAUSED)
+
+        self.assertTrue(AuraApp.resume_voice_call(app))
+        listener.set_followup.assert_called_with(True)
+        listener.resume.assert_called_with()
+        self.assertEqual(app.voice_call.state, CallState.LISTENING)
+
+        self.assertTrue(AuraApp.end_voice_call(app))
+        listener.set_followup.assert_called_with(False)
+        self.assertEqual(app.voice_call.state, CallState.INACTIVE)
+
 
 if __name__ == "__main__":
     unittest.main()

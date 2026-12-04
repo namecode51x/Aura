@@ -27,7 +27,7 @@ _SECRET_KEY = re.compile(
     r"authorization|credential|script)", re.IGNORECASE
 )
 _SECRET_VALUE = re.compile(
-    r"(?i)\b(?:gsk_[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}|"
+    r"(?i)\b(?:tvly-[A-Za-z0-9_-]*|gsk_[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}|"
     r"gh[pousr]_[A-Za-z0-9_]{12,})\b"
 )
 _YES = {"si", "sí", "confirmo", "confirmar", "yes"}

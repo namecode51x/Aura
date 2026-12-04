@@ -1,0 +1,19 @@
+{
+  "name": "Preparar vista previa para ordenar descargas",
+  "description": "Muestra un plan de organización sin cambiar archivos. Solo analiza archivos sueltos de Descargas.",
+  "aliases": {"es": ["ordena mis descargas", "vista previa de descargas"], "en": ["preview downloads organization"]},
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "carpeta": {"type": "string", "minLength": 1, "maxLength": 500},
+      "por_fecha": {"type": "boolean", "default": false}
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 30,
+  "network_domains": []
+}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { TICKTICK_REDIRECT_URI } from '../../electron/shared';
-import type { ApiKeyStatus, DesktopPreferences, IntegrationService, IntegrationStatuses, LlmProvider, MicrophoneDevice, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, UpdateState, VoiceIdentityStatus } from '../../electron/shared';
+import type { AiProvider, ApiKeyStatus, DesktopPreferences, IntegrationService, IntegrationStatuses, LlmProvider, MicrophoneDevice, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, UpdateState, VoiceIdentityStatus } from '../../electron/shared';
 import { useConversationStore } from './conversation-store';
 
 type SettingsPage = 'configuracion' | 'personalizacion';
@@ -96,6 +96,7 @@ export function SettingsView({
   const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [tickTickConnecting, setTickTickConnecting] = useState(false);
+  const [googleConnecting, setGoogleConnecting] = useState<'gmail' | 'google_calendar' | null>(null);
   const [tickTickRedirectRegisteredFor, setTickTickRedirectRegisteredFor] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -104,6 +105,8 @@ export function SettingsView({
   const [integrationStatuses, setIntegrationStatuses] = useState<IntegrationStatuses>({
     notion: { connected: false, configured: false },
     ticktick: { connected: false, configured: false },
+    gmail: { connected: false, configured: false },
+    google_calendar: { connected: false, configured: false },
   });
   const [streamingCredentialStatus, setStreamingCredentialStatus] = useState<StreamingCredentialStatus>({
     twitch: false,
@@ -132,6 +135,7 @@ export function SettingsView({
   const [notionToken, setNotionToken] = useState('');
   const [tickTickClientId, setTickTickClientId] = useState('');
   const [tickTickClientSecret, setTickTickClientSecret] = useState('');
+  const [googleClientId, setGoogleClientId] = useState('');
 
   const applyMicrophoneDevices = (devices: MicrophoneDevice[]) => {
     setMicrophoneDevices(devices);
@@ -370,6 +374,32 @@ export function SettingsView({
     } finally {
       setTickTickConnecting(false);
       setBusy(false);
+    }
+  }
+
+  async function connectGoogle(service: 'gmail' | 'google_calendar') {
+    setBusy(true);
+    setGoogleConnecting(service);
+    setError('');
+    setNotice('');
+    try {
+      const status = await window.aura.connectGoogle(
+        service, googleClientId, '');
+      setIntegrationStatuses((current) => ({ ...current, [service]: status }));
+      setNotice(`${service === 'gmail' ? 'Gmail' : 'Google Calendar'} conectado en modo de solo lectura. Los datos personales se procesan localmente y no se envían al modelo de nube.`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setGoogleConnecting(null);
+      setBusy(false);
+    }
+  }
+
+  async function cancelGoogleConnection() {
+    try {
+      await window.aura.cancelGoogleOAuth();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
     }
   }
 
@@ -839,6 +869,24 @@ export function SettingsView({
 
           <section className="settings-card hud-panel">
             <header className="panel-heading"><span>CLAVES DEL CEREBRO</span><i>CIFRADO DPAPI</i></header>
+            <p className="settings-security-note">Elige qué proveedor procesa tus conversaciones. En modo local, AURA solo se conecta a una dirección de loopback configurada y no cambia a la nube si el modelo falla.</p>
+            <SettingField label="Proveedor de IA activo">
+              <select value={draft.aiProvider} onChange={(event) => setField('aiProvider', event.target.value as AiProvider)}>
+                <option value="local">Modelo local · sin envío a la nube</option>
+                <option value="groq">Groq · nube</option>
+                <option value="openrouter">OpenRouter · nube</option>
+              </select>
+            </SettingField>
+            {draft.aiProvider === 'local' && (
+              <div className="settings-fields-grid">
+                <SettingField label="Servidor local compatible con OpenAI">
+                  <input value={draft.localModelUrl} maxLength={256} onChange={(event) => setField('localModelUrl', event.target.value)} placeholder="http://127.0.0.1:1234/v1" autoComplete="off" />
+                </SettingField>
+                <SettingField label="ID exacto del modelo instalado">
+                  <input value={draft.localModel} maxLength={120} onChange={(event) => setField('localModel', event.target.value)} placeholder="local-model" autoComplete="off" />
+                </SettingField>
+              </div>
+            )}
             <p className="settings-security-note">Las claves se cifran con safeStorage de Electron y la protección de Windows. Nunca se muestran después de guardarlas.</p>
             <div className="api-key-row">
               <select value={provider} onChange={(event) => setProvider(event.target.value as LlmProvider)}>
@@ -1101,6 +1149,35 @@ export function SettingsView({
               {integrationStatuses.ticktick.connected
                 ? integrationStatuses.ticktick.configured ? 'CUENTA AUTORIZADA · LISTA CONFIGURADA' : 'CUENTA AUTORIZADA · ELIGE LA LISTA EN EL CHAT'
                 : 'SIN AUTORIZACIÓN GUARDADA'}
+            </small>
+          </section>
+
+          <section className="settings-card hud-panel">
+            <header className="panel-heading"><span>GOOGLE · GMAIL Y CALENDAR</span><i>{integrationStatuses.gmail.connected || integrationStatuses.google_calendar.connected ? 'LECTURA ACTIVA' : 'SIN CONECTAR'}</i></header>
+            <p className="settings-security-note">
+              Conecta Gmail y Calendar por separado con permisos de solo lectura. AURA consulta únicamente remitente, asunto y fecha de correos sin leer, y título y horario de eventos próximos; nunca descarga cuerpos, descripciones ni archivos. Los detalles se muestran solo en esta sesión, se resumen localmente y no se envían al modelo de nube.
+            </p>
+            <p className="settings-security-note">
+              En Google Cloud crea un cliente OAuth de tipo aplicación de escritorio y activa Gmail API y Google Calendar API. AURA usa el navegador del sistema, un retorno local temporal y PKCE; no necesita Client Secret ni registrar una URL de retorno.
+            </p>
+            <div className="settings-fields-grid">
+              <SettingField label="Client ID de Google">
+                <input value={googleClientId} maxLength={256} onChange={(event) => setGoogleClientId(event.target.value)} autoComplete="off" />
+              </SettingField>
+            </div>
+            <div className="api-key-row">
+              <button className="settings-action" type="button" disabled={busy || googleClientId.trim().length < 8} onClick={() => void connectGoogle('gmail')}>
+                {googleConnecting === 'gmail' ? 'ESPERANDO GOOGLE…' : integrationStatuses.gmail.connected ? 'VOLVER A CONECTAR GMAIL' : 'CONECTAR GMAIL'}
+              </button>
+              <button className="settings-action" type="button" disabled={busy || googleClientId.trim().length < 8} onClick={() => void connectGoogle('google_calendar')}>
+                {googleConnecting === 'google_calendar' ? 'ESPERANDO GOOGLE…' : integrationStatuses.google_calendar.connected ? 'VOLVER A CONECTAR CALENDAR' : 'CONECTAR CALENDAR'}
+              </button>
+              {googleConnecting && <button className="settings-danger-button" type="button" onClick={() => void cancelGoogleConnection()}>CANCELAR</button>}
+              <button className="settings-danger-button" type="button" disabled={busy || !integrationStatuses.gmail.connected} onClick={() => void disconnectIntegration('gmail')}>DESCONECTAR GMAIL</button>
+              <button className="settings-danger-button" type="button" disabled={busy || !integrationStatuses.google_calendar.connected} onClick={() => void disconnectIntegration('google_calendar')}>DESCONECTAR CALENDAR</button>
+            </div>
+            <small className="settings-key-status">
+              Gmail: {integrationStatuses.gmail.connected ? 'CONECTADO · SOLO LECTURA' : 'SIN AUTORIZACIÓN'} · Calendar: {integrationStatuses.google_calendar.connected ? 'CONECTADO · SOLO LECTURA' : 'SIN AUTORIZACIÓN'}
             </small>
           </section>
         </>

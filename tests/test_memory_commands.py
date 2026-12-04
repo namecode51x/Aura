@@ -55,6 +55,7 @@ class MemoryCommandTests(unittest.TestCase):
         for content in (
                 "mi contraseña es hunter2",
                 "mi clave es gsk_abcdefghijklmnop",
+                "texto pegado tvly-abcdefghijklmnop",
                 "Bearer abcdefghijk",
                 "token para la cuenta"):
             with self.subTest(content=content):
@@ -273,6 +274,16 @@ class MemoryCommandAppTests(unittest.TestCase):
         self.assertTrue(all(
             "hunter2" not in str(call.args)
             for call in app._chat_message.call_args_list))
+
+    def test_tavily_key_in_plain_chat_is_masked_and_never_sent_to_brain(self):
+        app = self.make_app()
+        app._brain_step = Mock()
+        key = "tvly-test-secret-123456"
+        app.handle_user_text(f"esta es mi clave {key}")
+        app._brain_step.assert_not_called()
+        rendered = " ".join(str(call.args) for call in app._chat_message.call_args_list)
+        self.assertNotIn(key, rendered)
+        self.assertIn("Mensaje omitido", rendered)
 
     def test_successfully_created_task_is_saved_as_verified_action(self):
         from aura import dates_es, tasks

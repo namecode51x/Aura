@@ -121,9 +121,10 @@ class ClientCommandTests(unittest.TestCase):
         app = make_app()
         self.assertTrue(app._integration_account_command("conecta gmail"))
         output = "\n".join(messages(app))
-        self.assertIn("API oficial de Gmail", output)
+        self.assertIn("API oficial", output)
         self.assertIn("solo lectura", output)
-        self.assertIn("riesgo 3", output)
+        self.assertIn("gmail.metadata", output)
+        self.assertIn("no descarga cuerpos ni envía correos", output)
 
 
 class AfterOauthTests(unittest.TestCase):

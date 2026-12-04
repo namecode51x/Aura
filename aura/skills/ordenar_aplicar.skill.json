@@ -1,0 +1,20 @@
+{
+  "name": "Aplicar plan de organización de descargas",
+  "description": "Mueve solo archivos del plan de vista previa mostrado. No borra ni sobrescribe. Requiere confirmación escrita.",
+  "aliases": {"es": ["aplica el orden de descargas"], "en": ["apply downloads organization"]},
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "carpeta": {"type": "string", "minLength": 1, "maxLength": 500},
+      "plan_id": {"type": "string", "pattern": "^[a-f0-9]{12}$"},
+      "por_fecha": {"type": "boolean", "default": false}
+    },
+    "required": ["plan_id"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "timeout_seconds": 60,
+  "network_domains": []
+}

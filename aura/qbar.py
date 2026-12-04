@@ -531,10 +531,45 @@ SETTINGS_ITEMS: tuple[dict, ...] = (
     {"key": "grants", "sub": "screen_watch",
      "label": "Modo vigia (mirar la pantalla de vez en cuando)",
      "type": "toggle"},
+    {"group": "Cerebro (modelos IA)", "category": "Cerebro y memoria"},
+    {"key": "llm", "sub": "provider",
+     "label": "Proveedor principal de IA", "type": "choice",
+     "options": ("groq", "openrouter", "local"),
+     "option_labels": ("Groq", "OpenRouter", "Modelo local (sin nube)")},
+    {"key": "llm", "sub": "groq_model",
+     "label": "Modelo Groq (vacío = predeterminado)", "type": "text",
+     "placeholder": "llama-3.3-70b-versatile"},
+    {"key": "llm", "sub": "openrouter_model",
+     "label": "Modelo OpenRouter (vacío = predeterminado)", "type": "text",
+     "placeholder": "meta-llama/llama-3.3-70b-instruct"},
+    {"key": "llm", "sub": "local_base_url",
+     "label": "Dirección local compatible con OpenAI", "type": "text",
+     "placeholder": "http://127.0.0.1:1234/v1"},
+    {"key": "llm", "sub": "local_model",
+     "label": "Identificador del modelo local", "type": "text",
+     "placeholder": "local-model"},
+    {"group": "Memoria de conversaciones", "category": "Cerebro y memoria"},
+    {"key": "memory", "sub": "enabled",
+     "label": "Recordar conversaciones pasadas", "type": "toggle"},
+    {"key": "memory", "sub": "embeddings_enabled",
+     "label": "Búsqueda semántica híbrida (local)", "type": "toggle"},
+    {"key": "memory", "sub": "auto_facts",
+     "label": "Resumir hilo y aprender hechos automáticamente",
+     "type": "toggle"},
+    {"key": "memory", "sub": "history_turns",
+     "label": "Turnos activos en memoria corta", "type": "number",
+     "min": 6, "max": 50, "step": 2},
+    {"key": "memory", "sub": "recall_items",
+     "label": "Recuerdos máximos por mensaje", "type": "number",
+     "min": 2, "max": 15, "step": 1},
+    {"key": "memory", "sub": "fact_batch",
+     "label": "Resumir conversación cada (turnos)", "type": "number",
+     "min": 2, "max": 20, "step": 1},
 )
 
 SETTINGS_CATEGORIES = (
     ("General", "Tema y opciones"),
+    ("Cerebro y memoria", "Modelos e historial"),
     ("Habilidades", "Skills, alias y servicios"),
     ("Actividad", "Historial de acciones"),
     ("Voz y orbe", "Voz y posición"),
@@ -1089,6 +1124,8 @@ def build_bar_window(anim_ms: int | None = None,
                             self._emit(k, s, int(value)))
                 else:                      # text (nunca claves: solo config)
                     control = QLineEdit(self._content)
+                    if spec.get("placeholder"):
+                        control.setPlaceholderText(str(spec["placeholder"]))
                     control.setText(str(self._current(key, sub, "")))
 
                     def refresh(c=control, k=key, s=sub):
@@ -1309,6 +1346,7 @@ def build_bar_window(anim_ms: int | None = None,
                 ("groq", "Groq"), ("openrouter", "OpenRouter"),
                 ("elevenlabs", "ElevenLabs"), ("openai", "OpenAI"),
                 ("github", "GitHub"), ("youtube", "YouTube"),
+                ("tavily", "Tavily"),
             )
             for provider, name in provider_names:
                 credential = statuses.get(provider, {})

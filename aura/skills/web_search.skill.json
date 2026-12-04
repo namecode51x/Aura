@@ -28,5 +28,5 @@
   "required_permissions": [],
   "confirmation_required": false,
   "timeout_seconds": 30,
-  "network_domains": ["wikipedia.org", "duckduckgo.com"]
+  "network_domains": ["wikipedia.org", "duckduckgo.com", "tavily.com"]
 }

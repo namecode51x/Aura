@@ -235,6 +235,7 @@ class ProactiveManager:
         task_source: Callable[[], list[Any]] | None = None,
         presence: presence_mod.PresenceProbe | None = None,
         gmail_provider: Callable[[], list[dict[str, Any]]] | None = None,
+        daily_briefing_provider: Callable[[], str | None] | None = None,
         llm_briefing: Callable[[str], str] | None = None,
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
@@ -256,6 +257,7 @@ class ProactiveManager:
         self._task_source = task_source or (lambda: [])
         self._presence = presence or presence_mod.PresenceProbe()
         self._gmail_provider = gmail_provider
+        self._daily_briefing_provider = daily_briefing_provider
         self._llm_briefing = llm_briefing
         self._clock = clock
         self._monotonic = monotonic
@@ -534,6 +536,7 @@ class ProactiveManager:
                 str(self.settings.get("user_name") or "")),
             settings={
                 "weather_summary": self.settings.get("weather_summary"),
+                "google_briefing_provider": self._daily_briefing_provider,
             },
         )
         collected: list[Any] = []
@@ -598,6 +601,9 @@ class ProactiveManager:
         briefing = next((item for item in candidates
                          if item.trigger == "daily_briefing"), None)
         if briefing is None:
+            return
+        if isinstance(getattr(briefing, "item", None), dict) \
+                and briefing.item.get("personal_data"):
             return
         self._llm_day = day           # count the attempt, success or not
         try:

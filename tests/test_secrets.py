@@ -112,6 +112,13 @@ class SecretStoreTests(unittest.TestCase):
             self.secrets.get_integration_oauth_client("notion"),
             ("client-id", "client-secret-long"))
 
+    def test_desktop_google_oauth_client_can_use_pkce_without_a_secret(self):
+        self.secrets.set_integration_oauth_client("gmail", "google-client-id", "")
+        self.assertEqual(
+            self.secrets.get_integration_oauth_client("gmail"),
+            ("google-client-id", ""))
+        self.assertNotIn("AURA:integration:gmail:client_secret", self.backend.store)
+
     def test_oauth_broker_key_stays_in_keyring_and_validates_length(self):
         key = "a" * 43
         self.secrets.set_oauth_broker_key("ticktick", key)

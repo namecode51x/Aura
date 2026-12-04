@@ -1,13 +1,13 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, shell, Tray } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { access, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { constants } from 'node:fs';
 import { join, resolve } from 'node:path';
 import * as si from 'systeminformation';
 import { TICKTICK_REDIRECT_URI } from '../shared';
-import type { ApiKeyStatus, DesktopPreferences, DesktopState, IntegrationService, IntegrationStatus, IntegrationStatuses, LocationEvent, LocationState, LlmProvider, ManualLocation, MediaControlAction, MediaState, MicrophoneDevice, MicrophoneStatus, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, UpdateState, VoiceIdentityStatus, WeatherState } from '../shared';
+import type { ApiKeyStatus, DesktopPreferences, DesktopState, IntegrationService, IntegrationStatus, IntegrationStatuses, IntegrationTask, IntegrationTaskSnapshot, LocationEvent, LocationState, LlmProvider, ManualLocation, MediaControlAction, MediaState, MicrophoneDevice, MicrophoneStatus, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState } from '../shared';
 import { isHidePanelCommand, isPanelOpenCommand } from './voice-command';
 
 interface UserSettings extends DesktopPreferences {
@@ -63,6 +63,9 @@ const defaultSettings: UserSettings = {
   mediaWidgetPlacement: 'taskbar',
   manualLocation: null,
   modules: { map: true, weather: true, system: true },
+  aiProvider: 'groq',
+  localModelUrl: 'http://127.0.0.1:1234/v1',
+  localModel: 'local-model',
   streamerWatchers: [],
 };
 const allowedHotkeys = new Set([
@@ -71,10 +74,12 @@ const allowedHotkeys = new Set([
   'CommandOrControl+Shift+Space',
 ]);
 const llmProviders: LlmProvider[] = ['groq', 'openrouter'];
-const integrationServices: IntegrationService[] = ['notion', 'ticktick'];
+const integrationServices: IntegrationService[] = ['notion', 'ticktick', 'gmail', 'google_calendar'];
 const emptyIntegrationStatuses: IntegrationStatuses = {
   notion: { connected: false, configured: false },
   ticktick: { connected: false, configured: false },
+  gmail: { connected: false, configured: false },
+  google_calendar: { connected: false, configured: false },
 };
 const emptyStreamingCredentialStatus: StreamingCredentialStatus = {
   twitch: false,
@@ -82,6 +87,11 @@ const emptyStreamingCredentialStatus: StreamingCredentialStatus = {
 };
 const pendingIntegrationRequests = new Map<string, {
   resolve: (status: IntegrationStatus) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}>();
+const pendingIntegrationTaskRequests = new Map<string, {
+  resolve: (snapshot: import('../shared').IntegrationTaskSnapshot) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
 }>();
@@ -141,6 +151,7 @@ let conversationStdoutBuffer = '';
 let locationStdoutBuffer = '';
 let mediaStdoutBuffer = '';
 let conversationReady = false;
+let voiceCallState: VoiceCallState = 'inactive';
 let locationTrackingRequested = false;
 let currentLocation: LocationState = { status: 'starting' };
 let reverseGeocodeKey = '';
@@ -160,12 +171,16 @@ let mediaCommandId = 0;
 let integrationStatuses: IntegrationStatuses = {
   notion: { ...emptyIntegrationStatuses.notion },
   ticktick: { ...emptyIntegrationStatuses.ticktick },
+  gmail: { ...emptyIntegrationStatuses.gmail },
+  google_calendar: { ...emptyIntegrationStatuses.google_calendar },
 };
 let streamingCredentials: StreamingCredentialStatus = {
   ...emptyStreamingCredentialStatus,
 };
 let tickTickOAuthServer: Server | null = null;
 let cancelTickTickOAuth: (() => void) | null = null;
+let googleOAuthServer: Server | null = null;
+let cancelGoogleOAuth: (() => void) | null = null;
 const pendingMediaCommands = new Map<number, {
   resolve: (success: boolean) => void;
   reject: (error: Error) => void;
@@ -462,6 +477,7 @@ function showControlPanel(): void {
   if (!mainWindowReady) return;
   if (!mainWindow.isFullScreen()) mainWindow.setFullScreen(true);
   focusMainWindow(mainWindow);
+  mainWindow.webContents.send('aura:control-panel-open');
   if (voiceSessionVerified && !panelWelcomedThisLaunch) {
     panelWelcomedThisLaunch = true;
     speakVoicePrompt('Panel de control activo, señor Justin.');
@@ -1128,6 +1144,13 @@ function parseConversationOutput(chunk: Buffer): void {
         if (statuses) publishIntegrationStatuses(statuses);
         continue;
       }
+      if (event.type === 'voice-call-state'
+        && ['inactive', 'waiting', 'listening', 'thinking', 'speaking', 'paused']
+          .includes(event.state)) {
+        voiceCallState = event.state as VoiceCallState;
+        mainWindow?.webContents.send('aura:voice-call-state', voiceCallState);
+        continue;
+      }
       if (event.type === 'integration-result' && typeof event.requestId === 'string') {
         const pending = pendingIntegrationRequests.get(event.requestId);
         if (pending) {
@@ -1148,6 +1171,23 @@ function parseConversationOutput(chunk: Buffer): void {
             }
           } else {
             pending.reject(new Error('El controlador devolvió un estado de integración inválido.'));
+          }
+        }
+        continue;
+      }
+      if (event.type === 'integration-tasks-result'
+        && typeof event.requestId === 'string') {
+        const pending = pendingIntegrationTaskRequests.get(event.requestId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingIntegrationTaskRequests.delete(event.requestId);
+          const snapshot = parseIntegrationTaskSnapshot(event.snapshot);
+          if (!snapshot) {
+            pending.reject(new Error('El controlador devolvió una lista de tareas inválida.'));
+          } else if (typeof event.error === 'string' && event.error) {
+            pending.reject(new Error(event.error));
+          } else {
+            pending.resolve(snapshot);
           }
         }
         continue;
@@ -1196,7 +1236,61 @@ function parseIntegrationStatuses(value: unknown): IntegrationStatuses | null {
   if (!isRecord(value)) return null;
   const notion = parseIntegrationStatus(value.notion);
   const ticktick = parseIntegrationStatus(value.ticktick);
-  return notion && ticktick ? { notion, ticktick } : null;
+  const gmail = parseIntegrationStatus(value.gmail);
+  const google_calendar = parseIntegrationStatus(value.google_calendar);
+  return notion && ticktick && gmail && google_calendar
+    ? { notion, ticktick, gmail, google_calendar } : null;
+}
+
+function parseIntegrationTask(value: unknown): IntegrationTask | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.id !== 'number' || typeof value.title !== 'string'
+    || typeof value.description !== 'string' || typeof value.project !== 'string'
+    || typeof value.status !== 'string') return null;
+  if (value.status !== 'pending' && value.status !== 'completed') return null;
+  if (value.source !== 'aura' && value.source !== 'notion' && value.source !== 'ticktick') return null;
+  const sources = Array.isArray(value.sources) ? value.sources : [value.source];
+  if (sources.length === 0 || sources.some((source) => (
+    source !== 'aura' && source !== 'notion' && source !== 'ticktick'
+  ))) return null;
+  return {
+    id: value.id,
+    title: value.title,
+    description: value.description,
+    project: value.project,
+    dueUtc: typeof value.dueUtc === 'string' ? value.dueUtc : null,
+    dueDisplay: typeof value.dueDisplay === 'string' ? value.dueDisplay : '',
+    status: value.status,
+    source: value.source,
+    sources,
+    notionUrl: typeof value.notionUrl === 'string' ? value.notionUrl : '',
+    tickTickTaskId: typeof value.tickTickTaskId === 'string' ? value.tickTickTaskId : '',
+    tickTickListId: typeof value.tickTickListId === 'string' ? value.tickTickListId : '',
+    needsRetry: value.needsRetry === true,
+    lastError: typeof value.lastError === 'string' ? value.lastError : '',
+    updatedAt: typeof value.updatedAt === 'number' ? value.updatedAt : 0,
+  };
+}
+
+function parseIntegrationTaskSnapshot(value: unknown): IntegrationTaskSnapshot | null {
+  if (!isRecord(value) || !Array.isArray(value.tasks) || !isRecord(value.sync)
+    || !isRecord(value.integrations)) return null;
+  const integrations = parseIntegrationStatuses(value.integrations);
+  if (!integrations) return null;
+  const tasks: IntegrationTask[] = [];
+  for (const item of value.tasks) {
+    const task = parseIntegrationTask(item);
+    if (!task) return null;
+    tasks.push(task);
+  }
+  return {
+    tasks,
+    sync: {
+      lastSuccess: typeof value.sync.lastSuccess === 'number' ? value.sync.lastSuccess : null,
+      lastError: typeof value.sync.lastError === 'string' ? value.sync.lastError : '',
+    },
+    integrations,
+  };
 }
 
 function parseStreamingCredentialStatus(value: unknown): StreamingCredentialStatus | null {
@@ -1322,6 +1416,14 @@ function failPendingIntegrationRequests(message: string): void {
     clearTimeout(pending.timer);
     pending.reject(new Error(message));
     pendingIntegrationRequests.delete(requestId);
+  }
+}
+
+function failPendingIntegrationTaskRequests(message: string): void {
+  for (const [requestId, pending] of pendingIntegrationTaskRequests) {
+    clearTimeout(pending.timer);
+    pending.reject(new Error(message));
+    pendingIntegrationTaskRequests.delete(requestId);
   }
 }
 
@@ -1960,6 +2062,7 @@ function launchConversationWorker(command: string, args: string[]): void {
     conversationWorker = null;
     conversationReady = false;
     failPendingIntegrationRequests(`El controlador de Aura terminó inesperadamente: ${error.message}`);
+    failPendingIntegrationTaskRequests(`El controlador de Aura terminó inesperadamente: ${error.message}`);
     failPendingStreamingCredentialRequests(
       `El controlador de Aura terminó inesperadamente: ${error.message}`);
     pendingConversationMessages.splice(0);
@@ -1973,6 +2076,7 @@ function launchConversationWorker(command: string, args: string[]): void {
     conversationWorker = null;
     conversationReady = false;
     failPendingIntegrationRequests(`El servicio de conversación terminó (${code ?? 'sin código'}).`);
+    failPendingIntegrationTaskRequests(`El servicio de conversación terminó (${code ?? 'sin código'}).`);
     failPendingStreamingCredentialRequests(
       `El servicio de conversación terminó (${code ?? 'sin código'}).`);
     pendingConversationMessages.splice(0);
@@ -2142,6 +2246,14 @@ function validatePreferences(value: unknown): DesktopPreferences {
   if (typeof value.wakeHotkey !== 'string' || !allowedHotkeys.has(value.wakeHotkey)) {
     throw new TypeError('El atajo seleccionado no está disponible.');
   }
+  if (value.aiProvider !== 'groq' && value.aiProvider !== 'openrouter'
+    && value.aiProvider !== 'local') {
+    throw new TypeError('El proveedor de IA seleccionado no es válido.');
+  }
+  if (typeof value.localModelUrl !== 'string' || value.localModelUrl.length > 256
+    || typeof value.localModel !== 'string' || value.localModel.length > 120) {
+    throw new TypeError('La dirección o el modelo local no son válidos.');
+  }
   if (!isRecord(value.modules)
     || typeof value.modules.map !== 'boolean'
     || typeof value.modules.weather !== 'boolean'
@@ -2175,6 +2287,9 @@ function validatePreferences(value: unknown): DesktopPreferences {
       weather: modules.weather === true,
       system: modules.system === true,
     },
+    aiProvider: value.aiProvider,
+    localModelUrl: value.localModelUrl.trim(),
+    localModel: value.localModel.trim(),
   };
 }
 
@@ -2783,6 +2898,9 @@ function sendControllerSettings(): void {
       speechLanguage: settings.speechLanguage,
       speechRate: settings.speechRate,
       speechVolume: settings.speechVolume,
+      aiProvider: settings.aiProvider,
+      localModelUrl: settings.localModelUrl,
+      localModel: settings.localModel,
     },
   })}\n`);
 }
@@ -2800,14 +2918,14 @@ function sendControllerApiKeys(): void {
 }
 
 function isIntegrationService(value: unknown): value is IntegrationService {
-  return value === 'notion' || value === 'ticktick';
+  return value === 'notion' || value === 'ticktick'
+    || value === 'gmail' || value === 'google_calendar';
 }
 
 function publishIntegrationStatuses(next: IntegrationStatuses): void {
-  integrationStatuses = {
-    notion: { ...next.notion },
-    ticktick: { ...next.ticktick },
-  };
+  integrationStatuses = Object.fromEntries(integrationServices.map((service) => [
+    service, { ...next[service] },
+  ])) as IntegrationStatuses;
   mainWindow?.webContents.send('aura:integration-status', integrationStatuses);
 }
 
@@ -2850,9 +2968,42 @@ function requestStreamingCredentialAction(
   });
 }
 
+function requestControllerIntegrationTasks(
+  action: 'snapshot' | 'sync' | 'complete',
+  taskId?: number,
+): Promise<IntegrationTaskSnapshot> {
+  if (!conversationWorker || conversationWorker.killed || !conversationReady) {
+    return Promise.reject(new Error('El servicio de Aura aún no está listo. Espera unos segundos y vuelve a intentarlo.'));
+  }
+  const requestId = randomBytes(16).toString('hex');
+  return new Promise((resolveRequest, rejectRequest) => {
+    const timer = setTimeout(() => {
+      pendingIntegrationTaskRequests.delete(requestId);
+      rejectRequest(new Error('La consulta de tareas tardó demasiado.'));
+    }, 120_000);
+    pendingIntegrationTaskRequests.set(requestId, {
+      resolve: resolveRequest,
+      reject: rejectRequest,
+      timer,
+    });
+    try {
+      conversationWorker!.stdin.write(`${JSON.stringify({
+        type: 'integration-tasks-action',
+        requestId,
+        action,
+        taskId,
+      })}\n`);
+    } catch (error) {
+      clearTimeout(timer);
+      pendingIntegrationTaskRequests.delete(requestId);
+      rejectRequest(new Error('No se pudo enviar la solicitud al controlador de Aura.', { cause: error }));
+    }
+  });
+}
+
 function requestControllerIntegration(
   service: IntegrationService,
-  action: 'connect-notion' | 'connect-ticktick' | 'disconnect',
+  action: 'connect-notion' | 'connect-ticktick' | 'connect-google' | 'disconnect',
   values: Record<string, unknown> = {},
 ): Promise<IntegrationStatus> {
   if (!conversationWorker || conversationWorker.killed || !conversationReady) {
@@ -2862,7 +3013,10 @@ function requestControllerIntegration(
   return new Promise((resolveRequest, rejectRequest) => {
     const timer = setTimeout(() => {
       pendingIntegrationRequests.delete(requestId);
-      rejectRequest(new Error(`La conexión con ${service === 'notion' ? 'Notion' : 'TickTick'} tardó demasiado. Comprueba internet e inténtalo otra vez.`));
+      const label = service === 'notion' ? 'Notion'
+        : service === 'ticktick' ? 'TickTick'
+          : service === 'gmail' ? 'Gmail' : 'Google Calendar';
+      rejectRequest(new Error(`La conexión con ${label} tardó demasiado. Comprueba internet e inténtalo otra vez.`));
     }, 120_000);
     pendingIntegrationRequests.set(requestId, {
       resolve: resolveRequest,
@@ -2964,6 +3118,165 @@ async function waitForTickTickAuthorization(state: string): Promise<{
   };
   cancelTickTickOAuth = close;
   return { code, close };
+}
+
+async function waitForGoogleAuthorization(state: string): Promise<{
+  code: Promise<string>;
+  close: () => void;
+  redirectUri: string;
+}> {
+  if (tickTickOAuthServer || googleOAuthServer) {
+    throw new Error('Ya hay una autorización en curso. Espera o cancélala antes de iniciar otra.');
+  }
+  let resolveCode!: (code: string) => void;
+  let rejectCode!: (error: Error) => void;
+  let settled = false;
+  const code = new Promise<string>((resolve, reject) => {
+    resolveCode = resolve;
+    rejectCode = reject;
+  });
+  const expectedPath = '/';
+  const server = createServer((request, response) => {
+    const requestUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
+    if (request.method !== 'GET' || requestUrl.pathname !== expectedPath) {
+      response.writeHead(404);
+      response.end();
+      return;
+    }
+    const returnedState = requestUrl.searchParams.get('state') ?? '';
+    const expected = Buffer.from(state);
+    const received = Buffer.from(returnedState);
+    if (expected.length !== received.length || !timingSafeEqual(expected, received)) {
+      response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      response.end('La autorización de Aura no coincide. Vuelve a intentarlo desde Aura.');
+      return;
+    }
+    const providerError = requestUrl.searchParams.get('error');
+    const authorizationCode = requestUrl.searchParams.get('code');
+    response.writeHead(providerError || !authorizationCode ? 400 : 200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    });
+    response.end(providerError || !authorizationCode
+      ? 'Google no autorizó el acceso. Puedes cerrar esta pestaña y volver a Aura.'
+      : 'Google quedó autorizado. Puedes cerrar esta pestaña y volver a Aura.');
+    if (settled) return;
+    settled = true;
+    clearTimeout(timeout);
+    server.close();
+    googleOAuthServer = null;
+    cancelGoogleOAuth = null;
+    if (providerError || !authorizationCode) {
+      rejectCode(new Error('Google no autorizó el acceso. Revisa la app OAuth y vuelve a intentarlo.'));
+    } else {
+      resolveCode(authorizationCode);
+    }
+  });
+  googleOAuthServer = server;
+  const timeout = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    server.close();
+    googleOAuthServer = null;
+    cancelGoogleOAuth = null;
+    rejectCode(new Error('No se recibió la autorización de Google en 2 minutos.'));
+  }, 120_000);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+  } catch (error) {
+    clearTimeout(timeout);
+    googleOAuthServer = null;
+    throw new Error('No se pudo iniciar el retorno local de Google en el puerto 8737. Cierra otra autorización de Aura e inténtalo de nuevo.', { cause: error });
+  }
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    clearTimeout(timeout);
+    server.close();
+    googleOAuthServer = null;
+    throw new Error('No se pudo obtener el retorno local de Google.');
+  }
+  const redirectUri = `http://127.0.0.1:${address.port}`;
+  const close = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timeout);
+    server.close();
+    googleOAuthServer = null;
+    cancelGoogleOAuth = null;
+    rejectCode(new Error('La autorización de Google se canceló.'));
+  };
+  cancelGoogleOAuth = close;
+  return { code, close, redirectUri };
+}
+
+async function connectGoogle(service: 'gmail' | 'google_calendar', clientId: string, clientSecret: string): Promise<IntegrationStatus> {
+  const id = clientId.trim();
+  const secret = clientSecret.trim();
+  if (id.length < 8 || id.length > 256 || secret.length < 8 || secret.length > 512
+    || /[\r\n\0]/.test(id) || /[\r\n\0]/.test(secret)) {
+    throw new TypeError('El Client ID o el Client Secret de Google no tienen un formato válido.');
+  }
+  if (process.platform !== 'win32') {
+    throw new Error('La conexión de Google requiere Windows y el Administrador de credenciales.');
+  }
+  const state = randomBytes(32).toString('hex');
+  const codeVerifier = randomBytes(32).toString('base64url');
+  const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
+  const callback = await waitForGoogleAuthorization(state);
+  try {
+    const authorizationUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    authorizationUrl.search = new URLSearchParams({
+      client_id: id,
+      redirect_uri: callback.redirectUri,
+      response_type: 'code',
+      scope: service === 'gmail'
+        ? 'https://www.googleapis.com/auth/gmail.metadata'
+        : 'https://www.googleapis.com/auth/calendar.readonly',
+      access_type: 'offline',
+      prompt: 'consent',
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+    }).toString();
+    await shell.openExternal(authorizationUrl.toString());
+    const code = await callback.code;
+    const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: id,
+        ...(secret ? { client_secret: secret } : {}),
+        code,
+        code_verifier: codeVerifier,
+        grant_type: 'authorization_code',
+        redirect_uri: callback.redirectUri,
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!tokenResponse.ok) {
+      throw new Error(`Google rechazó el intercambio OAuth (HTTP ${tokenResponse.status}). Revisa las credenciales y el URI de retorno.`);
+    }
+    const tokens: unknown = await tokenResponse.json();
+    if (!isRecord(tokens) || typeof tokens.access_token !== 'string'
+      || tokens.access_token.trim().length < 8) {
+      throw new Error('Google devolvió una respuesta de autorización inválida.');
+    }
+    return await requestControllerIntegration(service, 'connect-google', {
+      clientId: id,
+      clientSecret: secret,
+      accessToken: tokens.access_token,
+      ...(typeof tokens.refresh_token === 'string' ? { refreshToken: tokens.refresh_token } : {}),
+      ...(Number.isInteger(tokens.expires_in) && (tokens.expires_in as number) >= 0
+        ? { expiresIn: tokens.expires_in }
+        : {}),
+    });
+  } finally {
+    callback.close();
+  }
 }
 
 async function connectTickTick(clientId: string, clientSecret: string): Promise<IntegrationStatus> {
@@ -3473,6 +3786,9 @@ function quitApplication(): void {
   cancelTickTickOAuth?.();
   tickTickOAuthServer?.close();
   tickTickOAuthServer = null;
+  cancelGoogleOAuth?.();
+  googleOAuthServer?.close();
+  googleOAuthServer = null;
   failPendingIntegrationRequests('Aura se está cerrando.');
   failPendingStreamingCredentialRequests('Aura se está cerrando.');
   void stopWakeWorker();
@@ -3537,6 +3853,12 @@ if (!hasInstanceLock) {
       }
 
       ipcMain.handle('aura:get-state', () => currentState());
+      ipcMain.handle('aura:get-voice-call-state', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede consultar el modo llamada.');
+        }
+        return voiceCallState;
+      });
       ipcMain.handle('aura:set-microphone-muted', (_event, muted: unknown) => {
         if (typeof muted !== 'boolean') throw new TypeError('El estado del micrófono debe ser booleano.');
         return setMicrophoneMuted(muted);
@@ -3748,6 +4070,30 @@ if (!hasInstanceLock) {
         }
         return integrationStatuses;
       });
+      ipcMain.handle('aura:get-integration-tasks', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede consultar las tareas integradas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para consultar las tareas.');
+        return requestControllerIntegrationTasks('snapshot');
+      });
+      ipcMain.handle('aura:sync-integration-tasks', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede sincronizar las integraciones.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para sincronizar.');
+        return requestControllerIntegrationTasks('sync');
+      });
+      ipcMain.handle('aura:complete-integration-task', (event, taskId: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede completar tareas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para completar tareas.');
+        if (typeof taskId !== 'number' || !Number.isInteger(taskId) || taskId < 1) {
+          throw new TypeError('El identificador de tarea no es válido.');
+        }
+        return requestControllerIntegrationTasks('complete', taskId);
+      });
       ipcMain.handle('aura:connect-notion', (event, token: unknown) => {
         if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
           throw new Error('Solo el panel principal puede conectar Notion.');
@@ -3774,6 +4120,22 @@ if (!hasInstanceLock) {
           throw new Error('Solo el panel principal puede cancelar TickTick.');
         }
         cancelTickTickOAuth?.();
+      });
+      ipcMain.handle('aura:connect-google', async (event, service: unknown, clientId: unknown, clientSecret: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede conectar Google.');
+        }
+        if ((service !== 'gmail' && service !== 'google_calendar')
+          || typeof clientId !== 'string' || typeof clientSecret !== 'string') {
+          throw new TypeError('La cuenta o las credenciales de Google no son válidas.');
+        }
+        return connectGoogle(service, clientId, clientSecret);
+      });
+      ipcMain.handle('aura:cancel-google-oauth', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede cancelar Google OAuth.');
+        }
+        cancelGoogleOAuth?.();
       });
       ipcMain.handle('aura:get-streaming-credential-status', (event) => {
         if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
@@ -3859,6 +4221,9 @@ app.on('before-quit', () => {
   cancelTickTickOAuth?.();
   tickTickOAuthServer?.close();
   tickTickOAuthServer = null;
+  cancelGoogleOAuth?.();
+  googleOAuthServer?.close();
+  googleOAuthServer = null;
   failPendingIntegrationRequests('Aura se está cerrando.');
   failPendingStreamingCredentialRequests('Aura se está cerrando.');
   void stopWakeWorker();

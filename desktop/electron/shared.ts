@@ -12,7 +12,9 @@ export type PanelAnimation = 'enter' | 'exit';
 export type UpdateStatus = 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'downloaded' | 'error' | 'unsupported';
 export type CommandSource = 'voice' | 'keyboard';
 export type LlmProvider = 'groq' | 'openrouter';
-export type IntegrationService = 'notion' | 'ticktick';
+export type AiProvider = LlmProvider | 'local';
+export type VoiceCallState = 'inactive' | 'waiting' | 'listening' | 'thinking' | 'speaking' | 'paused';
+export type IntegrationService = 'notion' | 'ticktick' | 'gmail' | 'google_calendar';
 export type StreamingPlatform = 'twitch' | 'kick';
 export type StreamerPlatform = 'twitch' | 'kick' | 'youtube' | 'tiktok';
 export type StreamingCredentialStatus = Record<StreamingPlatform, boolean>;
@@ -34,6 +36,36 @@ export interface IntegrationStatus {
 }
 
 export type IntegrationStatuses = Record<IntegrationService, IntegrationStatus>;
+
+export type IntegrationTaskSource = 'aura' | 'notion' | 'ticktick';
+export type IntegrationTaskStatus = 'pending' | 'completed';
+
+export interface IntegrationTask {
+  id: number;
+  title: string;
+  description: string;
+  project: string;
+  dueUtc: string | null;
+  dueDisplay: string;
+  status: IntegrationTaskStatus;
+  source: IntegrationTaskSource;
+  sources: IntegrationTaskSource[];
+  notionUrl: string;
+  tickTickTaskId: string;
+  tickTickListId: string;
+  needsRetry: boolean;
+  lastError: string;
+  updatedAt: number;
+}
+
+export interface IntegrationTaskSnapshot {
+  tasks: IntegrationTask[];
+  sync: {
+    lastSuccess: number | null;
+    lastError: string;
+  };
+  integrations: IntegrationStatuses;
+}
 
 export interface MediaState {
   status: 'playing' | 'paused' | 'idle' | 'unavailable';
@@ -78,6 +110,9 @@ export interface DesktopPreferences {
     weather: boolean;
     system: boolean;
   };
+  aiProvider: AiProvider;
+  localModelUrl: string;
+  localModel: string;
 }
 
 export interface ManualLocation {
@@ -108,8 +143,14 @@ export interface AuraDesktopApi {
   setLaunchAtLogin(enabled: boolean): Promise<DesktopState>;
   windowAction(action: WindowAction): Promise<void>;
   submitCommand(text: string): Promise<void>;
+  getVoiceCallState(): Promise<VoiceCallState>;
+  onVoiceCallState(callback: (state: VoiceCallState) => void): () => void;
+  getIntegrationTasks(): Promise<IntegrationTaskSnapshot>;
+  syncIntegrationTasks(): Promise<IntegrationTaskSnapshot>;
+  completeIntegrationTask(taskId: number): Promise<IntegrationTaskSnapshot>;
   onState(callback: (state: DesktopState) => void): () => void;
   onWakeCommand(callback: (command: string) => void): () => void;
+  onControlPanelOpen(callback: () => void): () => void;
   onUserCommand(callback: (command: string, source: CommandSource) => void): () => void;
   onQuickBarOpened(callback: () => void): () => void;
   onQuickBarCloseRequested(callback: () => void): () => void;
@@ -155,6 +196,8 @@ export interface AuraDesktopApi {
   onIntegrationStatus(callback: (statuses: IntegrationStatuses) => void): () => void;
   connectNotion(token: string): Promise<IntegrationStatus>;
   connectTickTick(clientId: string, clientSecret: string): Promise<IntegrationStatus>;
+  connectGoogle(service: 'gmail' | 'google_calendar', clientId: string, clientSecret: string): Promise<IntegrationStatus>;
+  cancelGoogleOAuth(): Promise<void>;
   cancelTickTickOAuth(): Promise<void>;
   getStreamingCredentialStatus(): Promise<StreamingCredentialStatus>;
   onStreamingCredentialStatus(callback: (status: StreamingCredentialStatus) => void): () => void;

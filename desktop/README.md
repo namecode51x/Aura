@@ -4,6 +4,12 @@ La aplicación de escritorio se desarrolla en esta carpeta con Electron, React,
 Vite y TypeScript. La ventana se carga dentro de Electron; no abre una página ni
 un navegador externo. El guardado de ajustes no incluye claves de API.
 
+El panel usa una estética de centro de control propia: base azul noche,
+jerarquía tipográfica clara, navegación lateral permanente, telemetría en vivo
+y el núcleo de Aura como foco visual. El cian queda para estados activos y
+acciones; el brillo y las animaciones son sutiles y respetan el modo de bajo
+consumo y `prefers-reduced-motion`.
+
 ## Desarrollo
 
 Desde `desktop/`:
@@ -292,6 +298,37 @@ La conexión de Notion usa la API `2025-09-03`; su búsqueda de bases consulta
 `data_source`, el tipo requerido desde la separación de bases y fuentes de
 datos. Si Windows no puede guardar un token que Notion validó, Aura muestra ese
 error por separado del rechazo de Notion.
+
+### Conectar Gmail y Google Calendar
+
+En **Personalización avanzada → Google · Gmail y Calendar**, crea un OAuth
+Client de tipo **Desktop app** en Google Cloud y activa Gmail API y Google
+Calendar API. Pega solo el Client ID; el flujo de Aura usa el navegador del
+sistema, un puerto loopback temporal y PKCE. Google documenta el flujo de apps
+de escritorio y PKCE en [OAuth 2.0 for Desktop Apps](https://developers.google.com/identity/protocols/oauth2/native-app).
+La autorización de cada servicio pide únicamente `gmail.metadata` o
+`calendar.readonly`.
+
+Gmail entrega únicamente remitente, asunto y fecha de hasta ocho mensajes sin
+leer; usa el alcance `gmail.metadata` y no solicita cuerpos. Calendar entrega
+título e inicio/fin de hasta ocho eventos de las próximas 24 horas; no se
+solicitan descripciones, asistentes ni enlaces. Estos campos se leen mediante
+la [API de Gmail](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list)
+y [Calendar events.list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list).
+El resumen detallado se construye localmente, no se manda al modelo y no se
+guarda en el historial ni en la memoria de conversaciones. El resumen
+programado muestra conteos y también evita la nube cuando hay datos Google
+conectados. Google puede exigir verificación de la app OAuth por el alcance de
+Gmail; el estado de verificación depende del proyecto de Google Cloud.
+
+### Usar un modelo local
+
+En **Configuración → Claves del cerebro**, selecciona **Modelo local · sin
+envío a la nube**, indica una API compatible con OpenAI que escuche solo en
+`localhost`/`127.0.0.1` con ruta `/v1`, y escribe el ID exacto del modelo que
+expone. Aura no necesita clave para este proveedor y no hará fallback a Groq ni
+OpenRouter si el servidor local no responde. Para volver a usar nube, elige
+Groq u OpenRouter explícitamente y configura su clave en esta misma pantalla.
 
 ### Consultar directos de Twitch y Kick
 

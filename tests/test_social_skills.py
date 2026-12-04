@@ -53,6 +53,9 @@ def test_secret_commands_are_masked_in_chat():
         "guarda la clave de youtube api-secret-value"
     ) == "guarda la clave de youtube ***"
     assert AuraApp._mask_secret_command(
+        "guarda la clave de tavily tvly-test-key-123456"
+    ) == "guarda la clave de tavily ***"
+    assert AuraApp._mask_secret_command(
         "guarda las credenciales de Twitch twitch-id twitch-secret-value"
     ) == "guarda las credenciales de Twitch *** ***"
 

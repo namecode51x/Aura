@@ -18,6 +18,7 @@ sys.path.insert(0, str(repository))
 sys.stdout = sys.stderr
 
 from aura import brain as brain_module  # noqa: E402
+from aura.integrations import integration_task_sources  # noqa: E402
 from aura import singleinstance  # noqa: E402
 from aura.app import AuraApp  # noqa: E402
 
@@ -53,6 +54,12 @@ class ElectronWindowBridge:
 
     def speaking(self, speaking: bool) -> None:
         emit({"type": "state", "state": "speaking" if speaking else "idle"})
+
+    def event(self, name: str, *args, **_kwargs) -> None:
+        if name == "voice_call_state" and args and args[0] in {
+                "inactive", "waiting", "listening", "thinking", "speaking",
+                "paused"}:
+            emit({"type": "voice-call-state", "state": args[0]})
 
     def __getattr__(self, name: str):
         if name in {
@@ -118,12 +125,100 @@ def stream_spoken_sentences(original):
 def integration_statuses(controller) -> dict[str, dict[str, bool]]:
     config = controller.settings.get("integrations", {}) or {}
     statuses = {}
-    for service in ("notion", "ticktick"):
+    for service in ("notion", "ticktick", "gmail", "google_calendar"):
         statuses[service] = {
             "connected": bool(controller.secrets.get_integration_secret(service)),
             "configured": bool(config.get(service)),
         }
     return statuses
+
+
+def integration_task_snapshot(controller) -> dict[str, object]:
+    tasks = []
+    for row in controller.db.query(
+            "SELECT * FROM tasks ORDER BY "
+            "(due_utc IS NULL), due_utc, status, updated_at DESC"):
+        mapping = controller.db.query_one(
+            "SELECT * FROM task_mapping WHERE local_task_id=?",
+            (row["id"],))
+        notion_id = str(mapping["notion_page_id"] or "") if mapping else ""
+        ticktick_id = str(mapping["ticktick_task_id"] or "") if mapping else ""
+        sources = integration_task_sources(notion_id, ticktick_id)
+        source = sources[0] if len(sources) == 1 else "aura"
+        tasks.append({
+            "id": int(row["id"]),
+            "title": str(row["title"] or ""),
+            "description": str(row["description"] or ""),
+            "project": str(row["project"] or ""),
+            "dueUtc": row["due_utc"],
+            "dueDisplay": str(row["due_display"] or ""),
+            "status": str(row["status"] or "pending"),
+            "source": source,
+            "sources": sources,
+            "notionUrl": str(mapping["notion_url"] or "") if mapping else "",
+            "tickTickTaskId": ticktick_id,
+            "tickTickListId": str(mapping["ticktick_list_id"] or "") if mapping else "",
+            "needsRetry": bool(mapping and mapping["needs_retry"]),
+            "lastError": str(mapping["last_error"] or "") if mapping else "",
+            "updatedAt": float(row["updated_at"] or 0),
+        })
+    sync_row = controller.db.query_one(
+        "SELECT * FROM sync_state WHERE key=?", ("all",))
+    sync = {
+        "lastSuccess": float(sync_row["last_success"]) if sync_row and sync_row["last_success"] else None,
+        "lastError": str(sync_row["last_error"] or "") if sync_row else "",
+    }
+    return {
+        "tasks": tasks,
+        "sync": sync,
+        "integrations": integration_statuses(controller),
+    }
+
+
+def handle_integration_tasks_action(controller, request: dict) -> None:
+    request_id = request.get("requestId")
+    action = request.get("action")
+    if not isinstance(request_id, str) or len(request_id) != 32:
+        emit({"type": "integration-tasks-result",
+              "requestId": str(request_id or ""),
+              "snapshot": integration_task_snapshot(controller),
+              "error": "Solicitud de tareas inválida."})
+        return
+    error = ""
+    try:
+        if action == "sync":
+            if not controller._sync_integrations(False):
+                sync_state = integration_task_snapshot(controller)["sync"]
+                if controller.settings.get("sync_paused"):
+                    error = "La sincronización está pausada."
+                else:
+                    error = str(sync_state["lastError"]) or (
+                        "La sincronización no pudo completarse.")
+        elif action == "complete":
+            task_id = request.get("taskId")
+            if type(task_id) is not int or task_id < 1:
+                raise ValueError("Identificador de tarea inválido.")
+            row = controller.db.query_one(
+                "SELECT * FROM tasks WHERE id=?", (task_id,))
+            if row is None:
+                raise ValueError("La tarea ya no existe.")
+            done = controller.tasks.complete(task_id)
+            if done.status != "completed":
+                raise RuntimeError("La tarea no quedó marcada como completada.")
+            if controller.integration_sync.configured_adapters():
+                controller.integration_sync.sync()
+        elif action != "snapshot":
+            raise ValueError("Acción de tareas inválida.")
+    except Exception as exc:
+        logging.getLogger("aura.electron").exception(
+            "Desktop integration task action failed")
+        error = str(exc)[:500]
+    emit({
+        "type": "integration-tasks-result",
+        "requestId": request_id,
+        "snapshot": integration_task_snapshot(controller),
+        "error": error,
+    })
 
 
 def streaming_credential_status(controller) -> dict[str, bool]:
@@ -190,10 +285,13 @@ def handle_integration_action(controller, request: dict) -> None:
     service = request.get("service")
     action = request.get("action")
     if (not isinstance(request_id, str) or len(request_id) != 32
-            or service not in {"notion", "ticktick"}
-            or action not in {"connect-notion", "connect-ticktick", "disconnect"}
-            or (service == "notion" and action == "connect-ticktick")
-            or (service == "ticktick" and action == "connect-notion")):
+            or service not in {"notion", "ticktick", "gmail", "google_calendar"}
+            or action not in {"connect-notion", "connect-ticktick",
+                              "connect-google", "disconnect"}
+            or (service == "notion" and action != "connect-notion" and action != "disconnect")
+            or (service == "ticktick" and action != "connect-ticktick" and action != "disconnect")
+            or (service in {"gmail", "google_calendar"}
+                and action not in {"connect-google", "disconnect"})):
         emit({"type": "error", "text": "La solicitud de integración no es válida."})
         return
 
@@ -226,12 +324,41 @@ def handle_integration_action(controller, request: dict) -> None:
             controller.secrets.set_integration_oauth_tokens(
                 "ticktick", access_token, refresh_token, expires_in)
             controller.after_integration_oauth("ticktick")
+        elif action == "connect-google":
+            client_id = request.get("clientId")
+            client_secret = request.get("clientSecret")
+            access_token = request.get("accessToken")
+            refresh_token = request.get("refreshToken", "")
+            expires_in = request.get("expiresIn")
+            if (not isinstance(client_id, str) or not 8 <= len(client_id) <= 256
+                    or not isinstance(client_secret, str)
+                    or len(client_secret) > 512
+                    or not isinstance(access_token, str)
+                    or len(access_token.strip()) < 8
+                    or not isinstance(refresh_token, str)
+                    or (expires_in is not None
+                        and (type(expires_in) is not int or expires_in < 0))):
+                raise ValueError("Las credenciales devueltas por Google no son válidas.")
+            controller.secrets.set_integration_oauth_client(
+                service, client_id, client_secret)
+            controller.secrets.set_integration_oauth_tokens(
+                service, access_token, refresh_token, expires_in)
+            config = dict(controller.settings.get("integrations", {}) or {})
+            config[service] = True
+            controller.settings.set("integrations", config)
+            controller._google_briefing_cache = None
+            controller.db.audit("integration_oauth",
+                                f"service={service} connected=true")
+            controller._chat_message(
+                "system", f"{controller._integration_display(service)} quedó conectado en modo de solo lectura.",
+                speak=False)
         else:
             controller.secrets.delete_integration_secret(service)
             controller.secrets.delete_integration_oauth_client(service)
             config = dict(controller.settings.get("integrations", {}) or {})
             config[service] = False
             controller.settings.set("integrations", config)
+            controller._google_briefing_cache = None
             controller._pending_integration_pick = None
             controller.db.audit("integration_oauth",
                                 f"service={service} disconnected=true")
@@ -246,8 +373,10 @@ def handle_integration_action(controller, request: dict) -> None:
             "No se pudo completar la conexión con Notion. Comprueba el token "
             "y que la integración tenga acceso a tus páginas."
             if service == "notion"
-            else "No se pudo completar la conexión con TickTick. Comprueba sus "
-            "credenciales y vuelve a autorizarla."
+            else ("No se pudo completar la conexión con TickTick. Comprueba sus "
+                  "credenciales y vuelve a autorizarla."
+                  if service == "ticktick" else
+                  f"No se pudo completar la conexión con {service}. Revisa la app OAuth de Google y vuelve a autorizarla.")
         )
 
     statuses = integration_statuses(controller)
@@ -284,6 +413,9 @@ def main() -> int:
         speech_language = preferences.get("speechLanguage")
         speech_rate = preferences.get("speechRate")
         speech_volume = preferences.get("speechVolume")
+        ai_provider = preferences.get("aiProvider")
+        local_model_url = preferences.get("localModelUrl")
+        local_model = preferences.get("localModel")
         if personality not in {"casual", "formal", "playful"}:
             raise ValueError("Personalidad de Aura no válida.")
         if not isinstance(system_prompt, str) or len(system_prompt) > 4000:
@@ -296,6 +428,25 @@ def main() -> int:
                 or type(speech_volume) not in {int, float}
                 or not 0 <= speech_volume <= 1):
             raise ValueError("Velocidad o volumen de voz no válidos.")
+        if ai_provider not in {"groq", "openrouter", "local"}:
+            raise ValueError("El proveedor de IA no es válido.")
+        if (not isinstance(local_model_url, str) or len(local_model_url) > 256
+                or not isinstance(local_model, str) or len(local_model) > 120):
+            raise ValueError("La configuración del modelo local no es válida.")
+        llm_settings = dict(controller.settings.get("llm", {}) or {})
+        llm_settings.update({
+            "provider": ai_provider,
+            "local_base_url": local_model_url.strip(),
+            "local_model": local_model.strip(),
+        })
+        if ai_provider == "local":
+            from aura.llm import _local_base_url
+            if not _local_base_url({"get": lambda key, default=None:
+                                     llm_settings if key == "llm" else default}):
+                raise ValueError(
+                    "El modelo local debe usar HTTP en localhost o 127.0.0.1 y la ruta /v1.")
+            if not local_model.strip():
+                raise ValueError("Indica el nombre de un modelo local instalado.")
 
         custom_prompt = system_prompt.strip()
         base = base_prompt.strip()
@@ -322,6 +473,7 @@ def main() -> int:
         controller.settings.set("voice_volume", float(speech_volume))
         controller.stt.language = "" if speech_language == "auto" else speech_language
         controller.settings.set("stt_language", controller.stt.language)
+        controller.settings.set("llm", llm_settings)
 
     original_handle_user_text = controller.handle_user_text
 
@@ -350,6 +502,8 @@ def main() -> int:
         for row in controller.db.recent_messages(60)
     ]
     emit({"type": "ready", "messages": history})
+    emit({"type": "voice-call-state",
+          "state": controller.voice_call.state.value})
     emit({"type": "integration-status",
           "statuses": integration_statuses(controller)})
     try:
@@ -408,6 +562,9 @@ def main() -> int:
             continue
         if request.get("type") == "integration-action":
             handle_integration_action(controller, request)
+            continue
+        if request.get("type") == "integration-tasks-action":
+            handle_integration_tasks_action(controller, request)
             continue
         if request.get("type") == "streaming-credential-action":
             handle_streaming_credential_action(controller, request)

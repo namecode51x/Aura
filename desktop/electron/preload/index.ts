@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AuraDesktopApi, CommandSource, ConversationEvent, DesktopPreferences, DesktopState, IntegrationService, IntegrationStatuses, LocationEvent, LlmProvider, MediaControlAction, MediaState, PanelAnimation, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, UpdateState, VoiceIdentityStatus, WeatherState, WindowAction } from '../shared';
+import type { AuraDesktopApi, CommandSource, ConversationEvent, DesktopPreferences, DesktopState, IntegrationService, IntegrationStatuses, LocationEvent, LlmProvider, MediaControlAction, MediaState, PanelAnimation, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState, WindowAction } from '../shared';
 
 const api: AuraDesktopApi = {
   getState: () => ipcRenderer.invoke('aura:get-state'),
@@ -7,6 +7,15 @@ const api: AuraDesktopApi = {
   setLaunchAtLogin: (enabled) => ipcRenderer.invoke('aura:set-launch-at-login', enabled),
   windowAction: (action: WindowAction) => ipcRenderer.invoke('aura:window-action', action),
   submitCommand: (text: string) => ipcRenderer.invoke('aura:submit-command', text),
+  getVoiceCallState: () => ipcRenderer.invoke('aura:get-voice-call-state'),
+  onVoiceCallState: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: VoiceCallState) => callback(state);
+    ipcRenderer.on('aura:voice-call-state', listener);
+    return () => ipcRenderer.removeListener('aura:voice-call-state', listener);
+  },
+  getIntegrationTasks: () => ipcRenderer.invoke('aura:get-integration-tasks'),
+  syncIntegrationTasks: () => ipcRenderer.invoke('aura:sync-integration-tasks'),
+  completeIntegrationTask: (taskId: number) => ipcRenderer.invoke('aura:complete-integration-task', taskId),
   onState: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, state: DesktopState) => callback(state);
     ipcRenderer.on('aura:state', listener);
@@ -16,6 +25,11 @@ const api: AuraDesktopApi = {
     const listener = (_event: Electron.IpcRendererEvent, command: string) => callback(command);
     ipcRenderer.on('aura:wake-command', listener);
     return () => ipcRenderer.removeListener('aura:wake-command', listener);
+  },
+  onControlPanelOpen: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('aura:control-panel-open', listener);
+    return () => ipcRenderer.removeListener('aura:control-panel-open', listener);
   },
   onUserCommand: (callback) => {
     const listener = (
@@ -135,6 +149,9 @@ const api: AuraDesktopApi = {
   connectNotion: (token: string) => ipcRenderer.invoke('aura:connect-notion', token),
   connectTickTick: (clientId: string, clientSecret: string) => ipcRenderer.invoke('aura:connect-ticktick', clientId, clientSecret),
   cancelTickTickOAuth: () => ipcRenderer.invoke('aura:cancel-ticktick-oauth'),
+  connectGoogle: (service: 'gmail' | 'google_calendar', clientId: string, clientSecret: string) =>
+    ipcRenderer.invoke('aura:connect-google', service, clientId, clientSecret),
+  cancelGoogleOAuth: () => ipcRenderer.invoke('aura:cancel-google-oauth'),
   getStreamingCredentialStatus: () => ipcRenderer.invoke('aura:get-streaming-credential-status'),
   onStreamingCredentialStatus: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, status: StreamingCredentialStatus) => callback(status);

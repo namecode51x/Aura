@@ -1,0 +1,16 @@
+{
+  "name": "Deshacer el último orden de descargas",
+  "description": "Revierte la última pasada de organización de archivos. Requiere confirmación escrita.",
+  "aliases": {"es": ["deshaz el orden", "deshacer organización"], "en": ["undo downloads organization"]},
+  "parameters": {
+    "type": "object",
+    "properties": {"carpeta": {"type": "string", "minLength": 1, "maxLength": 500}},
+    "required": [],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "timeout_seconds": 60,
+  "network_domains": []
+}
