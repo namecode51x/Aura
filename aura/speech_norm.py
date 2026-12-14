@@ -1,14 +1,12 @@
 """Normalization for SPOKEN text only (the chat keeps the original wording).
 
 Order of passes for `spoken_text`:
-    1. long-list guard: never read bullets/links aloud; summarize ("te dejé N
-       en el chat…").
-    2. clean_for_speech (existing): markdown, links, emojis, symbols the
+    1. clean_for_speech (existing): markdown, links, emojis, symbols the
        phonemizers would pronounce as noise.
-    3. technical forms: file extensions, versions ("v4.1" -> "versión cuatro
+    2. technical forms: file extensions, versions ("v4.1" -> "versión cuatro
        punto uno"), currency ("€" -> euros), size units (MB/GB/KB in words).
-    4. pronunciation dictionary pass (optional; keys the user taught Aura).
-    5. numbers, clocks and dates in natural Spanish (persona helpers).
+    3. pronunciation dictionary pass (optional; keys the user taught Aura).
+    4. numbers, clocks and dates in natural Spanish (persona helpers).
 
 Costs: pure string work, microseconds per phrase; no network, no LLM. It runs
 on the SAME worker beats the TTS queue already uses, so it cannot freeze the
@@ -21,37 +19,6 @@ import re
 
 from aura import pronunciation as pronunciation_mod
 from aura.tts_provider import clean_for_speech
-
-# -- long lists: never read them aloud -----------------------------------------
-_LINK = re.compile(r"https?://\S+", re.IGNORECASE)
-_BULLET_ONLY = re.compile(r"^[ \t]*[-•*]\s+", re.M)
-_LIST_ITEMS = re.compile(r"^[ \t]*[-•*]\s+\S", re.M)
-_CONTAINS_ALPHA = re.compile(r"[A-Za-zÁÉÍÓÚÑáéíóúñ]")
-
-MAX_SPOKEN_LINKS = 2          # mas que esto: resumen, no lectura
-
-
-def summarize_lists(text: str) -> str:
-    """Replace a list-heavy message with a spoken summary.
-
-    Counts bullet items and links in the ORIGINAL text (before cleaning, so
-    markdown bullets count). Fewer than 3: unchanged.>= 3: keep the first
-    sentence and append "te dejé N en el chat".
-    """
-    raw = text or ""
-    links = len(_LINK.findall(raw))
-    bullets = len(_LIST_ITEMS.findall(raw))
-    items = max(links, bullets)
-    if items <= MAX_SPOKEN_LINKS:
-        return raw
-    # The first sentence of the CLEANED text carries the headline.
-    cleaned = clean_for_speech(raw)
-    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", cleaned)
-                 if part.strip()]
-    head = sentences[0] if sentences else ""
-    if _CONTAINS_ALPHA.search(head):
-        return f"{head}. Te dejé {items} en el chat."
-    return f"Te dejé {items} en el chat."
 
 
 # -- technical forms ---------------------------------------------------------------
@@ -69,6 +36,13 @@ _PERCENT = re.compile(r"([0-9]+(?:[.,][0-9]+)?)\s*%")
 _SIZE_UNITS = re.compile(
     r"\b([0-9]+(?:[.,][0-9]+)?)\s?(MB|GB|KB)\b", re.IGNORECASE)
 _UNIT_NAMES = {"mb": "megabytes", "gb": "gigabytes", "kb": "kilobytes"}
+_ORDERED_ITEM = re.compile(r"^[ \t]*(\d{1,2})[.)]\s+(.+?)\s*$")
+_BULLET_ITEM = re.compile(r"^[ \t]*[-*•]\s+(.+?)\s*$")
+_ORDINALS = {
+    1: "Primero", 2: "Segundo", 3: "Tercero", 4: "Cuarto",
+    5: "Quinto", 6: "Sexto", 7: "Séptimo", 8: "Octavo",
+    9: "Noveno", 10: "Décimo",
+}
 
 # _SMALL_WORDS kept inside persona's number words; not needed here.
 
@@ -125,21 +99,41 @@ def technical_forms(text: str) -> str:
     return t
 
 
+def _naturalize_list_text(text: str) -> str:
+    """Make list boundaries and ordered steps natural when spoken."""
+    lines = []
+    for line in (text or "").splitlines():
+        ordered = _ORDERED_ITEM.match(line)
+        bullet = _BULLET_ITEM.match(line)
+        if ordered:
+            number = int(ordered.group(1))
+            label = _ORDINALS.get(number, f"Punto {number}")
+            line = f"{label}, {ordered.group(2)}"
+        elif bullet:
+            line = bullet.group(1)
+        else:
+            lines.append(line)
+            continue
+        if not re.search(r"[.!?…][\"»”’)\]]*\s*$", line):
+            line += "."
+        lines.append(line)
+    return "\n".join(lines)
+
+
 # -- entry point ---------------------------------------------------------------
-def spoken_text(text: str, max_sentences: int = 3,
+def spoken_text(text: str, max_sentences: int | None = None,
                 terms: dict[str, str] | None = None) -> str:
     """Full pipeline for anything Aura is about to SAY.
 
     `terms` binds the pronunciation dictionary; None means no dictionary pass
     (awkward for tests and commands, cheap everywhere).
     """
-    raw = text or ""
+    raw = _naturalize_list_text(text or "")
     if not raw.strip():
         return ""
-    listed = summarize_lists(raw)
     # First technical pass BEFORE cleaning: clean_for_speech strips bare
     # symbols such as €, $ and %, and by then the unit context is gone.
-    plain = technical_forms(listed)
+    plain = technical_forms(raw)
     plain = clean_for_speech(plain)
     # Second pass on cleaned text: extensions/versions on the readable form.
     plain = technical_forms(plain)
@@ -153,4 +147,6 @@ def spoken_text(text: str, max_sentences: int = 3,
     plain = _spoken_numbers(plain)
     parts = [part.strip() for part
              in re.split(r"(?<=[.!?])\s+", plain) if part.strip()]
-    return " ".join(parts[:max(1, max_sentences)])
+    if max_sentences is not None:
+        parts = parts[:max(1, max_sentences)]
+    return " ".join(parts)

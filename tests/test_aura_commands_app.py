@@ -5,14 +5,20 @@ from __future__ import annotations
 import json
 import logging
 import tempfile
+import threading
 import unittest
+from datetime import datetime, time, timedelta, timezone as dt_timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from aura import commands, knowledge, skill_registry
+from aura import commands, day_planner, knowledge, router, skill_registry
 from aura.app import AuraApp
+from aura.db import Database
+from aura.dates_es import get_zone
 from aura.integrations import IntegrationError
+from aura.reminders import ReminderScheduler
+from aura.tasks import TaskStore
 
 
 class FakeSettings:
@@ -71,6 +77,462 @@ class AuraCommandTests(unittest.TestCase):
         except Exception:
             pass
         self._tmp.cleanup()
+
+    def test_task_list_filters_by_local_due_date(self):
+        zone = get_zone("America/Santiago")
+        today = datetime.now(zone).date()
+
+        def due_on(offset):
+            local = datetime.combine(
+                today + timedelta(days=offset), time(9), tzinfo=zone)
+            return local.astimezone(dt_timezone.utc).isoformat()
+
+        self.app.settings.set("timezone", "America/Santiago")
+        self.app.tasks = SimpleNamespace(list_pending=lambda: [
+            SimpleNamespace(id=1, title="Hoy", due_utc=due_on(0),
+                            due_display="hoy"),
+            SimpleNamespace(id=2, title="Mañana", due_utc=due_on(1),
+                            due_display="mañana"),
+            SimpleNamespace(id=3, title="Sin fecha", due_utc=None,
+                            due_display=""),
+        ])
+        self.app._task_options = []
+        self.app._remember_assistant_result = Mock()
+
+        self.app._reply_pending_list("tomorrow")
+
+        reply = self.app._messages[-1][1]
+        self.assertIn("Mañana", reply)
+        self.assertNotIn("Hoy", reply)
+        self.assertNotIn("Sin fecha", reply)
+        self.assertIn("para mañana", reply)
+
+    def test_day_plan_uses_local_tasks_without_calling_disconnected_calendar(self):
+        self.app.settings.set("integrations", {"google_calendar": False})
+        self.app.tasks = SimpleNamespace(list_pending=lambda: [
+            SimpleNamespace(title="Preparar presentación", due_utc=None,
+                            has_time=False, priority=0, created_at=0)])
+        command = router.route("planifica mi día")
+
+        with patch("aura.google_readonly.fetch_calendar_events") as fetch:
+            handled = self.app._handle_assist_command(command)
+
+        self.assertTrue(handled)
+        fetch.assert_not_called()
+        self.assertIn("Preparar presentación", self.app._messages[-1][1])
+        self.assertIn("no está conectado", self.app._messages[-1][1])
+        self.assertIsNone(self.app.brain.llm)
+
+    def test_day_plan_reads_calendar_only_when_enabled(self):
+        self.app.settings.set(
+            "integrations", {"google_calendar": True})
+        self.app.settings.set("timezone", "America/Santiago")
+        self.app.tasks = SimpleNamespace(list_pending=lambda: [])
+        self.app.secrets = object()
+        command = router.route("organiza mi día")
+        target = day_planner.target_date(
+            datetime.now(get_zone("America/Santiago")), "America/Santiago")
+        events = [{
+            "title": "Reunión",
+            "start": f"{target.isoformat()}T15:00:00",
+            "end": f"{target.isoformat()}T15:30:00",
+        }]
+
+        with patch("aura.google_readonly.fetch_calendar_events",
+                   return_value=events) as fetch:
+            handled = self.app._handle_assist_command(command)
+
+        self.assertTrue(handled)
+        fetch.assert_called_once()
+        self.assertIn("Reunión", self.app._messages[-1][1])
+        self.assertIn("solo títulos y horarios", self.app._messages[-1][1])
+
+    def test_day_plan_reports_calendar_read_failure_and_keeps_local_proposal(self):
+        self.app.settings.set(
+            "integrations", {"google_calendar": True})
+        self.app.tasks = SimpleNamespace(list_pending=lambda: [
+            SimpleNamespace(title="Informe", due_utc=None,
+                            has_time=False, priority=0, created_at=0)])
+        command = router.route("planifica mi día")
+
+        with patch("aura.google_readonly.fetch_calendar_events",
+                   side_effect=IntegrationError(
+                       "Google Calendar: autorización vencida.")):
+            self.app._handle_assist_command(command)
+
+        reply = self.app._messages[-1][1]
+        self.assertIn("No pude leer Google Calendar", reply)
+        self.assertIn("autorización vencida", reply)
+        self.assertIn("Informe", reply)
+
+    def test_microsoft_calendar_monitor_starts_only_after_opt_in_and_once(self):
+        self.app.settings.set(
+            "integrations", {"microsoft_calendar": True})
+        self.app.secrets = Mock()
+        self.app.secrets.get_integration_secret.return_value = "access-token"
+        self.app._shutdown_event = threading.Event()
+        self.app._microsoft_calendar_monitor_lock = threading.Lock()
+        self.app._microsoft_calendar_monitor_obj = None
+
+        with patch(
+                "aura.microsoft_calendar.GraphCalendarChangeMonitor") as monitor:
+            self.app._start_microsoft_calendar_monitor()
+            self.app._start_microsoft_calendar_monitor()
+
+        monitor.assert_called_once()
+        monitor.return_value.start.assert_called_once()
+
+    def test_microsoft_calendar_change_notification_is_generic(self):
+        self.app._shutdown_event = threading.Event()
+        self.app.window = SimpleNamespace(notify=Mock(return_value=True))
+        self.app.tray = SimpleNamespace(notify=Mock())
+
+        self.app._notify_microsoft_calendar_change()
+
+        self.assertEqual(self.app.db.audits[-1], (
+            "microsoft_calendar_change", "changed=true"))
+        message = self.app.window.notify.call_args.args[0]
+        self.assertIn("Microsoft Calendar cambió", message)
+        self.assertNotIn("Reunión", message)
+        self.app.tray.notify.assert_not_called()
+
+    def test_task_changes_schedule_remote_sync(self):
+        self.app.integration_sync = Mock()
+        self.app.integration_sync.configured_adapters.return_value = [
+            ("ticktick", object())]
+        with patch("aura.app.threading.Thread") as thread:
+            self.app._schedule_task_sync()
+        thread.assert_called_once()
+        self.assertEqual(thread.call_args.kwargs["target"],
+                         self.app._task_sync_worker)
+        thread.return_value.start.assert_called_once()
+
+    def test_task_changes_respect_paused_sync(self):
+        self.app.settings.set("sync_paused", True)
+        self.app.integration_sync = Mock()
+        with patch("aura.app.threading.Thread") as thread:
+            self.app._schedule_task_sync()
+        thread.assert_not_called()
+        self.assertIn("sincronización está pausada",
+                      self.app._messages[-1][1])
+
+    def test_ticktick_day_query_starts_a_ticktick_only_refresh(self):
+        self.app.integration_sync = Mock()
+        self.app.integration_sync.configured_adapters.return_value = [
+            ("notion", object()), ("ticktick", object())]
+        with patch("aura.app.threading.Thread") as thread:
+            self.app._reply_pending_list(
+                day="tomorrow", service="ticktick")
+
+        self.assertEqual(thread.call_args.kwargs["args"],
+                         ("tomorrow", "ticktick"))
+        self.assertIn("Consultando TickTick",
+                      self.app._messages[-1][1])
+
+    def test_ticktick_refresh_failure_never_claims_stale_tasks_are_current(self):
+        self.app.settings.set("sync_paused", False)
+        self.app.integration_sync = Mock()
+        self.app.integration_sync.sync.side_effect = RuntimeError("offline")
+        self.app.tasks = Mock()
+
+        self.app._task_list_worker("tomorrow", "ticktick")
+
+        self.app.tasks.list_pending.assert_not_called()
+        self.assertIn("No pude actualizar las tareas de TickTick",
+                      self.app._messages[-1][1])
+
+    def test_ticktick_today_filters_source_and_local_due_date(self):
+        zone = get_zone("America/Santiago")
+        today = datetime.now(zone).date()
+
+        def due_on(offset):
+            local = datetime.combine(
+                today + timedelta(days=offset), time(9), tzinfo=zone)
+            return local.astimezone(dt_timezone.utc).isoformat()
+
+        tick_today = SimpleNamespace(
+            id=10, title="Repaso: SQL JOIN", due_utc=due_on(0),
+            due_display="hoy")
+        tick_tomorrow = SimpleNamespace(
+            id=11, title="SQL mañana", due_utc=due_on(1),
+            due_display="mañana")
+        notion_today = SimpleNamespace(
+            id=20, title="Nota de Notion", due_utc=due_on(0),
+            due_display="hoy")
+        self.app.settings.set("timezone", "America/Santiago")
+        self.app.tasks = SimpleNamespace(list_pending=lambda: [
+            tick_today, tick_tomorrow, notion_today])
+        self.app.integration_sync = SimpleNamespace(
+            local_tasks=lambda service: [tick_today, tick_tomorrow]
+            if service == "ticktick" else [notion_today])
+        self.app._task_options = []
+        self.app._remember_assistant_result = Mock()
+
+        self.app._reply_pending_list(
+            day="today", sync_remote=False, service="ticktick")
+
+        reply = self.app._messages[-1][1]
+        self.assertIn("Repaso: SQL JOIN", reply)
+        self.assertNotIn("SQL mañana", reply)
+        self.assertNotIn("Nota de Notion", reply)
+
+    def test_brain_worker_reports_unexpected_fallback_error(self):
+        self.app.brain = SimpleNamespace(
+            llm=SimpleNamespace(has_brain=lambda: False),
+            handle_fallback=Mock(side_effect=RuntimeError("provider crashed")),
+        )
+        thinking = []
+        self.app._bar_thinking = thinking.append
+
+        self.app._brain_step("hola")
+
+        self.assertEqual(thinking, [True, False])
+        self.assertEqual(self.app._messages[-1][0], "system")
+        self.assertIn("error interno", self.app._messages[-1][1])
+        self.app.brain.handle_fallback.assert_called_once_with(
+            "hola", voice=False)
+
+    def test_research_voice_summary_uses_instance_pronunciation_pipeline(self):
+        self.app._spoken = lambda text, max_sentences=3: text
+
+        summary = self.app._research_voice_summary(
+            "Confirmado\n- El dato coincide.")
+
+        self.assertEqual(summary, "Confirmado: El dato coincide.")
+
+    def test_hydration_reminder_falls_back_to_chat_when_notifications_fail(self):
+        self.app.window = SimpleNamespace(notify=lambda _text: False)
+        self.app.tray = SimpleNamespace(notify=lambda _text: False)
+
+        delivered = self.app._notify_hydration("Toma agua si te viene bien.")
+
+        self.assertFalse(delivered)
+        self.assertEqual(self.app._messages[-1][0], "system")
+        self.assertIn("Toma agua", self.app._messages[-1][1])
+
+    def test_reminder_scheduler_uses_database_and_starts_once(self):
+        with patch("aura.app.reminders_mod.ReminderScheduler") as scheduler_type:
+            scheduler = scheduler_type.return_value
+            self.assertIs(self.app._reminder_scheduler(), scheduler)
+            self.assertIs(self.app._reminder_scheduler(), scheduler)
+
+        scheduler_type.assert_called_once_with(
+            self.app.db,
+            speak=self.app._reminder_fired,
+            notify=self.app._notify_reminder,
+            can_speak=self.app._reminder_can_speak,
+            remote_owns=self.app._ticktick_owns_reminder)
+        scheduler.start.assert_called_once()
+
+    def test_reminder_voice_delivery_respects_mute_and_presence_gates(self):
+        say = Mock(return_value=True)
+        self.app.tts = SimpleNamespace(muted=False, say=say)
+        self.app._spoken = lambda text, max_sentences=None: text
+        self.app._presence_allows_voice = lambda: True
+        state = {
+            "fullscreen": False,
+            "microphone_in_use": False,
+            "call_app_active": False,
+            "session_locked": False,
+        }
+        self.app._proactive_state = lambda: state
+
+        self.assertTrue(self.app._reminder_fired("Tienes un recordatorio."))
+        say.assert_called_once_with("Tienes un recordatorio.")
+        self.assertEqual(self.app._messages[-1][0], "aura")
+        self.assertIn("Tienes un recordatorio", self.app._messages[-1][1])
+        self.assertEqual(self.app.db.audits[-1][0], "reminder")
+
+        state["fullscreen"] = True
+        say.reset_mock()
+        self.assertFalse(self.app._reminder_fired("Aviso en pantalla completa."))
+        say.assert_not_called()
+
+        state["fullscreen"] = False
+        self.app.tts.muted = True
+        self.assertFalse(self.app._reminder_can_speak())
+
+    def test_user_reminder_is_independent_of_proactivity_and_resting_presence(self):
+        say = Mock(return_value=True)
+        self.app.tts = SimpleNamespace(muted=False, say=say)
+        self.app._spoken = lambda text, max_sentences=None: text
+        self.app.settings = FakeSettings({"proactive": {"enabled": False}})
+        self.app.profile = SimpleNamespace(get=lambda: {
+            "quiet_hours_enabled": False,
+        })
+        self.app.presence_controller = SimpleNamespace(
+            state=SimpleNamespace(mode="DESCANSO"))
+        self.app._presence_allows_voice = lambda: False
+        self.app._proactive_state = lambda: {
+            "fullscreen": False,
+            "microphone_in_use": False,
+            "call_app_active": False,
+            "session_locked": False,
+        }
+
+        self.assertTrue(self.app._reminder_can_speak())
+        self.assertTrue(self.app._reminder_fired("Recordatorio explícito."))
+        say.assert_called_once_with("Recordatorio explícito.")
+
+    def test_each_quiet_context_blocks_voice_without_acknowledging_delivery(self):
+        self.app.tts = SimpleNamespace(muted=False, say=Mock(return_value=True))
+        self.app._spoken = lambda text, max_sentences=None: text
+        state = {
+            "fullscreen": False,
+            "microphone_in_use": False,
+            "call_app_active": False,
+            "session_locked": False,
+        }
+        self.app._proactive_state = lambda: state
+        say = self.app.tts.say
+
+        for flag in ("fullscreen", "microphone_in_use", "call_app_active",
+                     "session_locked"):
+            with self.subTest(flag=flag):
+                state[flag] = True
+                say.reset_mock()
+                self.assertFalse(self.app._reminder_can_speak())
+                self.assertFalse(self.app._reminder_fired("Aviso."))
+                say.assert_not_called()
+                state[flag] = False
+
+        self.app._quiet_hours_active = lambda: True
+        self.assertFalse(self.app._reminder_can_speak())
+        self.app.tts.muted = True
+        self.app._quiet_hours_active = lambda: False
+        self.assertFalse(self.app._reminder_can_speak())
+
+    def test_reminder_notification_reports_actual_tray_delivery(self):
+        def fail_window_notification(_text):
+            raise RuntimeError("window unavailable")
+
+        self.app.window = SimpleNamespace(notify=fail_window_notification)
+        tray_notify = Mock(return_value=True)
+        self.app.tray = SimpleNamespace(notify=tray_notify)
+        text = "Tienes un recordatorio vencido."
+
+        with self.assertLogs("test.aura_commands", level="WARNING"):
+            self.assertTrue(self.app._notify_reminder(text))
+
+        tray_notify.assert_called_once_with(text)
+        self.assertEqual(self.app._messages[-1][0], "system")
+        self.assertEqual(self.app.db.audits[-1][0], "reminder")
+
+    def test_reminder_commands_dispatch_for_text_and_voice(self):
+        self.app._reply_reminder_list = Mock()
+        self.app._complete_reminder = Mock()
+        self.app._snooze_reminder = Mock()
+        self.app._cancel_reminder = Mock()
+        inputs = (
+            ("mis recordatorios", self.app._reply_reminder_list, ()),
+            ("hecho", self.app._complete_reminder, ("",)),
+            ("pospón 10 minutos", self.app._snooze_reminder, (10,)),
+            ("cancela el recordatorio 2", self.app._cancel_reminder, (2,)),
+        )
+
+        for voice in (False, True):
+            for text, handler, expected_args in inputs:
+                with self.subTest(voice=voice, text=text):
+                    self.app._execute(router.route(text), voice=voice)
+                    self.assertEqual(handler.call_args.args, expected_args)
+
+        for _text, handler, _expected_args in inputs:
+            self.assertEqual(handler.call_count, 2)
+
+    def test_timezone_change_requires_written_confirmation_and_preserves_each_utc_instant(self):
+        db_temp = tempfile.TemporaryDirectory()
+        self.addCleanup(db_temp.cleanup)
+        db = Database(Path(db_temp.name) / "timezone-test.db")
+        self.addCleanup(db.close)
+        self.app.db = db
+        self.app.settings.set("timezone", "America/Santiago")
+        task_store = TaskStore(db)
+        task = task_store.create_raw(
+            "Entregar informe", due_utc="2030-01-01T12:00:00+00:00",
+            has_time=True, due_display="fecha anterior")
+        reminders = ReminderScheduler(
+            db, speak=Mock(return_value=True), notify=Mock(return_value=True),
+            can_speak=Mock(return_value=False), timer_factory=Mock())
+        self.addCleanup(reminders.close)
+        reminder_id = reminders.create_task_reminder(
+            task.id, task.title, "2030-01-02T12:00:00+00:00", "otra fecha anterior")
+        task_due_before = db.query_one(
+            "SELECT due_utc FROM tasks WHERE id=?", (task.id,))["due_utc"]
+        reminder_due_before = db.query_one(
+            "SELECT due_utc FROM reminders WHERE id=?", (reminder_id,))["due_utc"]
+        self.app._reminder_scheduler_obj = reminders
+
+        self.app._execute(router.route(
+            "cambia la zona horaria de Aura a Pacific/Auckland"))
+        self.assertEqual(self.app.settings.get("timezone"), "America/Santiago")
+        self.assertIn("no se acepta por voz", self.app._messages[-1][1])
+
+        self.app._execute(router.route(
+            "confirmo cambiar la zona horaria a Pacific/Auckland"), voice=True)
+        self.assertEqual(self.app.settings.get("timezone"), "America/Santiago")
+
+        self.app._execute(router.route(
+            "confirmo cambiar la zona horaria a Pacific/Auckland"))
+
+        self.assertEqual(self.app.settings.get("timezone"), "Pacific/Auckland")
+        self.assertEqual(db.query_one(
+            "SELECT due_utc FROM tasks WHERE id=?", (task.id,))["due_utc"],
+            task_due_before)
+        self.assertEqual(db.query_one(
+            "SELECT due_utc FROM reminders WHERE id=?", (reminder_id,))["due_utc"],
+            reminder_due_before)
+        self.assertEqual(db.query_one(
+            "SELECT due_display FROM tasks WHERE id=?", (task.id,))["due_display"],
+            "mié 02 ene a las 01:00")
+        self.assertEqual(db.query_one(
+            "SELECT due_display FROM reminders WHERE id=?", (reminder_id,))["due_display"],
+            "jue 03 ene a las 01:00")
+
+    def test_timezone_status_shows_windows_mapping_and_only_proposes_change(self):
+        self.app.settings.set("timezone", "America/Santiago")
+
+        with patch("aura.app.dates_es.windows_timezone_key",
+                   return_value="New Zealand Standard Time"), \
+                patch("aura.app.dates_es.windows_timezone_iana",
+                      return_value="Pacific/Auckland"):
+            self.app._execute(router.route("zona horaria"))
+
+        reply = self.app._messages[-1][1]
+        self.assertIn("New Zealand Standard Time", reply)
+        self.assertIn("Pacific/Auckland", reply)
+        self.assertIn("confirmaré el cambio por escrito", reply)
+        self.assertEqual(self.app.settings.get("timezone"), "America/Santiago")
+
+    def test_hydration_reminder_is_also_visible_when_notification_succeeds(self):
+        notify = Mock(return_value=True)
+        self.app.window = SimpleNamespace(notify=notify)
+
+        delivered = self.app._notify_hydration("Toma agua si te viene bien.")
+
+        self.assertTrue(delivered)
+        notify.assert_called_once_with("Toma agua si te viene bien.")
+        self.assertEqual(self.app._messages[-1][0], "system")
+        self.assertIn("Toma agua", self.app._messages[-1][1])
+
+    def test_completing_a_task_schedules_remote_sync(self):
+        task = SimpleNamespace(
+            id=4, title="Enviar informe", status="pending", due_utc=None)
+        completed = SimpleNamespace(
+            id=4, title="Enviar informe", status="completed", due_utc=None)
+        self.app.tasks = Mock()
+        self.app.tasks.unique_match.return_value = task
+        self.app.tasks.complete.return_value = completed
+        self.app._task_options = []
+        self.app._work_event = Mock()
+        self.app._record_task_change = Mock()
+        self.app._schedule_task_sync = Mock()
+        self.app.window = SimpleNamespace(event=Mock())
+        self.app._acknowledgements = SimpleNamespace(next=lambda: "Listo")
+
+        self.app._flow_complete("Enviar informe")
+
+        self.app._schedule_task_sync.assert_called_once()
+        self.assertIn("ya quedó completada en AURA", self.app._messages[-1][1])
 
     def test_skills_listing_uses_the_aura_registry(self):
         text, spoken = self.app._run_aura_command(
@@ -131,6 +593,31 @@ class AuraCommandTests(unittest.TestCase):
             self.app._open_confirmation("Visual Studio Code"),
             "Por supuesto, señor, abriendo Visual Studio Code.")
 
+    def test_liked_songs_bypass_generic_search(self):
+        self.app._play_liked_songs = Mock()
+        self.app._play_music("me gusta", kind="liked_songs")
+        self.app._play_liked_songs.assert_called_once_with()
+
+    def test_cancel_action_clears_stale_choices_without_replaying(self):
+        self.app._handle_assist_command = Mock(return_value=False)
+        self.app._task_options = [SimpleNamespace(title="pendiente antigua")]
+        self.app._pending_spotify = [{"name": "playlist antigua"}]
+
+        self.app._execute(router.Command("cancel_action"))
+
+        self.assertEqual(self.app._task_options, [])
+        self.assertEqual(self.app._pending_spotify, [])
+        self.assertEqual(
+            self.app._messages[-1][1], "Entendido. No haré otra acción.")
+
+    def test_spotify_client_launch_uses_the_supported_application_alias(self):
+        self.app.apps = SimpleNamespace(launch=Mock())
+
+        with patch("aura.app.spotaut.find_spotify_hwnd", return_value=None):
+            self.assertTrue(self.app._launch_spotify_client())
+
+        self.app.apps.launch.assert_called_once_with("spotify")
+
     def test_integration_sync_reports_success_to_callers(self):
         self.app.settings = FakeSettings()
         self.app.integration_sync = SimpleNamespace(
@@ -141,6 +628,37 @@ class AuraCommandTests(unittest.TestCase):
         self.app._sync_failures = 0
 
         self.assertTrue(self.app._sync_integrations(quiet=True))
+
+    def test_partial_integration_sync_is_reported_as_warning_not_failure(self):
+        self.app.settings = FakeSettings()
+        self.app.integration_sync = SimpleNamespace(
+            sync=Mock(return_value=(
+                "Sincronizacion parcial: 2 importadas. Aviso: una tarea "
+                "necesita revisión.")))
+        notify_watched = Mock()
+        self.app.proactive = SimpleNamespace(notify_watched=notify_watched)
+        self.app._proactive_kick = lambda: None
+        self.app._sync_failures = 0
+
+        self.assertTrue(self.app._sync_integrations(quiet=True))
+
+        self.assertEqual(self.app.db.audits[-1][0], "sync_partial")
+        notify_watched.assert_not_called()
+
+    def test_background_sync_does_not_queue_duplicate_cycles(self):
+        self.app._background_sync_lock = threading.Lock()
+        sync_once = Mock()
+        self.app._sync_integrations = sync_once
+
+        self.app._background_sync_lock.acquire()
+        try:
+            self.app._background_integration_sync()
+        finally:
+            self.app._background_sync_lock.release()
+        sync_once.assert_not_called()
+
+        self.app._background_integration_sync()
+        sync_once.assert_called_once_with(quiet=True)
 
     def test_integration_sync_reports_failure_to_callers(self):
         self.app.settings = FakeSettings()
@@ -303,6 +821,67 @@ class AuraCommandTests(unittest.TestCase):
         self.assertIn("todavía no la ejecuté", message)
         self.assertIn("Cola autónoma: 1 en espera", message)
 
+    def test_system_diagnostics_reports_local_status_without_network_probes(self):
+        from aura import router
+
+        self.app.settings = FakeSettings({
+            "voice_input_mode": "wake_word",
+            "tts_engine": "edge",
+        })
+        self.app.hotkey_worker = SimpleNamespace(
+            registered_ok=True, combo="Ctrl+Alt+J")
+        self.app._wake_word_ready = True
+        self.app.brain = SimpleNamespace(
+            llm=SimpleNamespace(has_brain=lambda: True))
+        self.app.db.query_one = lambda query: (1,)
+        self.app.autonomous_work_queue = SimpleNamespace(
+            status_summary=lambda: "Cola autónoma: pausada.")
+        self.app._messages = []
+
+        self.assertTrue(self.app._handle_assist_command(
+            router.route("revisa Aura"), voice=True))
+
+        _, message, options = self.app._messages[-1]
+        self.assertIn("Atajo principal: Ctrl+Alt+J está registrado", message)
+        self.assertIn("La activación local está escuchando", message)
+        self.assertIn("Cerebro IA: Hay un proveedor configurado", message)
+        self.assertIn("No capturé audio ni hice llamadas externas", message)
+        self.assertEqual(options["speak"], True)
+        self.assertIn("No probé micrófono ni conexión externa",
+                      options["say_text"])
+
+    def test_system_diagnostics_surfaces_missing_voice_and_provider_setup(self):
+        from aura import router
+
+        self.app.settings = FakeSettings({
+            "voice_input_mode": "push_to_talk",
+            "push_to_talk_enabled": True,
+            "tts_engine": "edge",
+        })
+        self.app.hotkey_worker = SimpleNamespace(
+            registered_ok=False, combo="Ctrl+Alt+J")
+        self.app.voice_hotkey_worker = SimpleNamespace(
+            registered_ok=False, combo="Ctrl+Alt+K")
+        self.app.stt = SimpleNamespace(
+            backend="groq", available=lambda: False,
+            init_error=lambda: "No hay micrófono.")
+        self.app.secrets = SimpleNamespace(get_key=lambda provider: None)
+        self.app.brain = SimpleNamespace(
+            llm=SimpleNamespace(has_brain=lambda: False))
+        self.app.db.query_one = lambda query: (1,)
+        self.app.autonomous_work_queue = None
+        self.app._messages = []
+
+        self.assertTrue(self.app._handle_assist_command(
+            router.route("diagnóstico de Aura")))
+
+        message = self.app._messages[-1][1]
+        self.assertIn("no está registrado", message)
+        self.assertIn("No hay micrófono", message)
+        self.assertIn("Falta la clave Groq", message)
+        self.assertIn("No hay un proveedor de IA configurado", message)
+        self.assertNotIn("no detectaron problemas", message)
+
     def test_queue_skill_uses_the_registered_skill_and_keeps_user_json(self):
         from unittest.mock import Mock
         from aura import router
@@ -319,6 +898,68 @@ class AuraCommandTests(unittest.TestCase):
             "knowledge_search", {"query": "mis notas"},
             priority=0, repeat_seconds=None)
         self.assertIn("#7", self.app._messages[-1][1])
+
+    def test_routine_preview_does_not_save_and_create_reports_safe_schedule(self):
+        from unittest.mock import Mock
+
+        preview = SimpleNamespace(
+            name="revisa equipo", skill_id="system_info",
+            skill_name="Información del sistema",
+            action_summary="Información del sistema · argumentos {}",
+            repeat_seconds=86400, network_domains=())
+        job = SimpleNamespace(job_id=42)
+        queue = SimpleNamespace(
+            preview_routine=Mock(return_value=preview),
+            create_routine=Mock(return_value=job))
+        self.app.autonomous_work_queue = queue
+
+        command = router.route(
+            'previsualiza rutina "revisa equipo" cada 1 día '
+            'usa skill system_info con {}')
+        self.assertTrue(self.app._handle_assist_command(command))
+        queue.create_routine.assert_not_called()
+        self.assertIn("sin guardar ni ejecutar", self.app._messages[-1][1])
+
+        command = router.route(
+            'crea rutina "revisa equipo" cada 1 día '
+            'usa skill system_info con {}')
+        self.assertTrue(self.app._handle_assist_command(command))
+        queue.create_routine.assert_called_once_with(
+            "revisa equipo", "system_info", {}, 86400)
+        self.assertIn("Rutina #42", self.app._messages[-1][1])
+        self.assertIn("AUSENTE-TRABAJANDO", self.app._messages[-1][1])
+
+    def test_routine_list_and_controls_dispatch_to_queue(self):
+        from unittest.mock import Mock
+
+        job = SimpleNamespace(
+            job_id=4, routine_name="revisa equipo", repeat_seconds=3600,
+            skill_id="system_info", status="queued")
+        queue = SimpleNamespace(
+            list_routines=Mock(return_value=[job]),
+            pause_routine=Mock(return_value=job),
+            resume_routine=Mock(return_value=job),
+            delete_routine=Mock(return_value=job))
+        self.app.autonomous_work_queue = queue
+
+        self.assertTrue(self.app._handle_assist_command(
+            router.route("mis rutinas")))
+        self.assertIn("revisa equipo", self.app._messages[-1][1])
+
+        for phrase, method in (
+                ("pausa rutina 4", "pause_routine"),
+                ("reanuda rutina 4", "resume_routine"),
+                ("elimina rutina 4", "delete_routine")):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(self.app._handle_assist_command(
+                    router.route(phrase)))
+                getattr(queue, method).assert_called_once_with(4)
+                getattr(queue, method).reset_mock()
+
+        self.assertTrue(self.app._handle_assist_command(
+            router.route("elimina rutina 4"), voice=True))
+        queue.delete_routine.assert_not_called()
+        self.assertIn("confirmación escrita", self.app._messages[-1][1])
 
     def test_queue_risky_job_displays_the_exact_approval_action(self):
         from unittest.mock import Mock
@@ -541,7 +1182,7 @@ class PendingConfirmationTests(unittest.TestCase):
         from types import SimpleNamespace
 
         self.app.brain = type("B", (), {
-            "secret_command": lambda *a: SimpleNamespace(
+            "secret_command": lambda *a, **_kwargs: SimpleNamespace(
                 handled=False, thread_needed=False, message=""),
             "remember": lambda *a: None})()
         self.app.narrator = None
@@ -550,6 +1191,7 @@ class PendingConfirmationTests(unittest.TestCase):
         self.app._typing_until = 0.0
         self.app.SETTINGS_COMMANDS = frozenset()
         self.app._pending_spotify = []
+        self.app._pending_spotify_delete = None
         self.app._pending_dup = None
         self.app._pending_power = None
         self.app._awaiting_notion_page = False
@@ -579,6 +1221,31 @@ class PendingConfirmationTests(unittest.TestCase):
         self.app.handle_user_text("qué carpetas tengo", voice=False)
         self.assertIsNone(self.app._pending_aura_confirm)
         self.assertEqual(self.app._messages[0][0], "user")
+
+    def test_factual_question_uses_research_before_normal_chat(self):
+        from types import SimpleNamespace
+
+        self.app._pending_aura_confirm = None
+        self.app.updater.command = lambda *_args: SimpleNamespace(
+            handled=False, thread_needed=False)
+        with patch("aura.app.threading.Thread") as thread:
+            self.app.handle_user_text("¿Qué es SQLite?")
+
+        thread.assert_called_once()
+        self.assertEqual(thread.call_args.kwargs["target"], self.app._research)
+        self.assertEqual(thread.call_args.kwargs["args"], ("¿Qué es SQLite?",))
+
+    def test_casual_question_does_not_trigger_automatic_research(self):
+        from types import SimpleNamespace
+
+        self.app._pending_aura_confirm = None
+        self.app.updater.command = lambda *_args: SimpleNamespace(
+            handled=False, thread_needed=False)
+        with patch("aura.app.threading.Thread") as thread:
+            self.app.handle_user_text("¿Cómo estás?")
+
+        thread.assert_called_once()
+        self.assertNotEqual(thread.call_args.kwargs["target"], self.app._research)
 
 
 if __name__ == "__main__":

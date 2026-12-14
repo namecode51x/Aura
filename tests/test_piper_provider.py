@@ -1,9 +1,12 @@
 """Pruebas del proveedor Piper local (sin modelo pesado cargado)."""
 
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
 
 from aura import tts_provider
 from aura.tts_provider import (PiperProvider,
@@ -37,7 +40,11 @@ class SanitizeConfigTests(unittest.TestCase):
             original = {'phoneme_type': 'PhonemeType.ESPEAK',
                         'audio': {'sample_rate': 22050}}
             path.write_text(json.dumps(original), encoding="utf-8")
-            sanitize_piper_config(str(path))
+            piper_module = ModuleType("piper")
+            piper_module.PhonemeType = SimpleNamespace(
+                ESPEAK=SimpleNamespace(value="espeak"))
+            with patch.dict(sys.modules, {"piper": piper_module}):
+                sanitize_piper_config(str(path))
             fixed = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(fixed["phoneme_type"], "espeak")
             backup = path.with_suffix(path.suffix + ".orig")

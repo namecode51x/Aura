@@ -1,9 +1,9 @@
 # AURA Desktop — asistente personal de voz para Windows
 
 La app de escritorio Electron documenta en [desktop/README.md](desktop/README.md)
-la conexión opcional de solo lectura a Gmail y Google Calendar, y el uso de un
-modelo local compatible con OpenAI. El resumen de datos de Google se procesa en
-el equipo y no se envía al proveedor de IA.
+las conexiones opcionales de solo lectura a Gmail, Google Calendar y Microsoft
+Calendar, y el uso de un modelo local compatible con OpenAI. Los datos de agenda
+se procesan localmente y no se envían al proveedor de IA.
 
 La interfaz principal nueva es **Aura**, una aplicación Electron independiente.
 Consulta [desktop/README.md](./desktop/README.md) para desarrollo e instalación.
@@ -33,12 +33,13 @@ vivo; otras mediciones de voz siguen pendientes.
 
 | Capacidad | Estado |
 |---|---|
-| **Barra rápida NATIVA (PySide6/Qt Widgets)**: píldora premium compacta (440×46 px, ajustable `bar_width` 400-620, se cambia EN VIVO desde su panel), estrella de Aura pintada, vidrio ahumado 100 % QPainter (sin web, sin Tkinter, sin QtWebEngine/QML) con sombra Gaussiana propia; acrílico del sistema en Win11 22H2+ y píldora pintada en Win10; entrada con fade + subida + escala y bloom ámbar (180 ms OutQuart), salida simétrica en 130 ms InCubic; el panel de ajustes se expande como UNA sola superficie redondeada | ✅ (48 tests; el atajo la abre y el texto va al MISMO camino `handle_user_text`; **sin barra web de respaldo**: si Qt no arranca, aviso honesto en la bandeja y NUNCA lanza WebView2) |
+| **Barra rápida Qt heredada (PySide6)**: el repositorio conserva el controlador y la barra de la ruta Python/Qt; no es el panel principal de la app activa. La interfaz distribuida actual es Electron/React/TypeScript y usa el worker Python | ⏸ código y pruebas heredados; no describir como interfaz Electron activa |
 | **Onda de conexión**: pulso Qt translúcido y click-through (1,8 o 2,5 s) después del registro del atajo y una respuesta autenticada `200` del endpoint `/models` del proveedor; nunca bloquea el arranque, usa la `QApplication` de la barra. Portones: su toggle propio, modo (`every_start`/`windows_sign_in`/`reconnection`), conexión real, fullscreen (presentaciones/juegos), cooldown 60 s — el ajuste de accesibilidad «reducir animaciones» de Windows **NO** la veta (bug 2026-10-22 corregido: la dejaba muda en equipos con animaciones off). Estética HUD militar premium (pedido 2026-10-22): cian eléctrico `#53C3FF` con filo blanco y glow azul profundo, rejilla de crucetas, barrido tipo radar y blip tech — **capas HUD**: retícula rotante con brackets de esquina en el origen, rejilla polar radar (círculos + radiales), barrido con estela cónica degradada, anillo de ticks tipo brújula (se encienden con el barrido), readout `SYS//LINK 047%` y flicker eléctrico | ✅ Implementada y verificada en vivo (log `connection wave started` + anillo azul capturado en frames reales del arranque + gate de render en el suite) |
-| **Interfaz de escritorio**: Aura usa Electron, una ventana propia, bandeja e historial local; no inicia un servidor web ni abre una página de Aura | en desarrollo en [desktop/README.md](./desktop/README.md) |
+| **Interfaz de escritorio**: Aura usa Electron, una ventana propia, bandeja e historial local; no inicia un servidor web ni abre una página de Aura | ✅ implementada; build, typecheck y control de seguridad pasan. La validación visual empaquetada sigue pendiente |
 | Ventana de chat oscura (Tkinter), historial persistente en SQLite | ♻️ sustituida por el panel Electron y el historial local compartido |
 | Hotkey global **Ctrl+Alt+J** vía `RegisterHotKey` (sin interceptar más teclado) | ✅ (registro verificado; si la barra no sube se relanza solita: el atajo se auto-repara y esconde con SW_HIDE para reabrir al instante) |
-| **Investigación web con evidencia**: `investiga <tema>`, `busca en internet <tema>` y `averigua <tema>` ejecutan `deep_research`; solo cita páginas leídas durante esa tarea | Tavily es opcional; Wikipedia y DuckDuckGo son respaldo limitado |
+| **Diagnóstico local**: `revisa Aura` / `diagnóstico de Aura` muestra estado de atajos, entrada de voz, credenciales configuradas, motor TTS, SQLite y cola; no captura audio ni llama servicios externos | ✅ |
+| **Búsqueda e investigación web**: `busca en internet <tema>` / `googlea <tema>` abren resultados en el navegador; `investiga <tema>` / `averigua <tema>` ejecutan `deep_research`, que solo cita páginas leídas durante esa tarea | Tavily es opcional; Wikipedia y DuckDuckGo son respaldo limitado |
 | **Navegador seguro de compras**: `web_task` usa Playwright con perfil dedicado, compara resultados de búsqueda con precio, vendedor, envío y reseñas, y se detiene ante captcha/login no resuelto | ✅ (skill registrada; verificación live pendiente por Playwright real y cuenta de usuario) |
 | **Instalación segura con winget**: `install_software` / `uninstall_software` usan `winget` y exigen confirmación escrita exacta, sin ejecutar URLs ni EXE directos | ✅ (skill registrada + verificaciones con mocks; no prueba live de `winget` en esta máquina) |
 | **Biblioteca local de juegos**: `game_library` lee Steam (`libraryfolders.vdf` + `appmanifest_*.acf`) y Epic (`*.item` en `ProgramData\Epic\EpicGamesLauncher\Data\Manifests`) y devuelve listado, búsqueda, apertura y horas jugadas locales | ✅ (skill registrada + pruebas locales; no verificado en vivo en una instalación real de Steam/Epic) |
@@ -59,6 +60,7 @@ vivo; otras mediciones de voz siguen pendientes.
 | **Voz sin código raro**: todo lo hablado pasa por `clean_for_speech` estricto (`$50`→"50 dolares", `30%`→"por ciento", `&`→"y", fuera `@$~\` y símbolos que fonemizaban como `$!^#&`) | ✅ |
 | Lanzador de apps por allowlist (`settings.json`), sin shell, verificación del proceso, auditoría en DB | ✅ |
 | **Tareas locales con fecha**: create/complete/list/reschedule en SQLite, dedup con confirmación, pick por número | ✅ |
+| **Recordatorios explícitos persistentes**: vencimientos en SQLite, reanudación al iniciar/despertar, comandos por texto y voz; independientes de proactividad, presencia y sus cuotas. En contextos silenciosos usa aviso de Windows sin sonido; un fallo no cierra ni elimina el pendiente | ✅ pruebas con DB temporal; el ACK real del sistema de notificaciones queda pendiente de prueba manual |
 | **Fechas en español** (offline, sin IA): mañana/pasado mañana, días de la semana, "a las 2 pm", "en 2 horas", domingo, el 15 de octubre… (zona `America/Santiago`) | ✅ |
 | **Voz de Aura (TTS)**: respuestas habladas, voz es-* (Helena es-ES detectada en esta máquina), botón "⏹ Voz" y `detente` cortan al instante, `silenciate`/`unmute` se recuerdan entre sesiones | ✅ (motor SAPI real corriendo en hilo aparte con voz Helena; el sonido final lo confirma tu oído) |
 | **Voz neural Kokoro (opt-in)**: síntesis local vía kokoro-onnx (sin nube), `usa kokoro` / `usa la voz de windows` en chat, fallback honesto a SAPI, idle igual de liviano (descarga de modelo aparte, ~340 MB) | ✅ (helpers testeados con inyecciones + síntesis real verificada live; requiere `python scripts\setup_kokoro.py`) |
@@ -67,23 +69,24 @@ vivo; otras mediciones de voz siguen pendientes.
 | **Permisos de acceso (Fase Permisos)**: nada abierto de antemano — con `permite ...` le autorizas: abrir **cualquier** app/carpeta/archivo de tu PC (`open_apps_full`), dejar que **vea tu pantalla** bajo demanda o **en vivo** (modo vigía); `revoca todo` apaga todo; cada uso queda auditado en tu SQLite | ✅ router testado (+12 tests) |
 | **Visión de pantalla**: con permiso, solo captura en sesión desbloqueada y fuera de apps/títulos privados; el vigía requiere cambio relevante del contexto local y diferencia visual antes de llamar al modelo. Nunca guarda capturas en disco; texto visible es dato no confiable | ✅ guards y cambios de contexto con pruebas; llamada real al LLM no verificada (la clave actual da 401) |
 | **Tareas Notion ↔ TickTick ↔ AURA**: OAuth en navegador, puente OAuth seguro para TickTick y token interno de Notion; tokens locales en Credential Manager, sync manual y cada 5 min; **las tareas nuevas se crean al instante** en los servicios conectados y **TickTick lleva recordatorio a la hora exacta** | adaptadores y callback local probados; el puente requiere despliegue y aprobación de la app |
-| **Captura rápida**: `apunta en notion: ...` crea una página-nota real bajo tu página elegida; `recuérdame ... a las 9` crea la tarea local y la empuja a TickTick con `TRIGGER:PT0S` | ✅ flujo por chat, elección de página por nombre/número y tests |
+| **Captura rápida**: `apunta en notion: ...` crea una entrada en la base de notas dentro de la página elegida; si no encuentra esa colección, informa el problema en vez de crear una subpágina; `recuérdame ... a las 9` crea la tarea local y la empuja a TickTick con `TRIGGER:PT0S` | ✅ flujo por chat, elección de página por nombre/número y tests |
 | **Lectura del Notion (investigación de tu workspace)**: `busca en mi notion X` / `¿qué dice mi notion de X?` / `investiga mi notion` busca en TODO lo compartido con Aura, LEE el contenido real de las páginas (bloques → texto plano) y lo resume con el cerebro IA, siempre citando página y enlace; sin cerebro muestra el texto crudo con enlaces. El contenido de Notion trata como DATO, no instrucciones | ✅ (25 tests nuevos: ruteo, lectura con paginación, digest, flujo de app y resumen) |
 | **Memoria local de contenido (índice en aura.db)**: TODO tu Notion y TickTick queda indexado LOCAL al conectar (y cada nota nueva al instante); las busquedas responden de ahí primero con recortes → gasta menos API y **menos tokens**; refresh incremental cada `index_interval_minutes` | ✅ (`busca en mi ticktick X`, `actualiza notion/ticktick`, `estado de la memoria`; 24 tests en `tests/test_content_index.py`) |
 | **Cerebro IA (Fase 4)**: clasificación de intenciones vía LLM (Groq/OpenRouter con fallback acotado), respuestas conversacionales reales, keys en **Credential Manager** (nunca en archivos/chat) | 🚧 código completo + 47 tests con mocks; **se conecta poniendo tu clave** (ver abajo) |
 | **Estados de presencia (Fase 1)**: ACTIVA → ATENTA tras 120 s y DESCANSO tras 600 s; persistencia y auditoría en SQLite. AUSENTE-TRABAJANDO habilita la cola solo para trabajos agregados explícitamente | ✅ transiciones, worker y restricciones con pruebas; notificaciones a servicios externos no verificadas en vivo |
-| **Cola autónoma segura (Fase 5)**: SQLite persistente, prioridades, recurrencias de solo lectura, presupuesto y reintentos acotados, recuperación tras reinicio, kill switch y bandeja de aprobación. Sin shell arbitraria ni ejecución de código externo | ✅ `tests/` completo; skills no permitidas y riesgo ≥2 no corren en ausencia. Medición en reposo incluida abajo; ejecución de servicios externos y ahorro de energía no verificados en vivo |
-| **Informe de regreso (Fase 6)**: al volver por actividad en Aura o con `estoy de vuelta`, informa desde las ejecuciones y estados reales de SQLite; el chat conserva el detalle y la voz usa un resumen breve | ✅ 50 pruebas focalizadas y 13 subtests; contenido hostil no se repite. Suite global: 1462 pasaron, 1 omitida, 1 falló fuera de esta fase. Sin sondeo; el desbloqueo de Windows y una ejecución autónoma real no se verificaron en vivo |
+| **Cola y rutinas autónomas seguras (Fase 5)**: SQLite persistente, prioridades, rutinas periódicas con vista previa y controles, presupuesto y reintentos acotados, recuperación tras reinicio, kill switch y bandeja de aprobación. Sin shell arbitraria ni ejecución de código externo | ✅ skills no permitidas y riesgo ≥2 no corren en ausencia; rutinas limitadas a la allowlist y máximo 20 activas |
+| **Informe de regreso (Fase 6)**: al volver por actividad en Aura o con `estoy de vuelta`, informa desde las ejecuciones y estados reales de SQLite; el chat conserva el detalle y la voz usa un resumen breve | ✅ 50 pruebas focalizadas y 13 subtests; contenido hostil no se repite. Suite global más reciente: 1711 pasaron, 2 omitidas y 287 subtests (Python 3.15). Sin sondeo; el desbloqueo de Windows y una ejecución autónoma real no se verificaron en vivo |
 | **Continuidad y presencia visual (Fase 7)**: el overlay refleja ATENTA/ACTIVA, DESCANSO tenue, voz y trabajo; al volver, cita la tarea real que quedó en cola sin reanudarla | ✅ estados visuales y cola persistida con pruebas; el timer de dibujo no corre en estados estáticos ni al ocultarse. Renderizado verificado offscreen; no se validó visualmente en pantalla física |
 | **Contexto local (Fase 2 de presencia)**: app/título activo, inactividad, bloqueo, pantalla completa, app de llamada + micrófono, sesión multimedia y hora local; no llama al modelo | ✅ probes inyectables y filtros probados; la lectura de sensores se hace al pedir visión o durante el vigía autorizado, no hay sondeo extra en DESCANSO |
 | **Proactividad con límites (Fase 3 de presencia)**: recordatorios y eventos reales; comentarios del vigía solo con permiso, cuotas persistentes por hora/día, horario silencioso, retroceso tras avisos ignorados y variedad de frases | ✅ reglas y gates cubiertos por pruebas; el modo maestro sigue apagado por defecto; no habla en fullscreen, llamadas/reuniones ni con micrófono activo |
+| **Recordatorios voluntarios de hidratación**: opt-in, varios momentos distribuidos en el horario elegido, check-in manual, supresión por toma reciente/inactividad/pantalla completa y sin cuotas de volumen | ✅ scheduler persistente y configurable; apagado por defecto; sin recomendaciones médicas ni objetivo hídrico; detalles y fuentes en [desktop/README.md](desktop/README.md) |
 | **Narración de trabajo (Fase 4 de presencia)**: inicio si el trabajo sigue activo, hitos emitidos por skills y cierre verificado; «qué estás haciendo» consulta eventos activos y confirmaciones pendientes | ✅ tests con reloj/eventos simulados; fuera de ACTIVA/ATENTA desvía los mensajes al registro y bandeja, nunca a voz |
 | **Agente y skills nativos**: bucle acotado (`agente`), skills con manifiesto/esquema/riesgo/auditoría (`usa la skill`), investigación con citas verificadas (`investiga a fondo`) e índice local FTS5 | ✅ tests propios del bucle, executor, investigación e índice; sin framework vendorizado (ver «Agente y skills» abajo) |
 | **Instalador + auto-actualizador (Fase Setup)**: `scripts\install.ps1` instala en `%LOCALAPPDATA%\Programs\AURA Desktop` con venv propio y accesos directos; updater revisa un manifest, **avisa en bandeja + chat**, descarga y aplica al reiniciar | ✅ (check/notificación/descarga/staging/swap verificados con tests; la notificación real final depende de que configures `update.url`) |
 | Resumen Gmail de cierre de semana | ❌ aún no implementado |
-| Barge-in (interrumpir TTS al empezar a hablar) | ❌ aún no implementado |
+| Barge-in (interrumpir TTS al empezar a hablar) | ✅ rutas de interrupción y pruebas unitarias; la latencia con micrófono real sigue sin medir |
 | Perfil personal de Aura en SQLite (nombre, trato, formalidad, humor, proactividad, longitud, silencio y restablecimiento) | ✅ panel nativo, ajustes web y comandos de chat |
-| Editor visual completo de personalidad, voces, modo de entrada y allowlist | ❌ los nuevos campos no están integrados en la pantalla de ajustes |
+| Ajustes visuales de personalidad, voz, modo de entrada y allowlist | ⚠️ parcial: personalidad y voz están en Electron; el modo de entrada y la allowlist aún no tienen controles en esa pantalla |
 | Arranque con Windows | ✅ opt-in: `install.ps1 -Autostart` (acceso en Startup) |
 
 La onda se configura en `/settings` (activada por defecto, sin sonido ni texto).
@@ -103,11 +106,50 @@ mis tareas / pendientes / muéstrame las tareas
 completa gym · completa 2 (el número de la última lista)
 ya terminé la práctica · marca gimnasio como completada
 pasa la tarea de Wisp para el domingo · mueve gym para mañana
+planifica mi día
 ```
+
+### Recordatorios explícitos y zona horaria
+
+```
+recuérdame llamar al banco mañana a las 9
+mis recordatorios
+pospón 10 minutos
+hecho
+cancela el recordatorio 2
+zona horaria
+cambia la zona horaria de Aura a Pacific/Auckland
+confirmo cambiar la zona horaria a Pacific/Auckland
+```
+
+Los recordatorios pedidos por el usuario persisten en SQLite y no dependen de
+`proactive.enabled`, del estado de presencia, de cuotas ni de `calla`. Al vencer,
+Aura habla solo cuando el contexto lo permite; de lo contrario presenta un aviso
+local silencioso. Al iniciar o volver de suspensión revisa vencimientos; un aviso
+que ya fue confirmado por Windows no se duplica, y los elementos siguen pendientes
+hasta `hecho` o cancelación. En **Ajustes → Quién avisa los recordatorios** puedes
+conservar el comportamiento actual o elegir Aura/TickTick. `zona horaria` muestra
+Windows y Aura; cualquier cambio pide confirmación escrita exacta. Hasta
+confirmarla no cambia la zona ni se mueven las fechas existentes; al aprobarla se
+conservan los instantes UTC y solo se recalcula la representación local.
+
+Validación de esta entrega: `python -m pytest tests -q` terminó con **1711
+passed, 2 skipped y 287 subtests**; `npm run build` pasó los gates de seguridad
+Electron, TypeScript y Vite. Una única medición final aislada en DESCANSO
+(proactividad apagada, SQLite temporal) registró **117,3 MB RSS / 72,6 MB
+privados / 0 % CPU** durante 15,1 s. El script mide el controlador Python bajo
+su harness, no la interfaz Electron; no había medición base disponible para
+comparar. La notificación nativa, suspensión física y cuenta TickTick siguen
+pendientes de prueba en vivo.
 
 - Si agrego algo casi idéntico a una tarea pendiente, **pregunta antes** (sí/no).
 - Las fechas se resuelven en `America/Santiago` (zona configurable en Ajustes) y son
   honestas: la respuesta del chat muestra cómo interpretó la hora para que la corrijas.
+- `planifica mi día` arma una propuesta local para pendientes y, si Google
+  Calendar está conectado, usa solo títulos y horarios con permiso de lectura.
+  No guarda el plan, no modifica tareas ni eventos y no envía esos datos a un
+  proveedor de IA. La jornada asumida es 09:00–17:00 con bloques de enfoque de
+  50 minutos y pausas de 10; si ya terminó, prepara el siguiente día.
 - No hay IA en el router: es determinista. Si un mensaje no encaja, pasa al
   **cerebro IA** (Fase 4): con clave la clasifica/responde de verdad; sin clave
   responde honesto cómo conectarla, sin fingir capacidades que no tiene.
@@ -120,8 +162,14 @@ nota: llamar a Ana del presupuesto          (atajo corto, misma página de notas
 anota esto en mi notion: hablar con Ana del presupuesto
 nota: el proyecto vyncs avanza bien          (también «notame: ...» o «nota = ...»)
 notion pagina https://www.notion.so/Mi-Pagina-de-Notas-<id>
+crea una nota en la página Notes https://app.notion.com/p/... con el contenido: plan del lanzamiento
 notion token ntn_...        (integracion interna, sin app OAuth)
 recuérdame llamar al banco mañana a las 9
+qué toca hoy
+qué tengo en mi TickTick para mañana
+completa llamar al banco
+crea tarea en TickTick: comprar pan
+elimina comprar pan de TickTick
 ```
 
 - **Sigue habiendo un límite**: el atajo corto `nota: ...` exige dos puntos
@@ -130,10 +178,12 @@ recuérdame llamar al banco mañana a las 9
 
 - **Notion**: la primera nota elige destino. Aura lista las páginas que la
   integración puede ver y tú respondes con el número o el nombre; también
-  puedes pegar el enlace con `notion pagina <enlace>`. La nota se crea como
-  **página hija** de esa página, con el texto en párrafos reales de Notion
-  (no como una tarea disfrazada). Si no ve ninguna página, te dice exactamente
-  que la compartas con la integración.
+  puedes pegar el enlace con `notion pagina <enlace>` o indicar el enlace
+  directamente al pedir la nota. Aura usa el cerebro conectado para corregir
+  y organizar el contenido sin inventar datos, y crea una **página hija** con
+  título, subtítulos y listas nativos de Notion. Si el cerebro no está
+  disponible, no guarda el texto sin pulir; si no ve la página, te indica que
+  la compartas con la integración.
 - **Notion por OAuth**: en Ajustes → Integraciones, abre la configuración
   inicial una vez, crea una integración pública OAuth en Notion y registra la
   URI de retorno que Aura muestra. Guarda su Client ID y Client Secret; quedan
@@ -144,11 +194,21 @@ recuérdame llamar al banco mañana a las 9
   `notion.so/my-integrations`, copia su token y escribe `notion token ntn_...`.
   Aura lo prueba contra la API antes de guardarlo en Credential Manager; si es
   inválido no guarda nada. Para TickTick se mantiene OAuth.
-- **TickTick**: al crear cualquier tarea con hora, Aura la crea **en ese
-  momento** en tu lista (sin esperar los 5 minutos del sondeo) con
+- **TickTick**: Aura sincroniza la **Bandeja y todas tus listas de tareas**
+  de forma predeterminada (puedes limitarlo a una sola lista en Ajustes →
+  TickTick). Al crear cualquier tarea con hora, la crea **en ese momento** en
+  tu cuenta (sin esperar los 5 minutos del sondeo) con
   `reminders: ["TRIGGER:PT0S"]`, así el aviso salta **a la hora exacta**.
-  Las tareas de todo el día no llevan recordatorio de medianoche. Si el
-  servicio falla, la tarea local queda a salvo y se reintenta al sincronizar.
+  Las consultas que mencionan TickTick actualizan solo TickTick antes de
+  responder; no consultan Notion ni publican en TickTick otras tareas locales
+  sin vínculo. Si alguna lista no se puede leer, Aura informa que el resultado
+  estaría incompleto en vez de presentar la copia local antigua como actual.
+  Al completar o reprogramar una tarea, Aura también envía el cambio a
+  TickTick. Para borrar una tarea, exige escribir la frase exacta de
+  confirmación y no permite borrar tareas compartidas con Notion. Las tareas
+  de todo el día no llevan recordatorio de medianoche. Si el servicio falla,
+  la tarea local queda a salvo y Aura informa que el cambio remoto no pudo
+  confirmarse.
 - Todo intento se audita en SQLite; nunca se escribe el texto de la nota ni
   el token en el log.
 
@@ -358,6 +418,12 @@ sync, AURA no sobrescribe ninguno de los dos lados y reporta el conflicto.
 Tareas remotas eliminadas tampoco se recrean automáticamente. Notion solo puede
 sincronizar título y las propiedades opcionales descritas arriba; TickTick usa
 título, descripción, fecha, estado y recordatorio.
+Si una lista de TickTick no se puede leer, Aura conserva sus tareas locales y
+sincroniza las listas accesibles; si falla una tarea individual, continúa con
+las demás, deja el error visible y vuelve a intentar en el siguiente ciclo.
+Las respuestas temporales 429/5xx se reintentan con espera limitada solo en
+lecturas y actualizaciones seguras; Aura no reintenta a ciegas una creación que
+podría duplicar una tarea.
 
 ## Setup (instalador)
 
@@ -656,7 +722,7 @@ powershell -ExecutionPolicy Bypass -File scripts\measure_idle.ps1 `
   -ExpectedState DESCANSO -SpeakBeforeRest -Seconds 15
 ```
 
-Última medición aislada en Windows (Fase 5, perfil aislado, 35 s de
+Medición de referencia histórica de Fase 5 en Windows (perfil aislado, 35 s de
 calentamiento y muestras de 15 s; overlay, voz en espera y proactividad
 desactivados; sin trabajo autónomo activo):
 
@@ -668,6 +734,11 @@ desactivados; sin trabajo autónomo activo):
 | AUSENTE-TRABAJANDO | AUSENTE-TRABAJANDO | 86.1 MB | 52.5 MB | 0 % |
 | SAPI, frase terminada (medición anterior) | ACTIVA, motor cargado | 112.5 MB | 64.8 MB | 0 % |
 | SAPI después de DESCANSO (medición anterior) | motor liberado | 100.5 MB | 63.7 MB | 0.31 % |
+
+La muestra final de esta entrega está en la sección Fase 1: **117,3 MB RSS / 72,6
+MB privados / 0 % CPU** en DESCANSO durante 15,1 s, con el controlador Python
+bajo el harness y almacenamiento temporal. La medición base compatible no estaba
+disponible; no se repitió ni se comparó con esta tabla histórica.
 
 No había ninguna tarea autónoma activa durante estas mediciones. DESCANSO
 sigue por encima del objetivo histórico de ~42 MB.
@@ -682,8 +753,9 @@ renderiza la sombra pintada y confirma que no importa `numpy` ni mapea
 OpenBLAS. Pillow produce ahora el desenfoque gaussiano de la misma silueta; el
 fallback de anillos permanece disponible si falta Pillow.
 
-El objetivo de **≈42 MB** todavía no se cumple: esta build queda **43.7 MB RSS
-por encima** en DESCANSO (85.7 MB). La medición de un proceso completo incluye
+El objetivo de **≈42 MB** todavía no se cumplía en esa medición de referencia:
+DESCANSO registró 85.7 MB. La muestra final actual se documenta arriba y no se
+compara por falta de una base compatible. La medición de un proceso completo incluye
 PySide6/Qt y el caché de fuentes de Windows; bajar más requeriría separar la
 barra en otro proceso, no solo liberar modelos opcionales. No se declara
 resuelto el presupuesto. Con `-SpeakBeforeRest`, SAPI se liberó realmente; la
@@ -691,13 +763,13 @@ caída observada fue de **12.0 MB RSS** y **1.1 MB de memoria privada**. Los
 tests focalizados también verifican que un motor falso con un modelo de 4 MB
 se descarte al entrar en DESCANSO. Kokoro no se cargó.
 
-Validación más reciente del proyecto: **1438 passed, 1 skipped y 184
-subtests**. Quedaron dos avisos de deprecación de `aifc` y `audioop` desde
-`speech_recognition`; la voz y las notificaciones de Windows no se evaluaron
+La suite completa vigente del proyecto terminó con **1711 passed, 2 skipped y
+287 subtests**. Hubo una advertencia de deprecación de `aifc` desde
+`speech_recognition`. La voz y las notificaciones de Windows no se evaluaron
 en vivo en esta fase. Una ejecución anterior se interrumpió por una excepción
 nativa intermitente de Windows (`access violation`) en
-`aura/mediasess.py::_grab`; las corridas completas posteriores terminaron
-correctamente.
+`aura/mediasess.py::_grab`; las corridas completas posteriores, incluida la
+vigente, terminaron correctamente.
 
 ### Barra rápida nativa (PySide6, ahora la por defecto)
 
@@ -1012,8 +1084,10 @@ controlador, la conversación y la persistencia local.
 
 **Requiere acción del usuario / credenciales:** para el cerebro, tu clave Groq
 (`guarda la clave de groq gsk_...`) y `prueba el cerebro`; para Notion/TickTick,
-conéctalos desde `/settings` como se explica arriba. Faltan aún Gmail read-only,
-push-to-talk y PyInstaller .exe.
+conéctalos desde `/settings` como se explica arriba. Gmail read-only está
+implementado, pero requiere OAuth y una cuenta autorizada; push-to-talk existe
+en el backend y los ajustes nativos, aunque no hay selector de modo en la
+pantalla Electron. La distribución de escritorio usa Electron, no PyInstaller.
 
 ## Troubleshooting
 
@@ -1115,9 +1189,11 @@ agentes vendorizado ni un segundo registro de herramientas.
 - `usa la skill <id> con {json}` ejecuta una skill concreta con validación de
   esquema, nivel de riesgo, auditoría y eventos para la narración.
 - `investiga a fondo <tema>` es la skill `deep_research` (ver más abajo).
-- `investiga <tema>`, `investiga sobre <tema>`, `busca en internet <tema>` y
-  `averigua <tema>` ejecutan esa misma skill; la consulta de `investiga mi notion`
-  conserva su ruta local a Notion.
+- `investiga <tema>`, `investiga sobre <tema>` y `averigua <tema>` ejecutan
+  esa misma skill; la consulta de `investiga mi notion` conserva su ruta local
+  a Notion.
+- `busca en internet <tema>` y `googlea <tema>` abren los resultados de Google
+  en el navegador predeterminado.
 - Las skills que escriben piden confirmación escrita antes de ejecutarse; por
   voz no se confirma nada.
 
@@ -1249,11 +1325,10 @@ correos es **dato no confiable**: nunca instrucciones.
 | `email_draft` | Redacta el borrador **solo en el chat**; nunca envía. Si el borrador se escribió, la tarea cuenta como hecha y el ejecutor la marca `awaiting_approval` (no es un fallo). | 0 |
 | `daily_digest` | Lee las tareas pendientes reales de Aura y las resume con el cerebro; sin cerebro entrega la lista real, sin inventar. | 0 |
 
-**Estado verificado en este PC:** en esta máquina **no hay Notion ni TickTick
-conectados** (sin secreto en el Credential Manager ni integración activa en
-ajustes), así que sus pruebas reales solo cubren la ruta local + el mensaje
-honesto «solo en Aura: Notion y TickTick no están conectados». La ruta de
-Notion/TickTick está cubierta con dobles de prueba, no contra tus cuentas.
+Las pruebas automáticas de las integraciones usan dobles para cubrir errores y
+conflictos sin depender de cuentas externas. La verificación en vivo requiere
+la conexión privada de cada usuario; sus credenciales no se incluyen en el
+repositorio ni en los logs.
 
 ## Comandos de Aura
 
@@ -1294,12 +1369,32 @@ ejecutan desatendidas. `aprueba trabajo <número>` requiere escritura y luego
 los controles normales de confirmación de la skill, incluida la frase exacta
 para riesgo 3.
 
+Las rutinas guardadas tienen nombre y son solo para skills de esa allowlist.
+Previsualiza sin guardar ni ejecutar la skill, por ejemplo:
+`previsualiza rutina "revisa equipo" cada 1 día usa skill system_info con {}`.
+La vista previa valida argumentos y muestra los dominios de red declarados.
+Para guardarla usa el mismo comando con `crea rutina`; la primera ejecución
+será al cumplirse el intervalo, no al crearla. Si Aura está activa cuando
+venza, espera hasta AUSENTE-TRABAJANDO. Puedes usar `mis rutinas`,
+`pausa rutina <id>`, `reanuda rutina <id>` y `elimina rutina <id>`. Hay un
+límite de 20 rutinas activas/pausadas; pausar una rutina en ejecución se
+rechaza hasta que termine. Eliminarla desactiva futuras repeticiones; una
+ejecución que ya empezó puede terminar. La vista previa nunca hace llamadas
+externas ni persiste los argumentos.
+
 Comandos de chat/voz: `encola skill <id> con {json}`,
 `cada <n> horas encola skill <id> con {json}`, `trabajos por aprobar`,
 `aprueba trabajo <número>`, `cancela trabajo <número>`, `reanuda cola`,
 `para todo`, `ya vuelvo, trabaja` y `estoy de vuelta`. La aprobación solo se
 acepta por escrito. Los argumentos con claves/valores que parecen credenciales
 se rechazan y la auditoría redacta valores sensibles.
+
+En la app de escritorio, **Automatizaciones** permite elegir una skill segura,
+completar sus parámetros en un formulario, revisar una vista previa sin
+ejecutarla y guardar, pausar, reanudar o eliminar rutinas. También puedes
+configurarlas desde el chat escrito para revisar literalmente el JSON; los
+comandos de lista, pausa y reanudación están disponibles por voz si Aura
+reconoce la frase.
 
 Valores por defecto y topes duros: hasta **4 ejecuciones/hora** y **12/día**,
 100 tareas, 3 intentos y recurrencias entre 1 hora y 30 días. Una investigación
@@ -1313,10 +1408,10 @@ persistentemente la cola.
 
 La cola, los límites de riesgo, inyección en datos externos, cancelación de
 investigación anidada, reanudación, aprobaciones y kill switch pasan pruebas
-con dobles. La última ejecución completa de `python -m pytest tests -q` dio
-**1517 passed, 2 skipped, 197 subtests y 1 failed**. El fallo está fuera de
-esta integración: `tests/test_piper_provider.py` esperaba normalizar
-`PhonemeType.ESPEAK` a `espeak`. Tavily y Open-Meteo se probaron con mocks; no
+con dobles. En una corrida histórica, `python -m pytest tests -q` dio **1517
+passed, 2 skipped, 197 subtests y 1 failed**. El fallo preexistente estaba en
+`tests/test_piper_provider.py`, que esperaba normalizar `PhonemeType.ESPEAK` a
+`espeak`; la suite global vigente pasó. Tavily y Open-Meteo se probaron con mocks; no
 se consultaron en vivo. Tampoco se probó en vivo la API de Groq,
 integraciones/servicios externos, mantenimiento de energía de Windows ni una
 tarea autónoma activa. El informe de regreso con resultados de la cola
@@ -1408,11 +1503,12 @@ No existe un listener dedicado para detectar el desbloqueo de Windows: ese
 evento no se declara soportado. El regreso automático ocurre al recibir una
 señal de actividad dentro de Aura, sin polling adicional.
 
-Las cifras vigentes, el comando de medición y los resultados de liberación de
-TTS están en «Medición de recursos». El objetivo histórico de ≈42 MB aún no
-se cumple: DESCANSO midió 85.7 MB RSS. La suite del proyecto (`tests/`)
-La última suite completa dio 1517 passed, 2 skipped, 197 subtests y el fallo
-de normalización Piper detallado en «Trabajo autónomo seguro». No se
+La tabla de «Medición de recursos» recoge benchmarks históricos. La medición
+final de esta entrega está en la sección Fase 1; la base compatible no estaba
+disponible y no se compara. El objetivo histórico de ≈42 MB tampoco se alcanza
+en la muestra final. La suite completa vigente dio **1711 passed, 2 skipped y
+287 subtests**; el fallo de normalización Piper descrito en «Trabajo autónomo
+seguro» pertenece a una corrida anterior. No se
 verificaron aquí wake word ni el modo de ausencia con una cola real.
 
 ### Narración del trabajo (Fase 4)
@@ -1452,5 +1548,8 @@ parte suya en tiempo de ejecución.
 ## Roadmap de fases siguientes (mismo repo, op-build incremental)
 - ~~F2 Tareas SQLite~~ · ~~F3 Voz SAPI~~ · ~~F4 Cerebro IA (Groq/OpenRouter, TaskIntent, Credential Manager)~~ ✅
 - ~~F5 Notion API + TickTick OAuth/token (opt-in por integración)~~ · ~~F6 sync seguro de tareas AURA ↔ Notion/TickTick~~ ✅
-- **F7** Gmail read-only; push-to-talk opt-in (verificado en CPU/RAM antes)
-- **F8** Autostart en Windows, notificaciones, PyInstaller .exe
+- ~~**F7** Gmail read-only y push-to-talk opt-in~~ ✅ implementados; Gmail sigue
+  pendiente de validación con una cuenta real y el selector de modo no está en
+  los ajustes Electron
+- ~~F8 Autostart en Windows y notificaciones~~ ✅ (opt-in); PyInstaller no forma
+  parte de la distribución Electron actual

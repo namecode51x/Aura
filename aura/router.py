@@ -53,15 +53,27 @@ _OPEN = re.compile(
 # La web NO es una app de la allowlist: cae en open_site (LLM nombra el
 # dominio y la app lo confirma vivo; sin cerebro, busqueda de Google).
 _OPEN_SITE_PHRASE = re.compile(
-    r"^(?:abre|abrime|abri|open|entra(?:\s+a)?)\s+(?:me\s+)?"
+    r"^(?:abre(?:me)?|abrime|abri(?:me)?|open|entra(?:\s+a)?)\s+(?:me\s+)?"
     r"(?:la\s+|el\s+|mi\s+|al\s+|una\s+)?"
     r"(?:pagina|paginas|web|sitio|portal)"
     r"(?:\s+web)?(?:\s+oficial)?\s+"
-    r"(?:de\s+(?:la|los|las)|del|de)\s+(?P<name>.+)$")
+    r"(?:(?:de\s+(?:la|los|las)|del|de)\s+)?(?P<name>.+)$")
+_OPEN_SITE_SUFFIX = re.compile(
+    r"^(?:abre(?:me)?|abrime|abri(?:me)?|open)\s+(?:me\s+)?"
+    r"(?P<name>.+?)\s+(?:la\s+)?(?:pagina|paginas|web|sitio|portal)"
+    r"(?:\s+web)?(?:\s+oficial)?[?.!]*$")
 
 # Un token con PUNTO y TLD ("youtube.com") es un sitio, nunca un alias de app.
 _DOMAIN_HINT_RE = re.compile(
     r"^[a-z0-9][a-z0-9._-]*\.[a-z]{2,}$", re.IGNORECASE)
+
+_OPEN_BROWSER_SITE = re.compile(
+    r"^(?:(?:quiero\s+que|puedes|podrias|me\s+gustaria\s+que)\s+)?"
+    r"(?:abre|abres|abras|abrir|abreme|abrime|open)\s+"
+    r"(?P<name>.+?)\s+en\s+(?:el\s+)?(?:navegador|browser)[?.!]*$")
+_CANCEL_ONLY = re.compile(
+    r"^(?:no(?:[,.]?\s+no)?|nono|nope|no[,.]?\s+gracias|"
+    r"mejor\s+no)\s*[?.!]*$")
 
 _LIST_STARTS = ("muestra", "muestrame", "ensename", "dime",
                 "ver", "lista", "listame")
@@ -74,7 +86,57 @@ _LIST_SOLO = {
     "show pending tasks", "ver pendientes",
 }
 _LIST_ARTICLE = re.compile(r"^(?:las?|los|el|mis|mi)\s+")
-
+_TASK_LIST_DAY = re.compile(
+    r"^(?:que\s+)?"
+    r"(?:(?:me\s+)?toca|tenemos|tengo(?:\s+que\s+hacer)?|hay|debo\s+hacer)"
+    r"(?:\s+(?:en\s+(?:mi\s+)?ticktick|por\s+hacer|para\s+hacer|tareas?|pendientes?))*"
+    r"\s+(?:(?:para|de)\s+)?(?P<day>hoy|manana|pasado\s+manana)"
+    r"(?:\s+(?:o|y)\s+manana)?"
+    r"(?:\s+(?:en|de)\s+(?:mi\s+)?ticktick)?[?.!]*$")
+_TASKS_DAY = re.compile(
+    r"^(?:"
+    r"(?:que\s+)?(?:tareas?|pendientes?)\s+(?:tenemos|tengo|hay|tocan)\s+"
+    r"(?:para\s+|de\s+)?"
+    r"|(?:mis?\s+)?(?:tareas?|pendientes?)"
+    r"(?:\s+(?:de|para))?\s+"
+    r")(?P<day>hoy|manana|pasado\s+manana)"
+    r"(?:\s+(?:o|y)\s+manana)?"
+    r"(?:\s+(?:en|de)\s+(?:mi\s+)?ticktick)?[?.!]*$")
+_TASK_QUERY_PREFIX = re.compile(
+    r"^(?:(?:oye|mira|a\s+ver|aver|por\s+favor|porfa|"
+    r"dime|revisa(?:me)?|(?:le\s+)?pregunto|"
+    r"(?:le\s+)?pregunta(?:me)?)\s+)+")
+_HYDRATION_ENABLE = re.compile(
+    r"^(?:activa(?:r)?|enciende|inicia)\s+(?:los\s+)?"
+    r"(?:recordatorios?\s+(?:de\s+)?(?:agua|hidratacion)|hidratacion)"
+    r"(?:\s+(?:por\s+favor|para\s+mi))?[?.!]*$")
+_HYDRATION_DISABLE = re.compile(
+    r"^(?:desactiva(?:r)?|apaga|pausa|deten)\s+(?:los\s+)?"
+    r"(?:recordatorios?\s+(?:de\s+)?(?:agua|hidratacion)|hidratacion)"
+    r"(?:\s+(?:por\s+favor|por\s+hoy))?[?.!]*$")
+_HYDRATION_INTAKE = re.compile(
+    r"^(?:(?:acabo\s+de\s+(?:tomar|beber))|"
+    r"(?:(?:ya\s+)?(?:tome|bebi|he\s+tomado|he\s+bebido))|"
+    r"registra\s+que\s+(?:tome|bebi))\s+"
+    r"(?:(?:un\s+)?vaso\s+de\s+)?agua[?.!]*$")
+_HYDRATION_STATUS = re.compile(
+    r"^(?:estado\s+de\s+(?:mi\s+)?hidratacion|"
+    r"como\s+va\s+mi\s+hidratacion|"
+    r"cuanta\s+agua\s+(?:he\s+)?(?:tomado|bebido)\s+hoy|"
+    r"mis\s+recordatorios\s+de\s+agua)[?.!]*$")
+_HYDRATION_SCHEDULE = re.compile(
+    r"^(?:ajusta|configura|cambia)\s+(?:mi\s+)?"
+    r"(?:horario\s+de\s+hidratacion|horario\s+de\s+agua)\s+"
+    r"(?:de\s+)?(?P<wake>(?:[01]\d|2[0-3]):[0-5]\d)\s+"
+    r"(?:a|hasta)\s+(?P<sleep>(?:[01]\d|2[0-3]):[0-5]\d)[?.!]*$")
+_HYDRATION_INTERVAL = re.compile(
+    r"^(?:configura|cambia|pon|ajusta)?\s*(?:mis?\s+)?"
+    r"(?:avisos?\s+de\s+)?(?:agua|hidratacion)\s+"
+    r"(?:cada\s+)?(?P<amount>\d{1,3})\s*"
+    r"(?P<unit>minutos?|mins?|horas?|hrs?)[?.!]*$")
+_HYDRATION_PAUSE = re.compile(
+    r"^(?:pausa|pospon(?:me)?)\s+(?:los\s+)?(?:avisos?\s+de\s+)?"
+    r"(?:agua|hidratacion)(?:\s+(?:por\s+)?dos\s+horas?)?[?.!]*$")
 _SYNCH = re.compile(r"^(?:sincroniz(?:a|ame|ar)(?:\s+ahora)?|sync(?:\s+now)?)$")
 
 _MUTE = re.compile(
@@ -90,6 +152,15 @@ _HOW_GOING = re.compile(
     r"^(?:como\s+vas(?:\s+con\s+eso)?|como\s+va(?:\s+eso)?|"
     r"en\s+que\s+vas|que\s+tal\s+va(?:\s+eso)?|como\s+va\s+la\s+tarea|"
     r"que\s+estas\s+haciendo|en\s+que\s+andas|status)\s*[.?!]*\s*$")
+_SYSTEM_DIAGNOSTICS = re.compile(
+    r"^(?:(?:revisa(?:r)?|checa(?:r)?|comprueba|verifica)\s+"
+    r"(?:el\s+estado\s+de\s+)?aura|"
+    r"(?:haz|realiza)\s+(?:un\s+)?diagnostico\s+(?:de\s+)?aura|"
+    r"diagnostico\s+(?:de\s+)?aura|"
+    r"(?:revisa|comprueba)\s+si\s+aura\s+funciona)\s*[.?!]*$")
+_DAY_PLAN = re.compile(
+    r"^(?:planifica(?:r)?|organiza(?:r)?|arma(?:r)?)\s+"
+    r"(?:(?:mi|el)\s+)?(?:dia|jornada)(?:\s+de\s+hoy)?[?.!]*$")
 # No molestar: "no me molestes (por una hora / hoy)".
 _DND = re.compile(
     r"^(?:no\s+me\s+molestes|modo\s+no\s+molestar|no\s+molestar)"
@@ -126,6 +197,23 @@ _PRESENCE_AWAY = re.compile(
     r"^(?:ya\s+vuelvo\s*,?\s*trabaja)\s*[.?!]*$")
 _PRESENCE_RETURN = re.compile(
     r"^(?:estoy\s+de\s+vuelta|ya\s+volvi|volvi)\s*[.?!]*$")
+_ROUTINE_SPEC = re.compile(
+    r"^(?P<action>crea|crear|previsualiza|simula)\s+(?:la\s+)?rutina\s+"
+    r"\"(?P<name>[^\"\r\n]{1,60})\"\s+cada\s+(?P<repeat>\d{1,5})\s*"
+    r"(?P<unit>horas?|hs?|d[ií]as?|d)\s+(?:usa|usando)\s+skill\s+"
+    r"(?P<skill>[a-z][a-z0-9_]{1,63})\s+(?:con\s+)?(?P<arguments>\{.*\})$",
+    re.IGNORECASE)
+_ROUTINE_LIST = re.compile(
+    r"^(?:mis\s+)?rutinas\s*[.?!]*$", re.IGNORECASE)
+_ROUTINE_PAUSE = re.compile(
+    r"^(?:pausa|pausar)\s+(?:la\s+)?rutina\s+#?(?P<id>\d+)[.?!]*$",
+    re.IGNORECASE)
+_ROUTINE_RESUME = re.compile(
+    r"^(?:reanuda|reanudar)\s+(?:la\s+)?rutina\s+#?(?P<id>\d+)[.?!]*$",
+    re.IGNORECASE)
+_ROUTINE_DELETE = re.compile(
+    r"^(?:elimina|eliminar|borra|borrar|cancela|cancelar)\s+"
+    r"(?:la\s+)?rutina\s+#?(?P<id>\d+)[.?!]*$", re.IGNORECASE)
 _QUEUE_SKILL = re.compile(
     r"^(?:(?:cada|repite\s+cada)\s+(?P<repeat>\d{1,5})\s*"
     r"(?P<unit>minutos?|mins?|horas?|hs?|dias?|d)\s+)?"
@@ -398,8 +486,10 @@ _FOLDER_RE = re.compile(
 
 # busqueda web directa -> abre el navegador con la busqueda --------------------
 _WEBSEARCH = re.compile(
-    r"^(?:busc(?:a|ame)\b|googlea(?:me)?\b)\s+"
-    r"(?P<q>.+?)\s*(?:en\s+(?:google|la\s+web|internet(?:\s+en\s+linea)?))?"
+    r"^(?:busc(?:a|ame)\s+(?:en\s+(?:google|internet|la\s+web)\s+)?"
+    r"|googlea(?:me)?\s+|search\s+(?:the\s+)?(?:web|internet)\s+)"
+    r"(?:sobre\s+|acerca\s+de\s+)?(?P<q>.+?)"
+    r"\s*(?:en\s+(?:google|la\s+web|internet(?:\s+en\s+linea)?))?"
     r"\s*\??$")
 
 # frases que NO son busqueda web aunque empiecen con "busca"
@@ -574,7 +664,7 @@ _TIMER = re.compile(
     r"(?P<unit>segundos?|mins?|minutos?|hrs?|horas?)"
     r"(?:\s+(?:(?:para|que)\s+)?(?P<title>.+))?\s*\??$")
 _TIMER_CANCEL = re.compile(
-    r"^(?:cancela(?:r)?\s+(?:el\s+)?(?:temporizador|timer|alarma)|"
+    r"^(?:cancela(?:r)?\s+(?:el\s+)?(?:temporizador|timer)|"
     r"cancela(?:r)?\s+(?:mi\s+)?temporizador)\s*\??$")
 _REMINDER_LIST = re.compile(
     r"^(?:mis\s+recordatorios|lista(?:me)?\s+(?:mis\s+)?recordatorios)\s*[?.!]*$")
@@ -590,10 +680,24 @@ _TIMEZONE_STATUS = re.compile(
 _TIMEZONE_SET = re.compile(
     r"^cambia(?:r)?\s+(?:la\s+)?zona(?:\s+horaria)?\s+"
     r"(?:de\s+aura\s+)?a\s+(?P<zone>[a-z0-9_./+-]+)\s*[?.!]*$")
+_TIMEZONE_CONFIRM = re.compile(
+    r"^confirmo\s+cambiar\s+la\s+zona\s+horaria\s+a\s+"
+    r"(?P<zone>[a-z0-9_./+-]+)\s*[?.!]*$")
 _ALARM = re.compile(
-    r"^(?:pon(?:me)?\s+)?(?:una\s+)?alarma\s+(?:a\s+las?\s+)?"
-    r"(?P<time>\d{1,2}(?::\d{2})?\s*(?:am|pm)?)"
-    r"(?:\s+(?:para|que)\s+(?P<title>.+))?\s*\??$")
+    r"^(?:(?:pon(?:me)?|crea|programa)\s+)?(?:una\s+)?alarma\s+"
+    r"(?:(?P<repeat_before>diaria|todos\s+los\s+d[ií]as|cada\s+"
+    r"(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)"
+    r"(?:\s+y\s+(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo))*)\s+)?"
+    r"(?:a\s+las?\s+)?(?P<time>\d{1,2}(?::\d{2})?\s*(?:am|pm)?)"
+    r"(?:\s+(?P<repeat_after>diaria|todos\s+los\s+d[ií]as|cada\s+"
+    r"(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)"
+    r"(?:\s+y\s+(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo))*))?"
+    r"(?:\s+(?:para|que\s+diga)\s+(?P<title>.+))?\s*\??$")
+_ALARM_LIST = re.compile(
+    r"^(?:mis\s+alarmas|lista(?:me)?\s+(?:mis\s+)?alarmas)\s*[?.!]*$")
+_ALARM_ACTION = re.compile(
+    r"^(?P<verb>apaga|deten|pospon|borra|elimina|cancela|activa|desactiva)\s+"
+    r"(?:la\s+)?alarma(?:\s+#?(?P<number>\d+))?\s*[?.!]*$")
 
 
 def _duration_seconds(amount: str, unit: str) -> int:
@@ -624,10 +728,8 @@ def _clock_delay(text: str) -> int:
 
 # -- investigar (cerebro con busqueda web si el modelo la trae) ---------------
 _RESEARCH = re.compile(
-    r"^(?:investig(?:a|ame|ueme|ar|ue)|google(?:a|ame|ar)"
-    r"|averigu(?:a|ame|ar)"
-    r"|busc(?:a|ame)\s+en\s+internet"
-    r"|search\s+(?:the\s+)?(?:web|internet)|inform(?:a|ame)\s+(?:en\s+internet\s+)?)"
+    r"^(?:investig(?:a|ame|ueme|ar|ue)|averigu(?:a|ame|ar)"
+    r"|inform(?:a|ame)\s+(?:en\s+internet\s+)?)"
     r"\s+(?:en\s+(?:internet|la\s+web)\s+)?(?:sobre\s+|acerca\s+de\s+|de\s+)?"
     r"(?P<topic>.+?)\s*\??$")
 
@@ -658,13 +760,27 @@ _NOTE_TO_PAGE = re.compile(
     r"me\s+gustaria(?:\s+que)?\s+|quisiera(?:\s+que)?\s+|"
     r"puedes\s+|podrias\s+|por\s+favor\s+)?"
     r"(?:agreg\w*|cre\w*|anad\w*|escrib\w*|apunt\w*|anot\w*|"
-    r"guard\w*)\s+(?:me\s+)?(?:una\s+)?(?:nueva\s+)?"
+    r"guard\w*)\s+(?:me\s+)?(?:(?:una|la|mi|esa|esta)\s+)?(?:nueva\s+)?"
     r"(?:nota|apunte|anotacion|entrada)\s+"
     r"(?:en|a|para)\s+(?:mi\s+|el\s+|la\s+)?"
     r"(?P<target>notion|libro\s+universal|libro|"
     r"cuaderno\s+de\s+notas|cuaderno)"
     r"(?:\s*(?:[:=,]\s*|\s+)"
-    r"(?:que\s+(?:diga|incluya|ponga)\s+)?(?P<body>.+))?$")
+    r"(?:que\s+(?:diga|incluya|ponga)\s+|"
+    r"con(?:\s+el\s+(?:contenido|texto))?\s*[:=,]?\s+)?(?P<body>.+))?$")
+_NOTE_TO_PAGE_URL = re.compile(
+    r"^(?:(?:quiero|necesito)(?:\s+que)?\s+|"
+    r"me\s+gustaria(?:\s+que)?\s+|quisiera(?:\s+que)?\s+|"
+    r"puedes\s+|podrias\s+|por\s+favor\s+)?"
+    r"(?:cre\w*|agreg\w*|anad\w*|escrib\w*|apunt\w*|anot\w*|guard\w*)"
+    r"\s+(?:me\s+)?(?:(?:una|la|mi|esa|esta)\s+)?(?:nueva\s+)?"
+    r"(?:nota|apunte|anotacion|entrada)\s+(?:en|a|para)\s+"
+    r"(?:la\s+)?(?:pagina|page)\s+"
+    r"(?:(?:[\w-]+(?:\s+[\w-]+){0,2})\s+)?"
+    r"(?P<target>https?://(?:(?:www|app)\.)?notion\.(?:so|com)/\S+)"
+    r"(?:\s*(?:[:=,]\s*|\s+)"
+    r"(?:(?:que\s+(?:diga|incluya|ponga)|"
+    r"con(?:\s+el\s+(?:contenido|texto))?|sobre)\s*[:=,]?\s+)?(?P<body>.+))?$")
 # atajo corto: "nota: X" / "notame: X" / "nota = X". EXIGE dos puntos (o un
 # igual) para no comerse frases ajenas como "nota 3" o "la nota es 90",
 # que se quedan como tareas en el camino de siempre.
@@ -758,6 +874,13 @@ _CREATE = re.compile(
 _CREATE_SUFFIX = re.compile(
     r"\s+(?:a|en)\s+(?:(?:mis?|la|los|el)\s+)?"
     r"(?:lista\s+de\s+)?tareas?\s*$")
+_CREATE_TICKTICK_PREFIX = re.compile(
+    r"^(?:(?:en|a)\s+(?:mi\s+)?ticktick\s*[:,]?\s*|"
+    r"(?:una?\s+)?tarea\s+(?:para\s+)?)", re.IGNORECASE)
+_CREATE_TICKTICK_DESTINATION = re.compile(
+    r"\s+(?:a|en)\s+(?:mi\s+)?ticktick\s*$", re.IGNORECASE)
+_TICKTICK_SUFFIX = re.compile(
+    r"\s+(?:de|en)\s+(?:mi\s+)?ticktick\s*$", re.IGNORECASE)
 
 # -- complete task ----------------------------------------------------------------------
 _COMPLETE = re.compile(
@@ -771,6 +894,10 @@ _COMPLETE = re.compile(
     r"|done\s+with\s+(?P<c7>.+)$"
     r"|marca\s+(?P<c8>.+?)\s+como\s+(?:completad[oa]s?|hecha|lista|"
     r"terminad[oa])$)")
+_DELETE_TICKTICK = re.compile(
+    r"^(?:borra(?:me)?|elimina(?:me)?|quita|delete|remove)\s+"
+    r"(?:(?:la|una)\s+)?(?:tarea(?:\s+de)?\s+)?"
+    r"(?P<target>.+?)\s+(?:de|en)\s+(?:mi\s+)?ticktick[?.!]*$")
 
 # -- reschedule ----------------------------------------------------------------------------
 _RESCHED = re.compile(
@@ -875,8 +1002,31 @@ def _is_list_intent(view: str) -> bool:
     head, _, rest = view.partition(" ")
     if head in _LIST_STARTS:
         rest = _LIST_ARTICLE.sub("", rest)
+        if any(keyword in rest for keyword in _LIST_KEYWORDS):
+            return True
+    list_view = re.sub(
+        r"\s+(?:de|en)\s+(?:mi\s+)?ticktick[?.!]*$", "", view).strip()
+    head, _, rest = list_view.partition(" ")
+    if head in _LIST_STARTS:
+        rest = _LIST_ARTICLE.sub("", rest)
         return any(keyword in rest for keyword in _LIST_KEYWORDS)
-    return view in _LIST_SOLO
+    return list_view in _LIST_SOLO
+
+
+def _task_list_day(view: str) -> str | None:
+    """Fecha solicitada al listar tareas, o None si no es una consulta de día."""
+    query = _TASK_QUERY_PREFIX.sub("", view).strip()
+    match = _TASK_LIST_DAY.match(query) or _TASKS_DAY.match(query)
+    if not match:
+        return None
+    day = match.group("day")
+    if day == "hoy" and re.search(r"\b(?:o|y)\s+manana\b", query):
+        return "today_tomorrow"
+    return {
+        "hoy": "today",
+        "manana": "tomorrow",
+        "pasado manana": "day_after_tomorrow",
+    }[day]
 
 
 def _files_extract(match: re.Match, raw: str, view: str) -> dict:
@@ -1002,6 +1152,28 @@ def route(text: str) -> Optional[Command]:
     view = ascii_light(raw)
     if not view:
         return None
+    if _CANCEL_ONLY.match(view):
+        return Command("cancel_action")
+
+    if _HYDRATION_ENABLE.match(view):
+        return Command("hydration_enable")
+    if _HYDRATION_DISABLE.match(view):
+        return Command("hydration_disable")
+    if _HYDRATION_INTAKE.match(view):
+        return Command("hydration_intake")
+    if _HYDRATION_STATUS.match(view):
+        return Command("hydration_status")
+    if (hydration_schedule := _HYDRATION_SCHEDULE.match(view)):
+        return Command("hydration_schedule", slots={
+            "wake_time": hydration_schedule.group("wake"),
+            "sleep_time": hydration_schedule.group("sleep"),
+        })
+    if _HYDRATION_PAUSE.match(view):
+        return Command("hydration_pause")
+    if (hydration_interval := _HYDRATION_INTERVAL.match(view)):
+        amount = int(hydration_interval.group("amount"))
+        interval = amount * (60 if hydration_interval.group("unit").startswith(("hora", "hr")) else 1)
+        return Command("hydration_interval", slots={"interval_minutes": interval})
 
     if _HELP.match(view):
         return Command("help")
@@ -1016,6 +1188,9 @@ def route(text: str) -> Optional[Command]:
             "minutes": max(1, min(1_440, amount * multiplier // 60))})
     if (reminder_cancel := _REMINDER_CANCEL.match(view)):
         return Command("reminder_cancel", arg=reminder_cancel.group("number"))
+    if (timezone_confirm := _TIMEZONE_CONFIRM.match(view)):
+        return Command("timezone_confirm", arg=_extract(
+            timezone_confirm, raw, view, "zone"))
     if _TIMEZONE_STATUS.match(view):
         return Command("timezone_status")
     if (timezone_set := _TIMEZONE_SET.match(view)):
@@ -1034,6 +1209,10 @@ def route(text: str) -> Optional[Command]:
         return Command("greet")
 
     # -- narracion + voz proactiva (comandos explicitos) --------------------
+    if _DAY_PLAN.match(view) or re.match(r"^plan\s+my\s+day[?.!]*$", view):
+        return Command("day_plan")
+    if _SYSTEM_DIAGNOSTICS.match(view):
+        return Command("system_diagnostics")
     if _HOW_GOING.match(view):
         return Command("work_status")
     if _PROACTIVE_TEST.match(view):
@@ -1058,6 +1237,29 @@ def route(text: str) -> Optional[Command]:
         return Command("presence_away")
     if _PRESENCE_RETURN.match(view):
         return Command("presence_return")
+    routine_spec = _ROUTINE_SPEC.match(raw)
+    if routine_spec:
+        repeat = int(routine_spec.group("repeat"))
+        unit = ascii_light(routine_spec.group("unit"))
+        multiplier = (86400 if unit in ("dia", "dias", "d") else 3600)
+        action = routine_spec.group("action").casefold()
+        return Command(
+            "routine_preview" if action in ("previsualiza", "simula")
+            else "routine_create",
+            arg=routine_spec.group("skill"),
+            slots={
+                "name": routine_spec.group("name").strip(),
+                "arguments_json": routine_spec.group("arguments"),
+                "repeat_seconds": repeat * multiplier,
+            })
+    if _ROUTINE_LIST.match(view):
+        return Command("routine_list")
+    if (routine_pause := _ROUTINE_PAUSE.match(view)):
+        return Command("routine_pause", arg=routine_pause.group("id"))
+    if (routine_resume := _ROUTINE_RESUME.match(view)):
+        return Command("routine_resume", arg=routine_resume.group("id"))
+    if (routine_delete := _ROUTINE_DELETE.match(view)):
+        return Command("routine_delete", arg=routine_delete.group("id"))
     queue_match = _QUEUE_SKILL.match(raw)
     if queue_match:
         repeat = queue_match.group("repeat")
@@ -1166,16 +1368,36 @@ def route(text: str) -> Optional[Command]:
         return Command("power_off", slots={"delay_seconds":
                                            max(30, min(delay, 2_592_000))})
 
+    if _ALARM_LIST.match(view):
+        return Command("alarm_list")
+    alarm_action = _ALARM_ACTION.match(view)
+    if alarm_action:
+        verb = alarm_action.group("verb")
+        intent = ("alarm_snooze" if verb == "pospon" else
+                  "alarm_delete" if verb in {"borra", "elimina", "cancela"} else
+                  "alarm_enable" if verb == "activa" else
+                  "alarm_disable" if verb == "desactiva" else "alarm_stop")
+        return Command(intent, slots={"number": int(alarm_action.group("number"))
+                                      if alarm_action.group("number") else None})
     timer_cancel = _TIMER_CANCEL.match(view)
     if timer_cancel:
         return Command("timer_cancel")
     alarm_match = _ALARM.match(view)
     if alarm_match:
         when = "a las " + alarm_match.group("time")
-        title = _extract(alarm_match, raw, view, "title").strip(" ?.!,")
-        return Command("timer_set", arg=title,
+        title = _extract(alarm_match, raw, view, "title").strip(" ?.,!")
+        repeat = (alarm_match.group("repeat_before") or
+                  alarm_match.group("repeat_after") or "")
+        day_names = re.findall(
+            r"lunes|martes|miercoles|jueves|viernes|sabado|domingo",
+            ascii_light(repeat))
+        day_map = {"lunes": 0, "martes": 1, "miercoles": 2,
+                   "jueves": 3, "viernes": 4, "sabado": 5, "domingo": 6}
+        days = list(range(7)) if "diaria" in repeat or "todos" in repeat else sorted(
+            {day_map[name] for name in day_names})
+        return Command("alarm_create", arg=title or "Alarma",
                        slots={"delay_seconds": _clock_delay(when),
-                              "title": title})
+                              "title": title, "days": days})
     timer_match = _TIMER.match(view)
     if timer_match:
         delay = _duration_seconds(timer_match.group("amount"),
@@ -1217,6 +1439,14 @@ def route(text: str) -> Optional[Command]:
         return Command("now_playing")
 
     # -- musica CONCRETA: 'pon blinding lights', 'ponme la playlist x' -----
+    if (re.search(r"\b(?:abre|abrir|abreme|abrime|inicia|iniciar|"
+                  r"reproduce|reproducir|pon|ponme|escucha|escuchar)\b", view)
+            and re.search(r"\b(?:me\s+gusta|liked(?:\s+songs?)?|"
+                          r"mis?\s+favorit\w*|guardad\w*)\b", view)
+            and not _FAVORITES_ADD.match(view)
+            and not _FAVORITES_REMOVE.match(view)):
+        return Command("play_music", arg="me gusta",
+                       slots={"kind": "liked_songs"})
     music_probe = _play_music_probe(view)
     if music_probe:
         music_q, music_kind = music_probe
@@ -1243,9 +1473,20 @@ def route(text: str) -> Optional[Command]:
     if _INDEX_STATUS.match(view):
         return Command("index_status")
 
+    task_day = _task_list_day(view)
+    if task_day:
+        return Command("list_tasks", slots={
+            "day": task_day,
+            "service": "ticktick",
+        })
+
     # busca X en (mi) notion/ticktick / que dice mi notion de X: primero
     # que las demas busquedas, y solo si no es orden de ESCRITURA.
-    if "notion" in view or "ticktick" in view:
+    is_ticktick_task_command = bool(
+        _is_list_intent(view) or _CREATE.match(view) or _COMPLETE.match(view)
+        or _DELETE_TICKTICK.match(view) or _RESCHED.match(view))
+    if ("notion" in view or "ticktick" in view) \
+            and not is_ticktick_task_command:
         lookup = _content_lookup_probe(view)
         if lookup is not None and _NOTE_NOTION.match(view) is None \
                 and _NOTION_PAGE.match(view) is None:
@@ -1410,7 +1651,9 @@ def route(text: str) -> Optional[Command]:
                                   "root": parts.get("root", "")})
 
     if _is_list_intent(view):
-        return Command("list_tasks")
+        return Command("list_tasks", slots={
+            "service": "ticktick" if "ticktick" in view else "",
+        })
 
     # -- carpetas conocidas: 'abre descargas' antes que tratarlas como app --
     folder_m = _FOLDER_RE.match(view)
@@ -1429,6 +1672,18 @@ def route(text: str) -> Optional[Command]:
             if _SESION_TARGET.match(target):
                 return Command("power_lock")
             return Command("close_app", arg=target)
+
+    browser_site_m = _OPEN_BROWSER_SITE.match(view)
+    if browser_site_m:
+        name = _extract(browser_site_m, raw, view, "name").strip(" ?!,." )
+        if name:
+            return Command("open_site", arg=name)
+
+    site_suffix_m = _OPEN_SITE_SUFFIX.match(view)
+    if site_suffix_m:
+        name = _extract(site_suffix_m, raw, view, "name").strip(" ?!,." )
+        if name:
+            return Command("open_site", arg=name)
 
     site_phrase_m = _OPEN_SITE_PHRASE.match(view)
     if site_phrase_m:
@@ -1451,6 +1706,11 @@ def route(text: str) -> Optional[Command]:
         # open_site); los regex de abajo tampoco amarran una frase asi.
 
     # -- captura rapida: notas en Notion y destino de esas notas ------------
+    page_note_url_m = _NOTE_TO_PAGE_URL.match(view)
+    if page_note_url_m:
+        target = _extract(page_note_url_m, raw, view, "target").strip(" ?!,.")
+        body = _extract(page_note_url_m, raw, view, "body").strip(" ?!,.")
+        return Command("notion_note", arg=body, slots={"target": target})
     notion_page_m = _NOTION_PAGE.match(view)
     if notion_page_m:
         target = _extract(notion_page_m, raw, view, "target").strip(" ?!,.")
@@ -1476,24 +1736,44 @@ def route(text: str) -> Optional[Command]:
     resched_m = _RESCHED.match(view)
     if resched_m:
         target = _clean_target(_extract(resched_m, raw, view, "target"))
+        service = "ticktick" if "ticktick" in view else ""
+        if service:
+            target = _TICKTICK_SUFFIX.sub("", target)
         rawdue = _extract(resched_m, raw, view, "rawdue").strip()
         if target and rawdue:
             return Command("reschedule_task", arg=target,
-                           slots={"due_raw": rawdue})
+                           slots={"due_raw": rawdue, "service": service})
+
+    delete_m = _DELETE_TICKTICK.match(view)
+    if delete_m:
+        target = _clean_target(_extract(delete_m, raw, view, "target"))
+        if target:
+            return Command("delete_task", arg=target,
+                           slots={"service": "ticktick"})
 
     complete_m = _COMPLETE.match(view)
     if complete_m:
         group = next(g for g in complete_m.groupdict()
                      if g.startswith("c") and complete_m.group(g))
         title = _clean_target(_extract(complete_m, raw, view, group))
+        service = "ticktick" if "ticktick" in view else ""
+        if service:
+            title = _TICKTICK_SUFFIX.sub("", title)
         if title:
-            return Command("complete_task", arg=title)
+            return Command("complete_task", arg=title,
+                           slots={"service": service})
 
     create_m = _CREATE.match(view)
     if create_m:
         body = _extract(create_m, raw, view, "body").strip(" ?!,.")
         body = _CREATE_SUFFIX.sub("", body).strip(" ?!,.")
+        service = "ticktick" if "ticktick" in view else ""
+        if service:
+            body = _CREATE_TICKTICK_PREFIX.sub("", body).strip(" ?!,:.")
+            body = _CREATE_TICKTICK_DESTINATION.sub("", body).strip(
+                " ?!,:.")
         if body:
-            return Command("create_task", arg=body)
+            return Command("create_task", arg=body,
+                           slots={"service": service})
 
     return None

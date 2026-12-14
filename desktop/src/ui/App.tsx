@@ -7,6 +7,7 @@ import { Reactor } from './Reactor';
 import { MediaWidget } from './MediaWidget';
 import { SpeakingOverlay } from './SpeakingOverlay';
 import { useConversationStore } from './conversation-store';
+import { DashboardOperations } from './DashboardOperations';
 
 const ChatView = lazy(() => import('./ChatView').then((module) => ({ default: module.ChatView })));
 const LocationMap = lazy(() => import('./LocationMap').then((module) => ({ default: module.LocationMap })));
@@ -14,8 +15,10 @@ const WeatherView = lazy(() => import('./WeatherView').then((module) => ({ defau
 const SystemView = lazy(() => import('./SystemView').then((module) => ({ default: module.SystemView })));
 const SettingsView = lazy(() => import('./SettingsView').then((module) => ({ default: module.SettingsView })));
 const TasksView = lazy(() => import('./TasksView').then((module) => ({ default: module.TasksView })));
+const ScreenView = lazy(() => import('./ScreenView').then((module) => ({ default: module.ScreenView })));
+const AutomationView = lazy(() => import('./AutomationView').then((module) => ({ default: module.AutomationView })));
 
-type Section = 'inicio' | 'chat' | 'tareas' | 'mapa' | 'clima' | 'sistema' | 'configuracion' | 'personalizacion';
+type Section = 'inicio' | 'chat' | 'tareas' | 'automatizaciones' | 'pantalla' | 'mapa' | 'clima' | 'sistema' | 'configuracion' | 'personalizacion';
 
 const initialState: DesktopState = {
   microphone: 'starting',
@@ -38,6 +41,8 @@ const initialUpdateState: UpdateState = {
 };
 const initialPreferences: DesktopPreferences = {
   aiProvider: 'groq',
+  groqModel: 'openai/gpt-oss-120b',
+  openrouterModel: 'meta-llama/llama-3.3-70b-instruct',
   localModelUrl: 'http://127.0.0.1:1234/v1',
   localModel: 'local-model',
   assistantName: 'Aura',
@@ -58,6 +63,7 @@ const initialPreferences: DesktopPreferences = {
   wakeHotkey: 'CommandOrControl+Alt+J',
   closeToTray: true,
   mediaWidgetPlacement: 'taskbar',
+  reminderNotifier: 'existing',
   manualLocation: null,
   modules: { map: true, weather: true, system: true },
 };
@@ -66,6 +72,8 @@ const navigation: { id: Section; label: string; icon: string }[] = [
   { id: 'inicio', label: 'Inicio', icon: 'home' },
   { id: 'chat', label: 'Conversación', icon: 'chat' },
   { id: 'tareas', label: 'Tareas', icon: 'tasks' },
+  { id: 'automatizaciones', label: 'Automatizaciones', icon: 'automation' },
+  { id: 'pantalla', label: 'Pantalla en vivo', icon: 'screen' },
   { id: 'mapa', label: 'Mapa', icon: 'map' },
   { id: 'clima', label: 'Clima', icon: 'weather' },
   { id: 'sistema', label: 'Sistema', icon: 'system' },
@@ -77,6 +85,8 @@ const sectionTitles: Record<Section, string> = {
   inicio: 'Centro de control',
   chat: 'Conversación',
   tareas: 'Tareas e integraciones',
+  automatizaciones: 'Centro de automatización',
+  pantalla: 'Pantalla en vivo',
   mapa: 'Mapa en tiempo real',
   clima: 'Centro meteorológico',
   sistema: 'Estado del sistema',
@@ -120,6 +130,8 @@ function NavGlyph({ name }: { name: string }) {
     home: 'M3.5 10.5 12 3l8.5 7.5M5.5 9v11h13V9M9 20v-6h6v6',
     chat: 'M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-2 2v-6a7.5 7.5 0 1 1 17-3.5Z M7.5 10h9M7.5 14h6',
     tasks: 'm4 12 5 5L20 6M4 4h4M4 20h4',
+    automation: 'M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z',
+    screen: 'M3 5.5h18v13H3zM8 21h8M12 18.5V21',
     map: 'M12 21s7-6.1 7-12a7 7 0 1 0-14 0c0 5.9 7 12 7 12Z M12 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z',
     mic: 'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3ZM5 11a7 7 0 0 0 14 0M12 18v3M9 21h6',
     weather: 'M7.5 18.5h9a4.5 4.5 0 0 0 .4-9 6 6 0 0 0-11.5 1.8 3.7 3.7 0 0 0 2.1 7.2Z M8 3.5v1M3.5 8h1M17.5 4.8l-.7.7',
@@ -218,8 +230,8 @@ function HomeActivityText({ message }: { message: string }) {
     const unsubscribeCommand = window.aura.onUserCommand(clearPartial);
     return () => {
       if (timer.current !== null) window.clearTimeout(timer.current);
-      unsubscribePartial();
-      unsubscribeCommand();
+      if (typeof unsubscribePartial === 'function') unsubscribePartial();
+      if (typeof unsubscribeCommand === 'function') unsubscribeCommand();
     };
   }, []);
 
@@ -235,6 +247,12 @@ function HomeView({
   animationStyle,
   callState,
   onOpenChat,
+  onOpenTasks,
+  onOpenSystem,
+  onOpenSettings,
+  preferences,
+  voiceIdentity,
+  systemError,
 }: {
   state: DesktopState;
   message: string;
@@ -244,17 +262,17 @@ function HomeView({
   animationStyle: DesktopPreferences['animationStyle'];
   callState: VoiceCallState;
   onOpenChat: () => void;
+  onOpenTasks: () => void;
+  onOpenSystem: () => void;
+  onOpenSettings: () => void;
+  preferences: DesktopPreferences;
+  voiceIdentity: VoiceIdentityStatus;
+  systemError: string;
 }) {
   const [callPending, setCallPending] = useState(false);
   const [callError, setCallError] = useState('');
   const assistantPhase = useConversationStore((store) => store.phase);
   const callActive = callState !== 'inactive';
-  const microphoneLabel = {
-    starting: 'Iniciando',
-    listening: 'Escuchando Aura',
-    muted: 'Micrófono silenciado',
-    unavailable: 'Escucha no disponible',
-  }[state.microphone];
 
   return (
     <div className="aura-dashboard">
@@ -267,29 +285,20 @@ function HomeView({
         <div className="dashboard-intro-clock"><HomeClock seconds /><span>HORA LOCAL · SESIÓN SEGURA</span></div>
       </section>
 
-      <section className="dashboard-signal-strip" aria-label="Estado en tiempo real">
-        <article className="signal-cell signal-cell--assistant">
-          <span className="signal-icon signal-icon--voice"><NavGlyph name="spark" /></span>
-          <span className="signal-copy"><small>ASISTENTE</small><b>{microphoneLabel}</b></span>
-          <i className={`signal-indicator ${state.microphone === 'unavailable' ? 'is-warning' : state.microphone === 'starting' ? 'is-starting' : state.microphone === 'muted' ? 'is-muted' : ''}`} />
-        </article>
-        <article className="signal-cell">
-          <span className="signal-icon signal-icon--cpu"><NavGlyph name="system" /></span>
-          <span className="signal-copy"><small>PROCESADOR</small><b>{systemMetrics ? `${Math.round(systemMetrics.cpu.usage)}%` : '—'} <em>uso actual</em></b></span>
-          <MiniBars history={telemetryHistory} />
-        </article>
-        <article className="signal-cell">
-          <span className="signal-icon signal-icon--memory">◒</span>
-          <span className="signal-copy"><small>MEMORIA</small><b>{systemMetrics ? `${Math.round(systemMetrics.memory.usage)}%` : '—'} <em>en uso</em></b></span>
-          <span className="signal-meter"><i style={{ width: `${systemMetrics?.memory.usage ?? 0}%` }} /></span>
-        </article>
-        <article className="signal-cell signal-cell--connection">
-          <span className="signal-icon signal-icon--online"><NavGlyph name="chat" /></span>
-          <span className="signal-copy"><small>RED Y SERVICIOS</small><b>{systemMetrics ? (systemMetrics.online ? 'Operativos' : 'Sin conexión') : 'Verificando'}</b></span>
-          <i className={`signal-indicator ${systemMetrics?.online !== true ? 'is-warning' : ''}`} />
-        </article>
-      </section>
-
+      <DashboardOperations
+        state={state}
+        systemMetrics={systemMetrics}
+        systemError={systemError}
+        telemetryHistory={telemetryHistory}
+        callState={callState}
+        preferences={preferences}
+        voiceIdentity={voiceIdentity}
+        message={message}
+        onOpenChat={onOpenChat}
+        onOpenTasks={onOpenTasks}
+        onOpenSystem={onOpenSystem}
+        onOpenSettings={onOpenSettings}
+      >
       <section className="dashboard-command-grid">
         <article className="core-console">
           <header className="core-console-header">
@@ -301,7 +310,7 @@ function HomeView({
             <div className="core-coordinate core-coordinate--left">AURA / CORE-01<br /><b>ENCRYPTED · LOCAL</b></div>
             <div className="core-coordinate core-coordinate--right">VOICE CHANNEL<br /><b>{state.microphone === 'muted' ? 'MUTED' : state.microphone.toUpperCase()}</b></div>
             <div className="core-orbit core-orbit--one" /><div className="core-orbit core-orbit--two" />
-            <Reactor lowPower={lowPowerMode} style={animationStyle} />
+            <Reactor key={animationStyle} lowPower={lowPowerMode} style={animationStyle} />
             <div className="core-readout"><i /><span>{assistantPhase === 'idle' ? 'EN ESPERA' : assistantPhase === 'listening' ? 'ESCUCHANDO' : assistantPhase === 'thinking' ? 'PROCESANDO' : 'RESPONDIENDO'}</span></div>
             <span className="core-scanline" aria-hidden="true" />
           </div>
@@ -335,16 +344,13 @@ function HomeView({
           <MediaWidget />
         </div>
       </section>
+      </DashboardOperations>
 
       <footer className="dashboard-footer-strip">
         <span><i /> ENLACE LOCAL CIFRADO</span><span>PRIVACIDAD POR DISEÑO</span><span>TELEMETRÍA EN TIEMPO REAL <b>·</b> {lowPowerMode ? 'BAJO CONSUMO' : 'NORMAL'}</span>
       </footer>
     </div>
   );
-}
-
-function MiniBars({ history }: { history: number[] }) {
-  return <span className="stat-bars" aria-hidden="true">{history.slice(-12).map((value, index) => <i key={`${index}-${history.length}`} style={{ height: `${Math.max(12, value)}%` }} />)}</span>;
 }
 
 const MemoizedHomeView = memo(HomeView);
@@ -377,6 +383,8 @@ function SectionPlaceholder({ section }: { section: Section }) {
     inicio: '',
     chat: 'La conversación unificada de voz y texto comparte historial y respuestas en streaming.',
     tareas: 'Tareas locales, Notion y TickTick unificadas en una vista verificable.',
+    automatizaciones: 'Crea, revisa y pausa rutinas seguras. Las ejecuciones siguen sujetas a presencia, límites y permisos.',
+    pantalla: 'Vista local y temporal de tu monitor o una ventana, sin guardar capturas ni usar tokens.',
     mapa: 'La ubicación se obtiene mediante el servicio de ubicación de Windows.',
     clima: 'Consulta condiciones y pronósticos meteorológicos basados en tu ubicación.',
     sistema: 'Consulta métricas actuales de hardware y conectividad.',
@@ -525,21 +533,26 @@ export function App() {
     });
     return () => {
       active = false;
-      unsubscribe();
-      unsubscribeControlPanelOpen();
-      unsubscribeVoiceCallState();
-      unsubscribeCommand();
-      unsubscribeUserCommand();
-      unsubscribeConversation();
-      unsubscribeAudio();
-      unsubscribePanelAnimation();
-      unsubscribeUpdateState();
-      unsubscribeLocation();
-      unsubscribeWeather();
-      unsubscribeSystemMetrics();
-      unsubscribeSystemError();
-      unsubscribePreferences();
-      unsubscribeVoiceIdentity();
+      const subscriptions = [
+        unsubscribe,
+        unsubscribeControlPanelOpen,
+        unsubscribeVoiceCallState,
+        unsubscribeCommand,
+        unsubscribeUserCommand,
+        unsubscribeConversation,
+        unsubscribeAudio,
+        unsubscribePanelAnimation,
+        unsubscribeUpdateState,
+        unsubscribeLocation,
+        unsubscribeWeather,
+        unsubscribeSystemMetrics,
+        unsubscribeSystemError,
+        unsubscribePreferences,
+        unsubscribeVoiceIdentity,
+      ];
+      for (const unsubscribeSubscription of subscriptions) {
+        if (typeof unsubscribeSubscription === 'function') unsubscribeSubscription();
+      }
     };
   }, []);
 
@@ -639,7 +652,9 @@ export function App() {
         <header className="titlebar">
           <div className="titlebar-drag">
             <span className="breadcrumb">AURA <i>/</i> {sectionTitles[activeSection]}</span>
-                <span className="titlebar-status"><i /> SISTEMA SEGURO</span>
+                <span className={`titlebar-status${systemError ? ' titlebar-status--error' : systemMetrics?.online === false ? ' titlebar-status--offline' : ''}`}>
+                  <i /> {systemError ? 'TELEMETRÍA NO DISP.' : systemMetrics ? (systemMetrics.online ? 'SERVICIOS EN LÍNEA' : 'MODO SIN RED') : 'RUNTIME LOCAL'}
+                </span>
           </div>
           <WindowControls />
         </header>
@@ -675,13 +690,23 @@ export function App() {
                     telemetryHistory={telemetryHistory}
                     lowPowerMode={preferences.lowPowerMode}
                     animationStyle={preferences.animationStyle}
+                    preferences={preferences}
+                    voiceIdentity={voiceIdentity}
+                    systemError={systemError}
                     onOpenChat={() => setActiveSection('chat')}
+                    onOpenTasks={() => setActiveSection('tareas')}
+                    onOpenSystem={() => setActiveSection('sistema')}
+                    onOpenSettings={() => setActiveSection('configuracion')}
                   />
                 )
                 : activeSection === 'chat'
                   ? <ChatView />
-                  : activeSection === 'tareas'
-                    ? <TasksView />
+                : activeSection === 'tareas'
+                  ? <TasksView />
+                  : activeSection === 'automatizaciones'
+                    ? <AutomationView />
+                  : activeSection === 'pantalla'
+                    ? <ScreenView />
                   : activeSection === 'mapa'
                     ? <LocationMap
                       location={location}

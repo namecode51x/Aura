@@ -440,6 +440,26 @@ class ListeningNoteTests(unittest.TestCase):
         brain.settings = {"voice_input_mode": "push_to_talk"}
         self.assertEqual(brain._listening_note(), "")
 
+    def test_wake_word_instruction_is_only_added_to_spoken_turns(self):
+        brain, _ = make_brain()
+        brain.settings = {"voice_input_mode": "wake_word"}
+
+        brain.handle_fallback("hola", voice=False)
+        written_system = brain.llm.chats[-1][0][0]["content"]
+        self.assertNotIn("OÍDO DEL USUARIO", written_system)
+        self.assertNotIn("palabra de activación", written_system.lower())
+
+        written_stream = brain._build_stream_messages("hola", voice=False)
+        self.assertNotIn("OÍDO DEL USUARIO", written_stream[0]["content"])
+
+        brain.handle_fallback("hola", voice=True)
+        spoken_system = brain.llm.chats[-1][0][0]["content"]
+        self.assertIn("OÍDO DEL USUARIO", spoken_system)
+        self.assertIn("chat escrito no requiere", spoken_system)
+
+        spoken_stream = brain._build_stream_messages("hola", voice=True)
+        self.assertIn("OÍDO DEL USUARIO", spoken_stream[0]["content"])
+
 
 class MemoryRulesTests(unittest.TestCase):
     def test_rules_included_in_chat_messages(self):

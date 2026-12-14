@@ -6,6 +6,7 @@ temporary SQLite database for the dictionary store. No network, no audio.
 """
 
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from aura.config import Settings
 from aura.db import Database
 from aura.intents import conversation_style_suffix
 from aura.persona import DEFAULT_PERSONA_PROMPT, spoken_version
+from aura.tts_provider import split_sentences
 
 
 class SpeechNormTests(unittest.TestCase):
@@ -41,13 +43,31 @@ class SpeechNormTests(unittest.TestCase):
         spoken = speech_norm.spoken_text("Bajó 50% de memoria.")
         self.assertIn("por ciento", spoken)
 
-    def test_long_lists_are_never_read_aloud(self):
+    def test_long_lists_are_read_completely(self):
         raw = ("Lista: a, b, c. " + " ".join(
             [f"- item {n} https://example.com/{n}" for n in range(5)]))
         spoken = speech_norm.spoken_text(raw)
-        self.assertIn("Te dejé", spoken)
-        self.assertIn("en el chat", spoken)
-        self.assertNotIn("https://example.com/4", spoken)
+        words = ("cero", "uno", "dos", "tres", "cuatro")
+        for word in words:
+            self.assertIn(f"item {word}", spoken)
+        self.assertNotIn("Te dejé", spoken)
+        self.assertNotIn("https://", spoken)
+
+    def test_numbered_steps_are_spoken_with_natural_ordinals(self):
+        spoken = speech_norm.spoken_text(
+            "1. Prepara el archivo\n"
+            "2. Revisa la version 4.1\n"
+            "3. Confirma la salida")
+        self.assertEqual(
+            spoken,
+            "Primero, Prepara el archivo. Segundo, Revisa la versión cuatro "
+            "punto uno. Tercero, Confirma la salida.")
+
+    def test_bullet_items_have_clear_pause_boundaries(self):
+        spoken = speech_norm.spoken_text(
+            "- Abre el panel\n- Comprueba el resultado")
+        self.assertEqual(
+            spoken, "Abre el panel. Comprueba el resultado.")
 
     def test_chat_text_is_untouched_by_this_layer(self):
         """Normalization only feeds the TTS path; module composition shows
@@ -71,6 +91,14 @@ class SpeechNormTests(unittest.TestCase):
 
     def test_empty_input_stays_empty(self):
         self.assertEqual(speech_norm.spoken_text("   "), "")
+
+    def test_decomposed_spanish_diacritics_survive_the_full_speech_path(self):
+        source = unicodedata.normalize(
+            "NFD", "Señor, mañana será niño.")
+        expected = "Señor, mañana será niño."
+
+        self.assertEqual(speech_norm.spoken_text(source), expected)
+        self.assertEqual(split_sentences(source), [expected])
 
 
 class PronunciationStoreTests(unittest.TestCase):

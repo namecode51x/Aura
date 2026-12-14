@@ -32,6 +32,18 @@ class RouterTests(unittest.TestCase):
                      "abre chrome y despues dime las tareas"):
             self.assertIsNone(router.route(text), text)
 
+    def test_explicit_browser_site_with_polite_prefix(self):
+        command = router.route("quiero que abras temu en el navegador")
+        self.assertIsNotNone(command)
+        self.assertEqual((command.intent, command.arg), ("open_site", "temu"))
+
+    def test_standalone_no_does_not_replay_a_previous_action(self):
+        for phrase in ("nono", "no gracias", "no, gracias"):
+            with self.subTest(phrase=phrase):
+                command = router.route(phrase)
+                self.assertIsNotNone(command)
+                self.assertEqual(command.intent, "cancel_action")
+
     def test_alias_with_array_word_still_resolves(self):
         # nombres que contienen 'y' suelto pero son una sola app
         cmd = router.route("abre bloc de notas")
@@ -59,6 +71,63 @@ class RouterTests(unittest.TestCase):
 
     def test_media_does_not_eat_phrase_with_extra(self):
         self.assertIsNone(router.route("abre spotify y dale play"))
+
+    def test_aura_diagnostics_command(self):
+        for phrase in (
+                "revisa Aura", "revisar Aura", "diagnóstico de Aura",
+                "haz un diagnóstico de Aura",
+                "comprueba si Aura funciona",
+                "Aura, revisa Aura"):
+            with self.subTest(phrase=phrase):
+                command = router.route(phrase)
+                self.assertIsNotNone(command, phrase)
+                self.assertEqual(command.intent, "system_diagnostics")
+
+    def test_day_planner_command(self):
+        for phrase in (
+                "planifica mi día", "organiza mi dia", "arma el día",
+                "plan my day"):
+            with self.subTest(phrase=phrase):
+                command = router.route(phrase)
+                self.assertIsNotNone(command, phrase)
+                self.assertEqual(command.intent, "day_plan")
+
+    def test_named_routine_commands(self):
+        preview = router.route(
+            'previsualiza rutina "revisa equipo" cada 1 día '
+            'usa skill system_info con {}')
+        self.assertEqual(preview.intent, "routine_preview")
+        self.assertEqual(preview.arg, "system_info")
+        self.assertEqual(preview.slots["name"], "revisa equipo")
+        self.assertEqual(preview.slots["repeat_seconds"], 86400)
+        self.assertEqual(preview.slots["arguments_json"], "{}")
+
+        create = router.route(
+            'crea rutina "busca titulares" cada 2 horas '
+            'usa skill web_search con {"query":"tecnología"}')
+        self.assertEqual(create.intent, "routine_create")
+        self.assertEqual(create.slots["repeat_seconds"], 7200)
+        self.assertEqual(
+            create.slots["arguments_json"], '{"query":"tecnología"}')
+
+        for phrase, intent in (
+                ("mis rutinas", "routine_list"),
+                ("pausa rutina #12", "routine_pause"),
+                ("reanuda rutina 12", "routine_resume"),
+                ("elimina rutina 12", "routine_delete")):
+            with self.subTest(phrase=phrase):
+                command = router.route(phrase)
+                self.assertEqual(command.intent, intent)
+
+        self.assertEqual(router.route("cómo vas").intent, "work_status")
+
+    def test_liked_songs_request_is_a_deterministic_spotify_action(self):
+        command = router.route(
+            "puedes abrir spotify y iniciar mis musicas de me gusta")
+        self.assertIsNotNone(command)
+        self.assertEqual(command.intent, "play_music")
+        self.assertEqual(command.arg, "me gusta")
+        self.assertEqual(command.slots["kind"], "liked_songs")
 
     def test_close_app(self):
         cmd = router.route("cierra spotify")
@@ -143,14 +212,25 @@ class RouterTests(unittest.TestCase):
         self.assertIsNone(
             router.route("busca esa tarea en mis tareas"))
 
-    def test_research_still_wins_on_full_phrases(self):
-        cmd = router.route("busca en internet sobre el clima de hoy")
-        self.assertEqual(cmd.intent, "research")
+    def test_explicit_internet_searches_open_browser_results(self):
+        cases = {
+            "busca en internet sobre el clima de hoy": "clima de hoy",
+            "busca en internet avances de vacunas": "avances de vacunas",
+            "busca en google precio del oro": "precio del oro",
+            "busca precios de GPU en internet": "precios de GPU",
+            "buscame en internet precios de GPU 2026": "precios de GPU 2026",
+            "googlea cuantos habitantes tiene RD":
+                "cuantos habitantes tiene RD",
+        }
+        for phrase, query in cases.items():
+            with self.subTest(phrase=phrase):
+                command = router.route(phrase)
+                self.assertEqual(command.intent, "web_search")
+                self.assertEqual(command.arg, query)
 
     def test_new_research_verbs_and_notion_lookup_are_preserved(self):
         for phrase in ("investiga la historia de Chile",
                        "investiga sobre energía solar",
-                       "busca en internet avances de vacunas",
                        "averigua sobre los volcanes de Islandia"):
             with self.subTest(phrase=phrase):
                 self.assertEqual(router.route(phrase).intent, "research")
@@ -283,6 +363,52 @@ class RouterTests(unittest.TestCase):
             cmd = router.route(text)
             self.assertIsNotNone(cmd, text)
             self.assertEqual(cmd.intent, "list_tasks", text)
+
+    def test_list_tasks_by_day_including_ticktick(self):
+        cases = {
+            "qué toca hoy": ("today", "ticktick"),
+            "mira aver que toca en ticktick hoy": ("today", "ticktick"),
+            "qué tenemos hoy": ("today", "ticktick"),
+            "qué tenemos para hoy": ("today", "ticktick"),
+            "qué hay hoy": ("today", "ticktick"),
+            "qué tareas tenemos hoy": ("today", "ticktick"),
+            "qué tareas tenemos hoy en ticktick": ("today", "ticktick"),
+            "qué tareas tenemos para hoy en ticktick": ("today", "ticktick"),
+            "le pregunto qué tareas tenemos hoy en ticktick": ("today", "ticktick"),
+            "mira qué tareas tenemos para hoy en ticktick": ("today", "ticktick"),
+            "revisa mis tareas de hoy en ticktick": ("today", "ticktick"),
+            "qué tengo para mañana": ("tomorrow", "ticktick"),
+            "mis tareas de hoy": ("today", "ticktick"),
+            "qué tengo en mi TickTick para mañana": ("tomorrow", "ticktick"),
+            "qué toca hoy o mañana": ("today_tomorrow", "ticktick"),
+        }
+        for text, (day, service) in cases.items():
+            with self.subTest(text=text):
+                command = router.route(text)
+                self.assertIsNotNone(command, text)
+                self.assertEqual(command.intent, "list_tasks")
+                self.assertEqual(command.slots["day"], day)
+                self.assertEqual(command.slots["service"], service)
+
+    def test_ticktick_task_actions_keep_their_service_and_target(self):
+        cases = {
+            "mis tareas de TickTick": (
+                "list_tasks", "", {"service": "ticktick"}),
+            "crea tarea en TickTick: comprar pan": (
+                "create_task", "comprar pan", {"service": "ticktick"}),
+            "añade comprar leche a mi TickTick": (
+                "create_task", "comprar leche", {"service": "ticktick"}),
+            "completa la tarea comprar pan de TickTick": (
+                "complete_task", "comprar pan", {"service": "ticktick"}),
+            "elimina la tarea comprar pan de TickTick": (
+                "delete_task", "comprar pan", {"service": "ticktick"}),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                command = router.route(text)
+                self.assertIsNotNone(command)
+                self.assertEqual(
+                    (command.intent, command.arg, command.slots), expected)
 
     def test_lister_does_not_bite_other_stuff(self):
         self.assertIsNone(router.route("muestra el clima de hoy"))
@@ -502,10 +628,11 @@ class SmalltalkPowerAndResearchTests(unittest.TestCase):
         self.assertEqual(cmd.intent, "research")
         self.assertEqual(cmd.arg, "el pulso de europa")
         cmd = self._intent("googlea cuantos habitantes tiene RD")
-        self.assertEqual(cmd.intent, "research")
+        self.assertEqual(cmd.intent, "web_search")
         self.assertEqual(cmd.arg, "cuantos habitantes tiene RD")
         cmd = self._intent("buscame en internet precios de GPU 2026")
-        self.assertEqual(cmd.intent, "research")
+        self.assertEqual(cmd.intent, "web_search")
+        self.assertEqual(cmd.arg, "precios de GPU 2026")
 
     def test_bare_research_verb_goes_to_brain(self):
         # 'investiga' a secas no es un tema: el cerebro responde
@@ -537,6 +664,13 @@ class NotionCaptureRoutingTests(unittest.TestCase):
         cases = {
             "quiero que agreges una nueva nota en mi libro universal":
                 ("", "libro universal"),
+            "crea la nota en notion": ("", "notion"),
+            "crea la nota en notion sobre mi idea":
+                ("sobre mi idea", "notion"),
+            "agrega la nota en notion: idea de automatización":
+                ("idea de automatización", "notion"),
+            "quiero que crees la nota en Notion con el texto: propuesta":
+                ("propuesta", "Notion"),
             "quiero agregar una nota a mi libro universal: idea para Aura":
                 ("idea para Aura", "libro universal"),
             "necesito que anotes una entrada en mi cuaderno de notas sobre Vyncs":
@@ -567,6 +701,24 @@ class NotionCaptureRoutingTests(unittest.TestCase):
         self.assertEqual(cmd.intent, "notion_page")
         self.assertIn("notion.so", cmd.arg)
 
+    def test_note_command_accepts_direct_notion_page_url_and_body(self):
+        url = ("https://app.notion.com/p/Notas-"
+               "7ad23fd25aa483d99f6881c7a6bd8bf9?source=copy_link")
+        cmd = router.route(
+            "créame una nota en la página Notes " + url
+            + " con el contenido: plan del lanzamiento")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "notion_note")
+        self.assertEqual(cmd.slots["target"], url)
+        self.assertEqual(cmd.arg, "plan del lanzamiento")
+
+        cmd = router.route(
+            "crea la nota en la página Notes " + url
+            + " con el contenido: propuesta")
+        self.assertEqual(cmd.intent, "notion_note")
+        self.assertEqual(cmd.slots["target"], url)
+        self.assertEqual(cmd.arg, "propuesta")
+
     def test_plain_apunta_is_still_a_local_task(self):
         cmd = router.route("apunta comprar pan")
         self.assertIsNotNone(cmd)
@@ -578,6 +730,26 @@ class NotionCaptureRoutingTests(unittest.TestCase):
         self.assertIsNotNone(cmd)
         self.assertEqual(cmd.intent, "create_task")
         self.assertIn("mañana a las 9", cmd.arg)
+
+    def test_user_reminder_and_timezone_commands_route_in_spanish(self):
+        cases = (
+            ("mis recordatorios", "reminder_list"),
+            ("pospón 10 minutos", "reminder_snooze"),
+            ("hecho", "reminder_done"),
+            ("cancela el recordatorio 2", "reminder_cancel"),
+            ("zona horaria", "timezone_status"),
+            ("cambia la zona horaria de Aura a Pacific/Auckland",
+             "timezone_set"),
+            ("confirmo cambiar la zona horaria a Pacific/Auckland",
+             "timezone_confirm"),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                command = router.route(text)
+                self.assertIsNotNone(command)
+                self.assertEqual(command.intent, expected)
+
+        self.assertEqual(router.route("pospón 10 minutos").slots["minutes"], 10)
 
 
 class WorkSessionRoutingTests(unittest.TestCase):

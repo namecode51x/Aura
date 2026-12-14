@@ -32,6 +32,7 @@ class Task:
     created_at: float
     updated_at: float
     completed_at: Optional[float]
+    priority: int = 0
 
     @classmethod
     def from_row(cls, row) -> "Task":
@@ -43,6 +44,7 @@ class Task:
             status=row["status"], created_at=row["created_at"],
             updated_at=row["updated_at"],
             completed_at=row["completed_at"] or None,
+            priority=int(row["priority"] or 0),
         )
 
 
@@ -72,9 +74,10 @@ class TaskStore:
             "ORDER BY (due_utc IS NULL), due_utc, created_at")
         return [Task.from_row(r) for r in rows]
 
-    def _candidates(self, query_norm: str) -> list["Task"]:
+    def _candidates(self, query_norm: str,
+                    pending: list["Task"] | None = None) -> list["Task"]:
         """Substring first, then difflib similarity; used for ambiguity."""
-        pend = self.list_pending()
+        pend = self.list_pending() if pending is None else list(pending)
         found: dict[int, Task] = {}
         for task in pend:
             title_norm = norm(task.title)
@@ -107,9 +110,10 @@ class TaskStore:
                 return task
         return None
 
-    def unique_match(self, query: str) -> Task:
+    def unique_match(self, query: str,
+                     candidates: list["Task"] | None = None) -> Task:
         """Exactly one pending task must match, else None/AmbiguousMatch."""
-        subs = self._candidates(norm(query))
+        subs = self._candidates(norm(query), candidates)
         if not subs:
             return None
         if len(subs) == 1 or len({t.id for t in subs}) == 1:
@@ -138,6 +142,14 @@ class TaskStore:
         task = Task.from_row(row)
         assert task.status == "completed"      # verify-then-report
         return task
+
+    def delete(self, task_id: int) -> bool:
+        self.db.execute("DELETE FROM reminders WHERE task_id=?", (task_id,))
+        self.db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+        self.db.execute(
+            "DELETE FROM task_mapping WHERE local_task_id=?", (task_id,))
+        return self.db.query_one(
+            "SELECT id FROM tasks WHERE id=?", (task_id,)) is None
 
     def reschedule(self, task_id: int, due_utc: Optional[str],
                    has_time: bool, due_display: str) -> Task:

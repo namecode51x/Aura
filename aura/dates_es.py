@@ -132,6 +132,31 @@ def windows_timezone_iana(windows_key: str | None = None) -> str | None:
     return WINDOWS_TO_IANA.get(str(key or "").strip())
 
 
+def is_valid_timezone(tz_name: str) -> bool:
+    """Return whether an IANA timezone is installed, without silent fallback."""
+    try:
+        ZoneInfo(str(tz_name))
+        return True
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        return False
+
+
+def format_due_utc(iso_utc: str, tz_name: str, has_time: bool,
+                   now: Optional[datetime] = None) -> str:
+    """Format a stored instant in a zone; never changes its UTC timestamp."""
+    parsed = datetime.fromisoformat(str(iso_utc).replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt_timezone.utc)
+    zone = get_zone(tz_name)
+    local = parsed.astimezone(zone)
+    reference = now or datetime.now(zone)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=zone)
+    else:
+        reference = reference.astimezone(zone)
+    return _display(local, bool(has_time), reference)
+
+
 def _resolve_hour(hour: int, mer: str, part: str) -> int:
     """Apply documented conventions; hour may exceed 24 pre-rollover."""
     mer = (mer or "").strip().lower()

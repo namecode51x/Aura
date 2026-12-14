@@ -119,6 +119,32 @@ class SecretStoreTests(unittest.TestCase):
             ("google-client-id", ""))
         self.assertNotIn("AURA:integration:gmail:client_secret", self.backend.store)
 
+    def test_microsoft_delta_cursor_is_only_stored_in_credential_manager(self):
+        state = '{"window":"next-week","delta_link":"https://graph.microsoft.com"}'
+        self.secrets.set_integration_state(
+            "microsoft_calendar", "calendar_delta_state", state)
+
+        self.assertEqual(
+            self.secrets.get_integration_state(
+                "microsoft_calendar", "calendar_delta_state"),
+            state)
+        self.assertTrue(
+            self.secrets.delete_integration_secret("microsoft_calendar"))
+        self.assertIsNone(self.secrets.get_integration_state(
+            "microsoft_calendar", "calendar_delta_state"))
+
+    def test_integration_state_is_allowlisted_and_bounded(self):
+        with self.assertRaises(ValueError):
+            self.secrets.set_integration_state(
+                "gmail", "calendar_delta_state", "state")
+        with self.assertRaises(ValueError):
+            self.secrets.set_integration_state(
+                "microsoft_calendar", "unknown", "state")
+        with self.assertRaises(ValueError):
+            self.secrets.set_integration_state(
+                "microsoft_calendar", "calendar_delta_state",
+                "x" * 16_385)
+
     def test_oauth_broker_key_stays_in_keyring_and_validates_length(self):
         key = "a" * 43
         self.secrets.set_oauth_broker_key("ticktick", key)

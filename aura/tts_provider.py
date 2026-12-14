@@ -19,6 +19,7 @@ import asyncio
 import logging
 import re
 import threading
+import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Tuple, Type
@@ -33,6 +34,14 @@ EDGE_TIMEOUT_S = 20.0
 
 class ProviderUnavailable(RuntimeError):
     '''El proveedor no puede hablar ahora; el mensaje es texto honesto para el usuario.'''
+
+
+class SpeechContinuationError(RuntimeError):
+    '''La voz principal falló durante la reproducción; queda texto por decir.'''
+
+    def __init__(self, message: str, remaining_text: str) -> None:
+        super().__init__(message)
+        self.remaining_text = remaining_text
 
 
 @dataclass(frozen=True)
@@ -549,7 +558,8 @@ def clean_for_speech(text: str) -> str:
     hayan de pronunciar como ruido de codigo ("$!^#&"): los motores solo
     reciben letras, numeros, digitos y puntuacion hablable.
     '''
-    t = _MD_LINK.sub(r'\1', text or '')
+    t = unicodedata.normalize('NFC', text or '')
+    t = _MD_LINK.sub(r'\1', t)
     t = _URL.sub('enlace', t)
     t = _EMOJI.sub('', t)
     t = _BULLET.sub('', t)

@@ -215,6 +215,8 @@ class RouterLookupTests(unittest.TestCase):
     def test_lookup_phrases(self):
         cases = {
             "busca en mi notion recetas": "recetas",
+            "revisa en notion": "",
+            "revisa mi notion": "",
             "que dice mi notion sobre vyncs": "vyncs",
             "investiga mi notion": "",
             "que hay en mi notion?": "",

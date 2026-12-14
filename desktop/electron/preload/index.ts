@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AuraDesktopApi, CommandSource, ConversationEvent, DesktopPreferences, DesktopState, IntegrationService, IntegrationStatuses, LocationEvent, LlmProvider, MediaControlAction, MediaState, PanelAnimation, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState, WindowAction } from '../shared';
+import type { Alarm, AlarmDraft, AuraDesktopApi, AutomationRoutineDraft, CommandSource, ConversationEvent, DesktopPreferences, DesktopState, HydrationSnapshot, IntegrationService, IntegrationStatuses, LocationEvent, LlmProvider, MediaControlAction, MediaState, PanelAnimation, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState, WindowAction } from '../shared';
 
 const api: AuraDesktopApi = {
   getState: () => ipcRenderer.invoke('aura:get-state'),
@@ -16,6 +16,28 @@ const api: AuraDesktopApi = {
   getIntegrationTasks: () => ipcRenderer.invoke('aura:get-integration-tasks'),
   syncIntegrationTasks: () => ipcRenderer.invoke('aura:sync-integration-tasks'),
   completeIntegrationTask: (taskId: number) => ipcRenderer.invoke('aura:complete-integration-task', taskId),
+  getTickTickLists: () => ipcRenderer.invoke('aura:get-ticktick-lists'),
+  selectTickTickList: (listId: string) => ipcRenderer.invoke('aura:select-ticktick-list', listId),
+  getHydrationSnapshot: () => ipcRenderer.invoke('aura:get-hydration'),
+  configureHydration: (settings: Pick<HydrationSnapshot, 'enabled' | 'wakeTime' | 'sleepTime' | 'promptsPerDay' | 'intervalMinutes' | 'days' | 'dailyGoalGlasses'>) =>
+    ipcRenderer.invoke('aura:configure-hydration', settings),
+  recordHydrationIntake: () => ipcRenderer.invoke('aura:record-hydration-intake'),
+  pauseHydration: () => ipcRenderer.invoke('aura:pause-hydration'),
+  getAlarms: () => ipcRenderer.invoke('aura:get-alarms'),
+  createAlarm: (draft: AlarmDraft) => ipcRenderer.invoke('aura:create-alarm', draft),
+  updateAlarm: (id: string, draft: AlarmDraft) => ipcRenderer.invoke('aura:update-alarm', id, draft),
+  setAlarmEnabled: (id: string, enabled: boolean) => ipcRenderer.invoke('aura:set-alarm-enabled', id, enabled),
+  deleteAlarm: (id: string) => ipcRenderer.invoke('aura:delete-alarm', id),
+  stopAlarm: (id: string) => ipcRenderer.invoke('aura:stop-alarm', id),
+  snoozeAlarm: (id: string) => ipcRenderer.invoke('aura:snooze-alarm', id),
+  getAutomationSnapshot: () => ipcRenderer.invoke('aura:get-automation-snapshot'),
+  previewAutomation: (draft: AutomationRoutineDraft) => ipcRenderer.invoke('aura:preview-automation', draft),
+  createAutomation: (draft: AutomationRoutineDraft) => ipcRenderer.invoke('aura:create-automation', draft),
+  pauseAutomation: (jobId: number) => ipcRenderer.invoke('aura:pause-automation', jobId),
+  resumeAutomation: (jobId: number) => ipcRenderer.invoke('aura:resume-automation', jobId),
+  deleteAutomation: (jobId: number) => ipcRenderer.invoke('aura:delete-automation', jobId),
+  pauseAllAutomations: () => ipcRenderer.invoke('aura:pause-all-automations'),
+  resumeAllAutomations: () => ipcRenderer.invoke('aura:resume-all-automations'),
   onState: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, state: DesktopState) => callback(state);
     ipcRenderer.on('aura:state', listener);
@@ -39,6 +61,11 @@ const api: AuraDesktopApi = {
     ) => callback(command, source);
     ipcRenderer.on('aura:user-command', listener);
     return () => ipcRenderer.removeListener('aura:user-command', listener);
+  },
+  onAlarmRinging: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, alarm: Alarm) => callback(alarm);
+    ipcRenderer.on('aura:alarm-ringing', listener);
+    return () => ipcRenderer.removeListener('aura:alarm-ringing', listener);
   },
   onQuickBarOpened: (callback) => {
     const listener = () => callback();
@@ -138,6 +165,7 @@ const api: AuraDesktopApi = {
     ipcRenderer.on('aura:preferences', listener);
     return () => ipcRenderer.removeListener('aura:preferences', listener);
   },
+  getScreenSources: () => ipcRenderer.invoke('aura:get-screen-sources'),
   getApiKeyStatus: () => ipcRenderer.invoke('aura:get-api-key-status'),
   setApiKey: (provider: LlmProvider, key: string) => ipcRenderer.invoke('aura:set-api-key', provider, key),
   deleteApiKey: (provider: LlmProvider) => ipcRenderer.invoke('aura:delete-api-key', provider),
@@ -153,6 +181,10 @@ const api: AuraDesktopApi = {
   connectGoogle: (service: 'gmail' | 'google_calendar', clientId: string, clientSecret: string) =>
     ipcRenderer.invoke('aura:connect-google', service, clientId, clientSecret),
   cancelGoogleOAuth: () => ipcRenderer.invoke('aura:cancel-google-oauth'),
+  connectMicrosoftCalendar: (clientId: string) =>
+    ipcRenderer.invoke('aura:connect-microsoft-calendar', clientId),
+  cancelMicrosoftOAuth: () =>
+    ipcRenderer.invoke('aura:cancel-microsoft-oauth'),
   getStreamingCredentialStatus: () => ipcRenderer.invoke('aura:get-streaming-credential-status'),
   onStreamingCredentialStatus: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, status: StreamingCredentialStatus) => callback(status);

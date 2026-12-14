@@ -500,10 +500,10 @@ class SkillWrapperTests(_TempBase):
             registry,
             audit=lambda *_: None,
         )
-        called = {}
+        context = {"knowledge_index": self.index}
         outcome = executor.request(
             "knowledge_add_folder", {"path": str(self.source)},
-            context_data={},
+            context_data=context,
         )
         self.assertEqual(outcome.status, "confirmation_required")
         lane = KnowledgeIndex(self.db_path)
@@ -511,12 +511,10 @@ class SkillWrapperTests(_TempBase):
             self.assertEqual(lane.folders(), [])   # nada aprobado aun
         finally:
             lane.close()
-        # Voice alone ("sí" via fast path) is not routed by the app; a real
-        # typed confirm is the only path forward:
+        # The app routes only typed messages to this API. Reuse the same
+        # context so this checks approval, not stale-context rejection.
         resolved = executor.confirm_latest("si",
-                                           context_data={"knowledge_index":
-                                                         self.index})
-        called["resolved"] = resolved
+                                           context_data=context)
         self.assertEqual(resolved.status, "completed")
         self.assertEqual(len(self.index.folders()), 1)
 

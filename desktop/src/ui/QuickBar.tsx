@@ -5,6 +5,8 @@ export function QuickBar() {
   const [command, setCommand] = useState('');
   const [replayEntrance, setReplayEntrance] = useState(true);
   const [closing, setClosing] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
   useLayoutEffect(() => {
@@ -18,6 +20,8 @@ export function QuickBar() {
     focusInput();
     const unsubscribe = window.aura.onQuickBarOpened(() => {
       setClosing(false);
+      setSubmitting(false);
+      setError('');
       setReplayEntrance(false);
       requestAnimationFrame(() => {
         setReplayEntrance(true);
@@ -33,8 +37,8 @@ export function QuickBar() {
       document.body.classList.remove('quickbar-body');
       document.documentElement.classList.remove('quickbar-html');
       active = false;
-      unsubscribe();
-      unsubscribeClose();
+      if (typeof unsubscribe === 'function') unsubscribe();
+      if (typeof unsubscribeClose === 'function') unsubscribeClose();
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
@@ -46,15 +50,33 @@ export function QuickBar() {
       setClosing(true);
       return;
     }
-    await window.aura.submitCommand(text);
-    setCommand('');
-    setClosing(true);
+    if (submitting) return;
+    setSubmitting(true);
+    setError('');
+    try {
+      await window.aura.submitCommand(text);
+      setCommand('');
+      setClosing(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'No se pudo enviar el comando. Intenta de nuevo.');
+      requestAnimationFrame(() => inputRef.current?.focus());
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
     <main className="quickbar-shell">
+      <div className="quickbar-meta">
+        {error
+          ? <span className="quickbar-error" role="alert">ERROR <b>/</b> {error}</span>
+          : <span><i aria-hidden="true" /> AURA <b>/</b> COMANDO RÁPIDO</span>}
+        <kbd>ESC <small>CERRAR</small></kbd>
+      </div>
       <form
         className={`quickbar-pill${replayEntrance ? ' quickbar-pill--enter' : ''}${closing ? ' quickbar-pill--exit' : ''}`}
+        aria-label="Comando rápido de Aura"
+        aria-busy={submitting}
         onAnimationEnd={(event) => {
           if (closing && event.animationName === 'quickbar-exit') {
             void window.aura.windowAction('hide-quick-bar');
@@ -71,11 +93,15 @@ export function QuickBar() {
           onChange={(event) => setCommand(event.target.value)}
           placeholder="¿En qué puedo ayudarte hoy?"
           aria-label="Escribe un comando para Aura"
+          aria-describedby="quickbar-help"
+          aria-keyshortcuts="Enter Escape"
+          disabled={submitting}
           autoComplete="off"
           spellCheck={false}
         />
-        <span className={`quickbar-hint${command.trim() ? ' quickbar-hint--visible' : ''}`} aria-hidden="true">↵</span>
+        <span className={`quickbar-hint${command.trim() ? ' quickbar-hint--visible' : ''}`} aria-hidden="true" title="Enviar comando">↵</span>
       </form>
+      <span className="sr-only" id="quickbar-help">Presiona Enter para enviar o Escape para cerrar.</span>
     </main>
   );
 }

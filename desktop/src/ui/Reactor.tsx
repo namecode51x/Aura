@@ -15,16 +15,14 @@ function makeWavePath(amplitude: number, frequency: number, phase: number): stri
   }).join(' ');
 }
 
-// Grupos que cambian con el nivel de audio, aislados en memo: al actualizarse
-// el nivel (10 veces por segundo durante la escucha o el habla) solo estos
-// sub-arboles se vuelven a renderizar, no el SVG completo del nucleo.
-const CenterWaves = memo(function CenterWaves({ audioLevel }: { audioLevel: number }) {
+const CenterWaves = memo(function CenterWaves({ pathsRef }: { pathsRef: MutableRefObject<Array<SVGPathElement | null>> }) {
   return (
     <g className="reactor-center-waves" aria-hidden="true">
       {[0, 1, 2].map((index) => (
         <path
           key={index}
-          d={makeWavePath(5 + audioLevel * (18 - index * 3), 1.4 + index * 0.55, index * 1.8)}
+          ref={(node) => { pathsRef.current[index] = node; }}
+          d={makeWavePath(5, 1.4 + index * 0.55, index * 1.8)}
           className={`reactor-center-wave reactor-center-wave--${index + 1}`}
         />
       ))}
@@ -32,23 +30,22 @@ const CenterWaves = memo(function CenterWaves({ audioLevel }: { audioLevel: numb
   );
 });
 
-const WaveformBars = memo(function WaveformBars({ audioLevel }: { audioLevel: number }) {
+const WaveformBars = memo(function WaveformBars({ linesRef }: { linesRef: MutableRefObject<Array<SVGLineElement | null>> }) {
   return (
     <g className="reactor-waveform" aria-hidden="true">
       {Array.from({ length: 48 }, (_, index) => {
         const angle = index * 7.5;
-        const modulation = (Math.sin(index * 2.4) + 1) / 2;
-        const length = 7 + audioLevel * (8 + modulation * 16);
         return (
           <line
             key={index}
+            ref={(node) => { linesRef.current[index] = node; }}
             x1="160"
-            y1={82 - length / 2}
+            y1="78.5"
             x2="160"
-            y2={82 + length / 2}
+            y2="85.5"
             transform={`rotate(${angle} 160 160)`}
-            strokeWidth={1.5 + audioLevel * 2.5}
-            opacity={0.45 + audioLevel * 0.5}
+            strokeWidth="1.5"
+            opacity=".45"
           />
         );
       })}
@@ -70,16 +67,27 @@ export function Reactor({
   const storeActivity = useConversationStore((store) => store.phase);
   const activity = activityOverride ?? storeActivity;
   const [visible, setVisible] = useState(!document.hidden);
+  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const storeLevel = useRef(useConversationStore.getState().microphoneLevel);
+  const visualLevel = useRef(0);
+  const canvasRef = useRef<HTMLDivElement>(null);
   const audioPulse = useRef<SVGCircleElement>(null);
   const orbPulse = useRef<SVGCircleElement>(null);
-  const [audioLevel, setAudioLevel] = useState(0);
+  const centerWavePaths = useRef<Array<SVGPathElement | null>>([]);
+  const waveformLines = useRef<Array<SVGLineElement | null>>([]);
   const level = levelRef ?? storeLevel;
 
   useEffect(() => {
     const updateVisibility = () => setVisible(!document.hidden);
     document.addEventListener('visibilitychange', updateVisibility);
     return () => document.removeEventListener('visibilitychange', updateVisibility);
+  }, []);
+
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const updateMotionPreference = () => setReducedMotion(query.matches);
+    query.addEventListener('change', updateMotionPreference);
+    return () => query.removeEventListener('change', updateMotionPreference);
   }, []);
 
   useEffect(() => {
@@ -91,23 +99,58 @@ export function Reactor({
   }, []);
 
   useEffect(() => {
-    if (!visible || (activity !== 'listening' && activity !== 'speaking')) return undefined;
-    const timer = window.setInterval(() => {
-      const amplitude = Math.min(1, Math.max(0, level.current));
-      setAudioLevel(amplitude);
+    if (!visible || lowPower || reducedMotion || style === 'hologram' || (activity !== 'listening' && activity !== 'speaking')) return undefined;
+    const syncAudioShape = () => {
+      const rawLevel = level.current;
+      const inputAmplitude = Math.min(
+        1,
+        Math.max(0, Number.isFinite(rawLevel) ? rawLevel : 0),
+      );
+      const speakingPulse = 0.18 + (Math.sin(performance.now() / 170) + 1) * 0.12;
+      const targetAmplitude = activity === 'speaking'
+        ? Math.max(inputAmplitude, speakingPulse)
+        : inputAmplitude;
+      const smoothing = targetAmplitude > visualLevel.current ? .32 : .16;
+      visualLevel.current += (targetAmplitude - visualLevel.current) * smoothing;
+      const amplitude = visualLevel.current;
+      canvasRef.current?.style.setProperty('--audio-level', amplitude.toFixed(3));
       audioPulse.current?.setAttribute('r', String(69 + amplitude * 8));
       audioPulse.current?.setAttribute('stroke-opacity', String(0.13 + amplitude * 0.3));
       orbPulse.current?.setAttribute('r', String(48 + amplitude * 18));
-    }, 100);
+      if (style === 'waves') {
+        centerWavePaths.current.forEach((path, index) => {
+          if (path) path.setAttribute('d', makeWavePath(5 + amplitude * (18 - index * 3), 1.4 + index * 0.55, index * 1.8));
+        });
+      }
+      if (style === 'waveform') {
+        waveformLines.current.forEach((line, index) => {
+          if (!line) return;
+          const modulation = (Math.sin(index * 2.4) + 1) / 2;
+          const length = 7 + amplitude * (8 + modulation * 16);
+          line.setAttribute('y1', String(82 - length / 2));
+          line.setAttribute('y2', String(82 + length / 2));
+          line.setAttribute('stroke-width', String(1.5 + amplitude * 2.5));
+          line.setAttribute('opacity', String(0.45 + amplitude * 0.5));
+        });
+      }
+    };
+
+    syncAudioShape();
+    const timer = window.setInterval(syncAudioShape, 100);
     return () => {
       window.clearInterval(timer);
-      setAudioLevel(0);
+      audioPulse.current?.setAttribute('r', '69');
+      audioPulse.current?.setAttribute('stroke-opacity', '.13');
+      orbPulse.current?.setAttribute('r', '48');
+      visualLevel.current = 0;
+      canvasRef.current?.style.setProperty('--audio-level', '0');
     };
-  }, [activity, level, visible]);
+  }, [activity, level, lowPower, reducedMotion, style, visible]);
 
   return (
-    <div
-      className={`reactor-canvas reactor-canvas--${activity} reactor-canvas--${style}${lowPower ? ' reactor-canvas--low-power' : ''}`}
+      <div
+        ref={canvasRef}
+        className={`reactor-canvas reactor-canvas--${activity} reactor-canvas--${style}${lowPower ? ' reactor-canvas--low-power' : ''}`}
       role="img"
       aria-label={`Núcleo de Aura: ${activity}`}
     >
@@ -164,8 +207,8 @@ export function Reactor({
             <circle cx="160" cy="160" r="54" fill="none" stroke="#70edff" strokeOpacity=".72" strokeWidth="1" strokeDasharray="24 5 3 7" />
             <path d="M160 98v13m0 98v13m62-62h-13m-98 0h-13" stroke="#9cefff" strokeOpacity=".7" strokeWidth="1.2" />
           </g>
-          <CenterWaves audioLevel={audioLevel} />
-          <WaveformBars audioLevel={audioLevel} />
+          <CenterWaves pathsRef={centerWavePaths} />
+          <WaveformBars linesRef={waveformLines} />
           <g className="reactor-orb-visual" aria-hidden="true">
             <circle className="reactor-orb-aura" cx="160" cy="160" r="70" fill="url(#reactor-halo-gradient)" />
             <circle className="reactor-orb-shell" cx="160" cy="160" r="52" fill="none" stroke="#65dfff" strokeOpacity=".7" strokeWidth="1" strokeDasharray="2 5 28 8" />

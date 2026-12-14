@@ -9,7 +9,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from aura.app import AuraApp
-from aura.integrations import IntegrationError
+from aura.integrations import (
+    IntegrationError,
+    NotionNoteCategory,
+    NotionNotesDatabase,
+)
 
 
 class FakeSettings:
@@ -112,6 +116,19 @@ class NotionNoteFlowTests(unittest.TestCase):
             app.settings.get("integrations")["notion_notes_page_id"],
             "u" * 32)
 
+    def test_note_targeted_at_page_url_does_not_search_by_url_as_a_name(self):
+        app = make_app({"notion": True})
+        app._notion_token = Mock(return_value="token")
+        app._create_notion_note_async = Mock()
+        page = "7ad23fd25aa483d99f6881c7a6bd8bf9"
+        url = f"https://app.notion.com/p/Notes-{page}?source=copy_link"
+        with patch("aura.integrations.search_notion_pages") as search:
+            app._flow_notion_note_to_page("token", url, "contenido")
+
+        search.assert_not_called()
+        app._create_notion_note_async.assert_called_once_with(
+            "7ad23fd2-5aa4-83d9-9f68-81c7a6bd8bf9", "contenido")
+
     @patch("aura.integrations.search_notion_pages", return_value=[
         {"id": "u" * 32, "name": "Libro Universal", "url": ""}])
     def test_missing_note_content_keeps_page_target_for_followup(self, _pages):
@@ -184,27 +201,149 @@ class NotionNoteFlowTests(unittest.TestCase):
     def test_creation_reports_verified_page_and_url(self):
         app = make_app({"notion": True,
                         "notion_notes_page_id": "p" * 32})
+        category = NotionNoteCategory("ideas-id", "Ideas")
+        database = NotionNotesDatabase(
+            "notes-source", "Nombre", "Categoría", "relation", (category,))
+        app._polish_notion_note = Mock(
+            return_value="Idea profesional\n\n## Objetivo\n\n- Próximo paso")
+        app._classify_notion_note = Mock(return_value=category)
         adapter = Mock()
-        adapter.create_note.return_value = {
+        adapter.find_notes_database.return_value = database
+        adapter.create_database_note.return_value = {
             "id": "q" * 32, "url": "https://notion.example/nota"}
         with patch("aura.integrations.NotionAdapter", return_value=adapter):
             app._create_notion_note("p" * 32, "Idea\n\nDetalle")
-        adapter.create_note.assert_called_once_with("p" * 32, "Idea\n\nDetalle")
+        app._polish_notion_note.assert_called_once_with("Idea\n\nDetalle")
+        app._classify_notion_note.assert_called_once_with(
+            "Idea\n\nDetalle", database.categories)
+        adapter.create_database_note.assert_called_once_with(
+            database, "Idea profesional\n\n## Objetivo\n\n- Próximo paso",
+            category)
         text = " ".join(messages(app))
-        self.assertIn("Anotado en Notion", text)
+        self.assertIn("Nota redactada y guardada en Notion", text)
+        self.assertIn("Ideas", text)
         self.assertIn("https://notion.example/nota", text)
         app.db.audit.assert_called()
+
+    def test_uncategorized_notes_database_creates_database_entry(self):
+        app = make_app({"notion": True,
+                        "notion_notes_page_id": "p" * 32})
+        app._polish_notion_note = Mock(return_value="Idea profesional")
+        app._classify_notion_note = Mock()
+        database = NotionNotesDatabase("notes-source", "Nombre")
+        adapter = Mock()
+        adapter.find_notes_database.return_value = database
+        adapter.create_database_note.return_value = {
+            "id": "q" * 32, "url": "https://notion.example/nota"}
+        with patch("aura.integrations.NotionAdapter", return_value=adapter):
+            app._create_notion_note("p" * 32, "Idea original")
+
+        adapter.create_database_note.assert_called_once_with(
+            database, "Idea profesional", None)
+        adapter.create_note.assert_not_called()
+        app._classify_notion_note.assert_not_called()
+        text = " ".join(messages(app))
+        self.assertIn("Nota redactada y guardada en Notion", text)
+        self.assertIn("en la base de notas", text)
+        self.assertIn("https://notion.example/nota", text)
+        self.assertNotIn("en «", text)
+
+    def test_missing_notes_database_does_not_create_a_child_page(self):
+        app = make_app({"notion": True,
+                        "notion_notes_page_id": "p" * 32})
+        adapter = Mock()
+        adapter.find_notes_database.side_effect = IntegrationError(
+            "Notion: no encontre una base de notas.")
+        with patch("aura.integrations.NotionAdapter", return_value=adapter):
+            app._create_notion_note("p" * 32, "Idea")
+
+        adapter.create_note.assert_not_called()
+        text = " ".join(messages(app))
+        self.assertIn("No pude crear la nota", text)
+        self.assertNotIn("guardada en Notion", text)
+
+    def test_database_lookup_errors_do_not_fall_back_to_page_creation(self):
+        app = make_app({"notion": True,
+                        "notion_notes_page_id": "p" * 32})
+        adapter = Mock()
+        adapter.find_notes_database.side_effect = IntegrationError(
+            "Notion: sin permisos.")
+        with patch("aura.integrations.NotionAdapter", return_value=adapter):
+            app._create_notion_note("p" * 32, "Idea")
+
+        adapter.create_note.assert_not_called()
+        text = " ".join(messages(app))
+        self.assertIn("No pude crear la nota", text)
+        self.assertNotIn("guardada en Notion", text)
+
+    def test_note_category_is_selected_from_available_notion_categories(self):
+        app = make_app({"notion": True})
+        llm = Mock()
+        llm.has_brain.return_value = True
+        llm.chat.return_value = ("Ideas", {})
+        app.brain = SimpleNamespace(llm=llm)
+        categories = (
+            NotionNoteCategory("ideas-id", "Ideas"),
+            NotionNoteCategory("work-id", "Trabajo"),
+        )
+
+        selected = app._classify_notion_note(
+            "Tengo una idea para automatizar las tareas.", categories)
+
+        self.assertEqual(selected, categories[0])
+        messages_arg = llm.chat.call_args.args[0]
+        self.assertIn('"Ideas"', messages_arg[0]["content"])
+        self.assertIn("automatizar las tareas", messages_arg[1]["content"])
+
+    def test_polishing_uses_model_with_fidelity_and_structure_constraints(self):
+        app = make_app({"notion": True})
+        llm = Mock()
+        llm.has_brain.return_value = True
+        llm.chat.return_value = (
+            "Plan de lanzamiento\n\n## Objetivo\n\nValidar la propuesta.", {})
+        app.brain = SimpleNamespace(llm=llm)
+        original = "lanzamiento en mayo, 3 etapas; falta definir presupuesto"
+
+        polished = app._polish_notion_note(original)
+
+        self.assertIn("## Objetivo", polished)
+        llm.chat.assert_called_once()
+        messages_arg = llm.chat.call_args.args[0]
+        self.assertIn("No inventes datos", messages_arg[0]["content"])
+        self.assertIn(original, messages_arg[1]["content"])
 
     def test_creation_failure_is_honest_and_does_not_claim_saved(self):
         app = make_app({"notion": True,
                         "notion_notes_page_id": "p" * 32})
+        app._polish_notion_note = Mock(return_value="Idea")
+        category = NotionNoteCategory("ideas-id", "Ideas")
+        database = NotionNotesDatabase(
+            "notes-source", "Nombre", "Categoría", "relation", (category,))
+        app._classify_notion_note = Mock(return_value=category)
         adapter = Mock()
-        adapter.create_note.side_effect = IntegrationError(
+        adapter.find_notes_database.return_value = database
+        adapter.create_database_note.side_effect = IntegrationError(
             "Notion: sin permisos.")
         with patch("aura.integrations.NotionAdapter", return_value=adapter):
             app._create_notion_note("p" * 32, "Idea")
         text = " ".join(messages(app))
         self.assertIn("No pude crear la nota", text)
+        self.assertNotIn("Anotado en Notion", text)
+
+    def test_note_is_not_saved_unpolished_when_llm_is_unavailable(self):
+        app = make_app({"notion": True,
+                        "notion_notes_page_id": "p" * 32})
+        app.brain = SimpleNamespace(llm=SimpleNamespace(
+            has_brain=Mock(return_value=False)))
+        category = NotionNoteCategory("ideas-id", "Ideas")
+        adapter = Mock()
+        adapter.find_notes_database.return_value = NotionNotesDatabase(
+            "notes-source", "Nombre", "Categoría", "relation", (category,))
+        with patch("aura.integrations.NotionAdapter", return_value=adapter):
+            app._create_notion_note("p" * 32, "idea")
+        adapter.create_database_note.assert_not_called()
+        text = " ".join(messages(app))
+        self.assertIn("Necesito el cerebro de Aura conectado", text)
         self.assertNotIn("Anotado en Notion", text)
 
     def test_page_command_by_name_sets_destination(self):

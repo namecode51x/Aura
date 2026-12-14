@@ -28,7 +28,8 @@ from typing import Any, Callable, Optional
 from aura.audio_analyzer import AudioAnalyzer, LevelPublisher, FFT_SIZE
 from aura.kokoro_engine import KokoroUnavailable
 from aura.tts_provider import (AudioClip, EdgeTTSProvider, PiperProvider,
-                               ProviderUnavailable, TTSProvider,
+                               ProviderUnavailable, SpeechContinuationError,
+                               TTSProvider,
                                VoiceOptions, make_provider, split_sentences,
                                DEFAULT_VOICE)
 
@@ -59,6 +60,8 @@ class EdgeEngine:
         self._stop = threading.Event()
         self._stream: Any = None
         self._analyzer = AudioAnalyzer(bands=7)
+        self._sentences: list[str] = []
+        self._completed_sentences = 0
         # Per-utterance volume (proactive lines). None = use settings; the
         # SpeechWorker clears it right after runAndWait().
         self.volume_override: float | None = None
@@ -72,6 +75,8 @@ class EdgeEngine:
         sentences = split_sentences(text)
         if not sentences:
             return
+        self._sentences = sentences
+        self._completed_sentences = 0
         self._stop.clear()
         provider = self._ensure_provider()
         out: 'queue.Queue[Any]' = queue.Queue(maxsize=PREFETCH)
@@ -258,7 +263,14 @@ class EdgeEngine:
                         if isinstance(item, ProviderUnavailable):
                             raise KokoroUnavailable(str(item)) from item
                         raise item
-                    log.warning('sintesis fallo a mitad: %s', item)
+                    remaining = ' '.join(
+                        self._sentences[self._completed_sentences:])
+                    if remaining:
+                        raise SpeechContinuationError(
+                            'la sintesis fallo durante la respuesta: %s' % item,
+                            remaining) from item
+                    log.warning('sintesis fallo tras terminar la respuesta: %s',
+                                item)
                     break
                 clip: AudioClip = item
                 if stream is None:
@@ -278,6 +290,7 @@ class EdgeEngine:
                 for lo in range(0, len(gap), block):
                     stream.write(gap[lo:lo + block])
                     publisher.levels(self._analyzer.analyze(gap[:0], clip.sample_rate))
+                self._completed_sentences += 1
         finally:
             self._stream = None
             if stream is not None:

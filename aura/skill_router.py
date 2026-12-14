@@ -18,6 +18,63 @@ _ACTION_PREFIX = re.compile(
     r"podrias\s+|me\s+puedes)\b",
     re.IGNORECASE,
 )
+_YOUTUBE_RESEARCH_REQUEST = re.compile(
+    r"\b(?:youtube|youtu\.be|transcripci[oó]n|subt[ií]tulos)\b|"
+    r"\b(?:video|vídeo)\b.{0,35}\b(?:dice|habla|explica|comenta|"
+    r"afirma|contenido|resumen|resume|resumir|says|talks|explains|"
+    r"claims|summary|summarize)\b|"
+    r"\b(?:dice|habla|explica|comenta|afirma|contenido|resumen|"
+    r"resume|resumir|says|talks|explains|claims|summary|summarize)\b"
+    r".{0,35}\b(?:video|vídeo)\b",
+    re.IGNORECASE,
+)
+_FACTUAL_QUESTION = re.compile(
+    r"^(?:(?:explicame|explica|me\s+explicas|podrias\s+explicarme|"
+    r"me\s+podrias\s+explicar|explain(?:\s+to\s+me)?|"
+    r"can\s+you\s+explain|could\s+you\s+explain|cuentame|"
+    r"me\s+puedes|puedes|podrias|podrias\s+decirme|"
+    r"me\s+puedes\s+decir|dime|tell\s+me|can\s+you\s+tell\s+me)\s+)?"
+    r"(?:que|quien(?:es)?|cuando|donde|por\s+que|como|cuanto|cuanta|"
+    r"cual(?:es)?|es\s+cierto|es\s+verdad|hay\s+evidencia|existe|"
+    r"what|who|when|where|why|how|which|is\s+it\s+true|"
+    r"does|did|are|was|were)\b",
+    re.IGNORECASE,
+)
+_NON_FACTUAL_QUESTION = re.compile(
+    r"^(?:que\s+opinas|que\s+crees|que\s+te\s+parece|como\s+estas|"
+    r"como\s+te\s+va|que\s+haces|que\s+tal|quien\s+eres|que\s+eres|"
+    r"como\s+te\s+llamas|"
+    r"what\s+do\s+you\s+think|how\s+do\s+you\s+feel|"
+    r"how\s+are\s+you|what\s+are\s+you(?:\s+doing)?|who\s+are\s+you|"
+    r"what\s+is\s+your\s+name)\b",
+    re.IGNORECASE,
+)
+_LOCAL_QUESTION = re.compile(
+    r"\b(?:mis?\s+(?:tareas?|calendario|agenda|correos?|archivos?|"
+    r"notas?|recordatorios?|alarmas?|configuracion|contrasenas?)|"
+    r"my\s+(?:tasks?|calendar|schedule|emails?|files?|notes?|"
+    r"reminders?|alarms?)|"
+    r"que\s+recuerdas|que\s+hice|que\s+(?:tengo|tenemos)\s+(?:hoy|manana)|"
+    r"que\s+(?:tareas?|eventos?|recordatorios?)\s+(?:tengo|tenemos|hay)|"
+    r"que\s+tengo\s+que\s+hacer|"
+    r"que\s+hay\s+en\s+mi)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_RESEARCH_ACTION = re.compile(
+    r"^(?:(?:me\s+gustaria\s+que|quiero\s+que|me\s+puedes|"
+    r"me\s+podrias|puedes|podrias)\s+)?"
+    r"(?:investig\w*|busc\w*|resum\w*|analiz\w*|encuentr\w*|lee)\b",
+    re.IGNORECASE,
+)
+_ONLINE_RESEARCH_REQUEST = re.compile(
+    r"^(?:(?:por\s+favor|porfa|can\s+you|could\s+you)\s+)?"
+    r"(?:(?:me\s+gustaria\s+que|quiero\s+que|me\s+puedes|"
+    r"me\s+podrias|puedes|podrias)\s+)?"
+    r"(?:investig\w*|busc\w*|consult\w*|averigu\w*|"
+    r"research|search|look\s+up)\b"
+    r".{0,80}\b(?:internet|web|google|online|en\s+linea)\b",
+    re.IGNORECASE,
+)
 _LIVE_STATUS_ACTION = re.compile(
     r"^(?:(?:puedes|podrias)\s+)?"
     r"(?:revisa(?:r|me)?|comprueba|verifica|confirma|averigua|"
@@ -105,3 +162,22 @@ def should_route_to_agent(text: str) -> bool:
         re.search(r"\b(?:en directo|en vivo|haciendo directo|haga directo|live)\b", value)
         and re.search(r"\b(?:twitch|streamer|esta|cuando|si|live)\b", value)
     )
+
+
+def should_auto_research(text: str) -> bool:
+    """Conservatively identify factual lookups before the normal chat LLM."""
+    value = _plain((text or "").strip())
+    value = _WAKE_PREFIX.sub("", value, count=1).lstrip()
+    value = value.lstrip("¿¡ \t\"'“([{")
+    if not value or len(value) < 7:
+        return False
+    if _NON_FACTUAL_QUESTION.match(value) or _LOCAL_QUESTION.search(value):
+        return False
+    if _ONLINE_RESEARCH_REQUEST.match(value):
+        return True
+    if _YOUTUBE_RESEARCH_REQUEST.search(value):
+        return bool(
+            _FACTUAL_QUESTION.match(value)
+            or _EXPLICIT_RESEARCH_ACTION.match(value)
+            or "?" in value)
+    return bool(_FACTUAL_QUESTION.match(value))

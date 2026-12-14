@@ -5,13 +5,19 @@ from aura.persona import (AcknowledgementPicker, DEFAULT_ACKNOWLEDGEMENTS,
 
 
 class PersonaTests(unittest.TestCase):
-    def test_spoken_version_removes_formatting_urls_and_limits_sentences(self):
+    def test_spoken_version_removes_formatting_and_reads_full_reply(self):
         spoken = spoken_version(
             "**Listo.** Mira [la fuente](https://example.com). "
             "Tercer dato. Cuarto dato.")
-        self.assertEqual(spoken, "Listo. Mira la fuente. Tercer dato.")
+        self.assertEqual(
+            spoken, "Listo. Mira la fuente. Tercer dato. Cuarto dato.")
         self.assertNotIn("https://", spoken)
         self.assertNotIn("**", spoken)
+
+    def test_sentence_limit_is_available_for_short_narration(self):
+        spoken = spoken_version(
+            "Uno. Dos. Tres. Cuatro.", max_sentences=2)
+        self.assertEqual(spoken, "Uno. Dos.")
 
     def test_spoken_version_says_dates_and_times_naturally(self):
         self.assertEqual(
@@ -32,11 +38,14 @@ class PersonaTests(unittest.TestCase):
 
     def test_default_personality_is_feminine_bilingual_and_security_neutral(self):
         from aura.persona import (DEFAULT_PERSONA_PROMPT,
+                                  NEUTRAL_PERSONA_PROMPT,
                                   compose_persona_prompt)
 
         self.assertIn("asistente personal de escritorio mujer",
                       DEFAULT_PERSONA_PROMPT)
         self.assertIn("español o inglés", DEFAULT_PERSONA_PROMPT)
+        self.assertIn("transiciones naturales", DEFAULT_PERSONA_PROMPT)
+        self.assertIn("transiciones naturales", NEUTRAL_PERSONA_PROMPT)
         self.assertIn("nunca concede permisos", DEFAULT_PERSONA_PROMPT)
         self.assertIn("confirmaciones", DEFAULT_PERSONA_PROMPT)
         custom = compose_persona_prompt("Llámame de otra forma.")

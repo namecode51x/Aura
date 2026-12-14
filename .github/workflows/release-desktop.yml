@@ -33,6 +33,9 @@ jobs:
             throw "Tag mismatch. Expected $expected from desktop/package.json."
           }
 
+      - name: Scan source and configuration for secrets
+        run: python scripts/secret_scan.py
+
       - name: Prepare Python workers and speech model
         shell: pwsh
         run: |
@@ -47,6 +50,10 @@ jobs:
       - name: Install desktop dependencies
         working-directory: desktop
         run: npm ci
+
+      - name: Verify Electron security perimeter
+        working-directory: desktop
+        run: npm run security:electron
 
       - name: Build and package Aura
         working-directory: desktop

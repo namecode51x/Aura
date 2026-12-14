@@ -167,15 +167,18 @@ class AfterOauthTests(unittest.TestCase):
     @patch("aura.integrations.list_ticktick_projects",
            return_value=[{"name": "Notas", "id": "n1", "kind": "NOTE"},
                          {"name": "Tareas", "id": "t1", "kind": "TASK"}])
-    def test_ticktick_prefiere_las_listas_de_tareas(self, _catalog):
+    def test_ticktick_activa_todas_las_listas_sin_preguntar(self, _catalog):
         app = make_app()
         app.secrets.get_integration_secret.return_value = "token"
+        app._schedule_integration_sync = Mock()
         app.after_integration_oauth("ticktick")
-        # una sola lista TASK: se conecta sola sin preguntar
+        # Conectar ya activa el sync; sin lista elegida se sincroniza todo.
         self.assertIsNone(app._pending_integration_pick)
         cfg = app.settings.get("integrations")
-        self.assertEqual(cfg["ticktick_project_id"], "t1")
+        self.assertEqual(cfg["ticktick_project_id"], "")
         self.assertTrue(cfg["ticktick"])
+        app._schedule_integration_sync.assert_called_once()
+        self.assertTrue(any("Bandeja" in m for m in messages(app)))
 
     @patch("aura.integrations.list_ticktick_projects", return_value=[])
     def test_ticktick_sin_listas_usa_la_por_defecto(self, _catalog):
@@ -192,6 +195,33 @@ class AfterOauthTests(unittest.TestCase):
                    side_effect=IntegrationError("Notion: red caida")):
             app.after_integration_oauth("notion")
         self.assertTrue(any("red caida" in m for m in messages(app)))
+
+
+class IntegrationRepairTests(unittest.TestCase):
+    def test_reactiva_ticktick_con_token_y_bandera_falsa(self):
+        app = make_app()
+        app.settings = FakeSettings({"integrations": {"ticktick": False}})
+        app.secrets.get_integration_secret.side_effect = (
+            lambda service: "token" if service == "ticktick" else None)
+        app._repair_integration_state()
+        self.assertTrue(app.settings.get("integrations")["ticktick"])
+        app.db.audit.assert_called_once()
+
+    def test_no_activa_sin_token(self):
+        app = make_app()
+        app.settings = FakeSettings({"integrations": {"ticktick": False}})
+        app._repair_integration_state()
+        self.assertFalse(app.settings.get("integrations")["ticktick"])
+        app.db.audit.assert_not_called()
+
+    def test_no_repite_la_reparacion(self):
+        app = make_app()
+        app.settings = FakeSettings({"integrations": {"ticktick": False}})
+        app.secrets.get_integration_secret.side_effect = (
+            lambda service: "token" if service == "ticktick" else None)
+        app._repair_integration_state()
+        app._repair_integration_state()
+        app.db.audit.assert_called_once()
 
 
 class PickReplyTests(unittest.TestCase):

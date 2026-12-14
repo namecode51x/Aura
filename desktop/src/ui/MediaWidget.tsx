@@ -30,7 +30,7 @@ export function MediaWidget({ compact = false }: { compact?: boolean }) {
       document.documentElement.style.setProperty('--cyan', color);
     });
     return () => {
-      unsubscribeAccent();
+      if (typeof unsubscribeAccent === 'function') unsubscribeAccent();
       document.documentElement.classList.remove('media-widget-html');
       document.body.classList.remove('media-widget-body');
     };
@@ -49,7 +49,7 @@ export function MediaWidget({ compact = false }: { compact?: boolean }) {
     const unsubscribe = window.aura.onMediaState(setMedia);
     return () => {
       active = false;
-      unsubscribe();
+      if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
 

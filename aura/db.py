@@ -23,7 +23,10 @@ CREATE TABLE IF NOT EXISTS messages (
     role     TEXT NOT NULL,          -- user | aura | system
     text     TEXT NOT NULL,
     channel  TEXT NOT NULL DEFAULT 'text',
-    session_id TEXT NOT NULL DEFAULT ''
+    session_id TEXT NOT NULL DEFAULT '',
+    scope    TEXT NOT NULL DEFAULT 'conversation',
+    source_ref TEXT NOT NULL DEFAULT '',
+    expires_at REAL
 );
 
 CREATE TABLE IF NOT EXISTS conversation_summaries (
@@ -64,7 +67,13 @@ CREATE TABLE IF NOT EXISTS preferences (
     status     TEXT NOT NULL DEFAULT 'approved',   -- approved | inferred
     active     INTEGER NOT NULL DEFAULT 1,
     created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
+    updated_at REAL NOT NULL,
+    scope      TEXT NOT NULL DEFAULT 'profile',
+    source_ref TEXT NOT NULL DEFAULT '',
+    confidence REAL NOT NULL DEFAULT 1.0,
+    sensitivity TEXT NOT NULL DEFAULT 'private',
+    expires_at REAL,
+    version    INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS user_profile (
@@ -108,7 +117,9 @@ CREATE TABLE IF NOT EXISTS memory_actions (
     ts         REAL NOT NULL,
     action     TEXT NOT NULL,
     subject    TEXT NOT NULL,
-    summary    TEXT NOT NULL
+    summary    TEXT NOT NULL,
+    scope      TEXT NOT NULL DEFAULT 'profile',
+    source_ref TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS memory_history (
@@ -202,9 +213,43 @@ CREATE TABLE IF NOT EXISTS reminders (
 CREATE INDEX IF NOT EXISTS idx_reminders_due
     ON reminders(state, notified_at, due_utc);
 
+CREATE TABLE IF NOT EXISTS alarms (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    next_fire_utc   TEXT NOT NULL,
+    local_time      TEXT NOT NULL,
+    days_json       TEXT NOT NULL DEFAULT '[]',
+    enabled         INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    tone            TEXT NOT NULL DEFAULT 'local',
+    snooze_minutes  INTEGER NOT NULL DEFAULT 5 CHECK (snooze_minutes IN (5, 10, 15)),
+    ringing         INTEGER NOT NULL DEFAULT 0 CHECK (ringing IN (0, 1)),
+    ring_started_at REAL,
+    ring_until      REAL,
+    last_state      TEXT NOT NULL DEFAULT 'scheduled',
+    last_fired_at   REAL,
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alarms_next
+    ON alarms(enabled, ringing, next_fire_utc, ring_until);
+
+CREATE TABLE IF NOT EXISTS hydration_events (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type      TEXT NOT NULL CHECK (
+        event_type IN ('intake', 'prompted', 'skipped_recent', 'skipped_idle',
+                       'skipped_stale', 'delivery_failed')),
+    occurred_at     REAL NOT NULL,
+    local_date      TEXT NOT NULL,
+    checkpoint      INTEGER,
+    UNIQUE(local_date, checkpoint)
+);
+CREATE INDEX IF NOT EXISTS idx_hydration_events_intake
+    ON hydration_events(event_type, local_date, occurred_at);
+
 CREATE TABLE IF NOT EXISTS autonomous_jobs (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     skill_id        TEXT NOT NULL,
+    routine_name    TEXT NOT NULL DEFAULT '',
     arguments_json  TEXT NOT NULL,
     action_summary  TEXT NOT NULL,
     risk_level      INTEGER NOT NULL,
@@ -258,6 +303,11 @@ CREATE TABLE IF NOT EXISTS content_index (
     content     TEXT NOT NULL DEFAULT '',   -- texto plano, truncado
     last_edited TEXT NOT NULL DEFAULT '',   -- ISO del servicio, si existe
     synced_at   REAL NOT NULL DEFAULT 0,
+    scope       TEXT NOT NULL DEFAULT 'project',
+    source_ref  TEXT NOT NULL DEFAULT '',
+    sensitivity TEXT NOT NULL DEFAULT 'private',
+    expires_at  REAL,
+    version     INTEGER NOT NULL DEFAULT 1,
     UNIQUE(service, remote_id)
 );
 
@@ -292,6 +342,8 @@ class Database:
         self._lock = threading.RLock()
         self.session_id = uuid.uuid4().hex
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._backup_before_reminder_migration(path)
+        self._backup_before_alarm_migration(path)
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
@@ -302,6 +354,72 @@ class Database:
             self._fts_enabled = self._setup_fts()
             self._migrate_columns()
             self._conn.commit()
+
+    @staticmethod
+    def _backup_before_reminder_migration(path: Path) -> None:
+        """Create a consistent sidecar backup before the additive schema change."""
+        if not path.is_file():
+            return
+        source = sqlite3.connect(path)
+        target = None
+        try:
+            exists = source.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='reminders'").fetchone()
+            if exists:
+                return
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            backup = path.with_name(path.name + f".pre-phase1-{stamp}.bak")
+            suffix = 1
+            while backup.exists():
+                backup = path.with_name(
+                    path.name + f".pre-phase1-{stamp}-{suffix}.bak")
+                suffix += 1
+            target = sqlite3.connect(backup)
+            source.backup(target)
+            target.commit()
+            check = target.execute("PRAGMA quick_check").fetchone()
+            if not check or check[0] != "ok":
+                backup.unlink(missing_ok=True)
+                raise sqlite3.DatabaseError(
+                    "No se pudo verificar la copia previa a la migración.")
+        finally:
+            source.close()
+            if target is not None:
+                target.close()
+
+    @staticmethod
+    def _backup_before_alarm_migration(path: Path) -> None:
+        """Keep a verified, consistent copy before adding the alarms table."""
+        if not path.is_file():
+            return
+        source = sqlite3.connect(path)
+        target = None
+        try:
+            exists = source.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='alarms'").fetchone()
+            if exists:
+                return
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            backup = path.with_name(path.name + f".pre-phase1b-{stamp}.bak")
+            suffix = 1
+            while backup.exists():
+                backup = path.with_name(
+                    path.name + f".pre-phase1b-{stamp}-{suffix}.bak")
+                suffix += 1
+            target = sqlite3.connect(backup)
+            source.backup(target)
+            target.commit()
+            check = target.execute("PRAGMA quick_check").fetchone()
+            if not check or check[0] != "ok":
+                backup.unlink(missing_ok=True)
+                raise sqlite3.DatabaseError(
+                    "No se pudo verificar la copia previa a la migración de alarmas.")
+        finally:
+            source.close()
+            if target is not None:
+                target.close()
 
     # -- esquema incremental --------------------------------------------------
     def _setup_fts(self) -> bool:
@@ -338,21 +456,77 @@ class Database:
             self._conn.execute(
                 "ALTER TABLE messages ADD COLUMN session_id TEXT NOT NULL "
                 "DEFAULT ''")
+        for name, definition in (
+                ("scope", "TEXT NOT NULL DEFAULT 'conversation'"),
+                ("source_ref", "TEXT NOT NULL DEFAULT ''"),
+                ("expires_at", "REAL")):
+            if name not in message_columns:
+                self._conn.execute(
+                    f"ALTER TABLE messages ADD COLUMN {name} {definition}")
         columns = {row[1] for row in self._conn.execute(
             "PRAGMA table_info(preferences)")}
         if "source" not in columns:
             self._conn.execute(
                 "ALTER TABLE preferences ADD COLUMN source TEXT NOT NULL "
                 "DEFAULT ''")
+        for name, definition in (
+                ("scope", "TEXT NOT NULL DEFAULT 'profile'"),
+                ("source_ref", "TEXT NOT NULL DEFAULT ''"),
+                ("confidence", "REAL NOT NULL DEFAULT 1.0"),
+                ("sensitivity", "TEXT NOT NULL DEFAULT 'private'"),
+                ("expires_at", "REAL"),
+                ("version", "INTEGER NOT NULL DEFAULT 1")):
+            if name not in columns:
+                self._conn.execute(
+                    f"ALTER TABLE preferences ADD COLUMN {name} {definition}")
+        content_columns = {row[1] for row in self._conn.execute(
+            "PRAGMA table_info(content_index)")}
+        for name, definition in (
+                ("scope", "TEXT NOT NULL DEFAULT 'project'"),
+                ("source_ref", "TEXT NOT NULL DEFAULT ''"),
+                ("sensitivity", "TEXT NOT NULL DEFAULT 'private'"),
+                ("expires_at", "REAL"),
+                ("version", "INTEGER NOT NULL DEFAULT 1")):
+            if name not in content_columns:
+                self._conn.execute(
+                    f"ALTER TABLE content_index ADD COLUMN {name} {definition}")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_preferences_scope_expiry "
+            "ON preferences(scope, expires_at, active)")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_source "
+            "ON messages(source_ref, scope)")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_content_source "
+            "ON content_index(source_ref, scope)")
         embedding_columns = {row[1] for row in self._conn.execute(
             "PRAGMA table_info(message_embeddings)")}
         if "version" not in embedding_columns:
             self._conn.execute(
                 "ALTER TABLE message_embeddings ADD COLUMN version INTEGER "
                 "NOT NULL DEFAULT 1")
+        autonomous_columns = {row[1] for row in self._conn.execute(
+            "PRAGMA table_info(autonomous_jobs)")}
+        if "routine_name" not in autonomous_columns:
+            self._conn.execute(
+                "ALTER TABLE autonomous_jobs ADD COLUMN routine_name TEXT "
+                "NOT NULL DEFAULT ''")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_autonomous_jobs_routine "
+            "ON autonomous_jobs(routine_name, status, created_at DESC)")
+        action_columns = {row[1] for row in self._conn.execute(
+            "PRAGMA table_info(memory_actions)")}
+        for name, definition in (
+                ("scope", "TEXT NOT NULL DEFAULT 'profile'"),
+                ("source_ref", "TEXT NOT NULL DEFAULT ''")):
+            if name not in action_columns:
+                self._conn.execute(
+                    f"ALTER TABLE memory_actions ADD COLUMN {name} {definition}")
 
     # -- chat history --------------------------------------------------------
-    def add_message(self, role: str, text: str, channel: str = "text") -> None:
+    def add_message(self, role: str, text: str, channel: str = "text", *,
+                    scope: str = "conversation", source_ref: str = "",
+                    expires_at: float | None = None) -> None:
         from aura.memory import redact_sensitive_content
 
         text, redacted = redact_sensitive_content(text)
@@ -362,8 +536,10 @@ class Database:
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO messages "
-                "(ts, role, text, channel, session_id) VALUES (?, ?, ?, ?, ?)",
-                (ts, role, text, channel, self.session_id),
+                "(ts, role, text, channel, session_id, scope, source_ref, "
+                "expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (ts, role, text, channel, self.session_id, scope, source_ref,
+                 expires_at),
             )
             if self._fts_enabled:
                 self._conn.execute(
@@ -671,11 +847,58 @@ class Database:
             self._conn.commit()
             return total
 
+    def erase_source(self, source_ref: str) -> dict[str, int]:
+        """Atomically erase a source and all local derived indexes/caches."""
+        source_ref = (source_ref or "").strip()
+        if not source_ref:
+            raise ValueError("source_ref es obligatorio para borrar una fuente")
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                message_rows = self._conn.execute(
+                    "SELECT id FROM messages WHERE source_ref=?", (source_ref,)
+                ).fetchall()
+                message_ids = [int(row[0]) for row in message_rows]
+                for message_id in message_ids:
+                    self._conn.execute(
+                        "DELETE FROM message_embeddings WHERE message_id=?",
+                        (message_id,))
+                    if self._fts_enabled:
+                        self._conn.execute(
+                            "DELETE FROM messages_fts WHERE rowid=?", (message_id,))
+                messages = self._conn.execute(
+                    "DELETE FROM messages WHERE source_ref=?", (source_ref,)
+                ).rowcount
+                preferences = self._conn.execute(
+                    "DELETE FROM preferences WHERE source_ref=?", (source_ref,)
+                ).rowcount
+                content = self._conn.execute(
+                    "SELECT id FROM content_index WHERE source_ref=?", (source_ref,)
+                ).fetchall()
+                for row in content:
+                    if self._fts_enabled:
+                        self._conn.execute(
+                            "DELETE FROM content_index_fts WHERE rowid=?", (row[0],))
+                content_count = self._conn.execute(
+                    "DELETE FROM content_index WHERE source_ref=?", (source_ref,)
+                ).rowcount
+                self._conn.execute(
+                    "DELETE FROM memory_history WHERE source=?", (source_ref,))
+                self._conn.commit()
+            except sqlite3.Error:
+                self._conn.rollback()
+                raise
+        return {"messages": messages, "preferences": preferences,
+                "content_index": content_count}
+
     # -- indice de contenido de integraciones (notion/ticktick) ---------------
     def content_index_upsert(self, service: str, remote_id: str,
                              title: str = "", url: str = "",
                              content: str = "",
-                             last_edited: str = "") -> bool:
+                             last_edited: str = "", *,
+                             scope: str = "project", source_ref: str = "",
+                             sensitivity: str = "private",
+                             expires_at: float | None = None) -> bool:
         """Inserta o actualiza un item del indice. True si CAMBIO algo.
 
         Guardar una pagina que sigue igual no invalida nada: se reciben
@@ -700,10 +923,10 @@ class Database:
             if row is None:
                 cur = self._conn.execute(
                     "INSERT INTO content_index (service, remote_id, title, "
-                    "url, content, last_edited, synced_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "url, content, last_edited, synced_at, scope, source_ref, "
+                    "sensitivity, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (service, remote_id, title, url, content, last_edited,
-                     now))
+                     now, scope, source_ref[:160], sensitivity, expires_at))
                 rowid = cur.lastrowid
             else:
                 rowid = self._conn.execute(
@@ -711,8 +934,10 @@ class Database:
                     "remote_id=?", (service, remote_id)).fetchone()[0]
                 self._conn.execute(
                     "UPDATE content_index SET title=?, url=?, content=?, "
-                    "last_edited=?, synced_at=? WHERE id=?",
-                    (title, url, content, last_edited, now, rowid))
+                    "last_edited=?, synced_at=?, scope=?, source_ref=?, "
+                    "sensitivity=?, expires_at=? WHERE id=?",
+                    (title, url, content, last_edited, now, scope,
+                     source_ref[:160], sensitivity, expires_at, rowid))
             if self._fts_enabled:
                 self._conn.execute(
                     "DELETE FROM content_index_fts WHERE rowid=?", (rowid,))
@@ -723,12 +948,12 @@ class Database:
             return True
 
     def content_index_match(self, service: str, tokens: list[str],
-                            limit: int = 8) -> list[sqlite3.Row]:
+                            limit: int = 8, *, scope: str = "project") -> list[sqlite3.Row]:
         """Paginas/tareas con mas BM25 para los tokens, o [] si FTS5 no existe."""
         safe = [t for t in (tokens or []) if t.isalnum()][:12]
         if not safe or limit <= 0:
             return []
-        where = "AND i.service=?"
+        where = "AND i.service=? AND i.scope=?"
         if self._fts_enabled:
             match = " OR ".join(f'"{t}"' for t in safe)
             sql = ("SELECT i.id, i.service, i.remote_id, i.title, i.url, "
@@ -738,17 +963,19 @@ class Database:
                    "ON i.id = f.rowid WHERE content_index_fts MATCH ? "
                    + where + " ORDER BY score LIMIT ?")
             with self._lock:
-                return list(self._conn.execute(sql, (match, service, limit)))
+                return list(self._conn.execute(sql, (match, service, scope, limit)))
         # Sin FTS5: LIKE honesto en el texto plano.
         likes = ["%" + t.lower() + "%" for t in safe]
         clauses = " OR ".join("(LOWER(i.title) LIKE ? OR LOWER(i.content) "
                               "LIKE ?)" for _ in safe)
         sql = ("SELECT i.*, 0.0 AS score FROM content_index i WHERE "
-               "(" + clauses + ") AND i.service=? ORDER BY i.title LIMIT ?")
+               "(" + clauses + ") AND i.service=? AND i.scope=? "
+               "ORDER BY i.title LIMIT ?")
         params: list = []
         for like in likes:
             params.extend([like, like])
         params.append(service)
+        params.append(scope)
         params.append(limit)
         with self._lock:
             return list(self._conn.execute(sql, tuple(params)))
@@ -960,6 +1187,13 @@ class Database:
             cur = self._conn.execute(sql, params)
             self._conn.commit()
             return cur.lastrowid
+
+    def execute_count(self, sql: str, params: tuple = ()) -> int:
+        """Run a statement and return its affected-row count."""
+        with self._lock:
+            cur = self._conn.execute(sql, params)
+            self._conn.commit()
+            return cur.rowcount
 
     # -- audit ---------------------------------------------------------------
     def audit(self, event: str, detail: str = "") -> None:

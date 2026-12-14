@@ -1,20 +1,13 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import type { AnimationEvent as ReactAnimationEvent, MutableRefObject } from 'react';
+import hologramGirlSrc from '../assets/aura-hologram-girl.png';
 
 type Activity = 'idle' | 'listening' | 'thinking' | 'speaking';
-
 type Stage = 'off' | 'materialize' | 'steady' | 'dematerialize';
 
-/**
- * Holograma proyectado de AURA (estilo asistente de IA, tipo Cortana):
- * busto femenino luminoso con halo, cono de luz y pedestal, scanlines,
- * particulas ascendentes y labios sincronizados al nivel de audio.
- *
- * Animaciones de entrada y salida: al montar y al empezar a hablar se
- * MATERIALIZA (barrido de luz + parpadeo de encendido); cuando termina de
- * hablar se DESMATERIALIZA hacia el modo de espera (silueta tenue). El
- * modo de bajo consumo salta las animaciones y deja la silueta estatica.
- */
+const signalBars = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+const ringCount = 3;
+
 function HologramFigureImpl({
   activity,
   levelRef,
@@ -25,55 +18,100 @@ function HologramFigureImpl({
   lowPower?: boolean;
 }) {
   const [stage, setStage] = useState<Stage>(lowPower ? 'steady' : 'off');
+  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const previousActivity = useRef(activity);
-  const mouth = useRef<SVGEllipseElement>(null);
-  const chestCore = useRef<SVGPathElement>(null);
+  const core = useRef<SVGCircleElement>(null);
+  const halo = useRef<SVGCircleElement>(null);
+  const bars = useRef<Array<SVGRectElement | null>>([]);
+  const rings = useRef<Array<SVGEllipseElement | null>>([]);
+  const instanceId = useId().replace(/:/g, '');
+  const gradientId = `aura-signal-${instanceId}`;
 
-  // Entrada al montar (una sola vez).
   useEffect(() => {
-    if (lowPower) return undefined;
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const updateMotionPreference = () => setReducedMotion(query.matches);
+    query.addEventListener('change', updateMotionPreference);
+    return () => query.removeEventListener('change', updateMotionPreference);
+  }, []);
+
+  useEffect(() => {
+    if (lowPower || reducedMotion) {
+      setStage('steady');
+      return undefined;
+    }
     setStage('materialize');
     return undefined;
-  }, [lowPower]);
+  }, [lowPower, reducedMotion]);
 
-  // Transiciones: empezar a hablar -> materializar; terminar -> desmaterializar.
   useEffect(() => {
-    if (lowPower) return undefined;
     const previous = previousActivity.current;
     if (activity === previousActivity.current) return undefined;
     previousActivity.current = activity;
+    if (lowPower || reducedMotion) return undefined;
     if (activity === 'speaking' && previous !== 'speaking') {
       setStage('materialize');
     } else if (previous === 'speaking' && activity === 'idle') {
       setStage('dematerialize');
     }
     return undefined;
-  }, [activity, lowPower]);
+  }, [activity, lowPower, reducedMotion]);
 
-  // Labios y nucleo del pecho sincronizados al audio (rAF, sin re-renders).
+  // Sync solo atributos SVG, sin estado React ni filtro SVG costoso por frame.
   useEffect(() => {
-    if (activity !== 'speaking' || lowPower) return undefined;
-    let raf = 0;
-    const tick = () => {
-      const amplitude = Math.min(1, Math.max(0, levelRef?.current ?? 0));
-      const eased = amplitude < 0.28 ? amplitude / 0.28 * 0.6 : 0.6 + (amplitude - 0.28) * 0.5;
-      mouth.current?.setAttribute('opacity', String(0.14 + eased * 0.86));
-      mouth.current?.setAttribute('ry', String(1.9 + eased * 3.1));
-      mouth.current?.setAttribute('rx', String(5 + eased * 2.2));
-      chestCore.current?.setAttribute('opacity', String(0.38 + eased * 0.62));
-      chestCore.current?.setAttribute('filter', eased > 0.55 ? 'url(#holo-glow-strong)' : 'url(#holo-glow)');
-      raf = window.requestAnimationFrame(tick);
+    const resetAudioShape = () => {
+      core.current?.setAttribute('r', '7');
+      halo.current?.setAttribute('opacity', '0.12');
+      bars.current.forEach((bar) => {
+        bar?.setAttribute('y', '238');
+        bar?.setAttribute('height', '8');
+      });
+      rings.current.forEach((ring, index) => {
+        ring?.setAttribute('rx', String(53 + index * 13));
+        ring?.setAttribute('ry', String(5 + index * 0.7));
+        ring?.setAttribute('opacity', '0');
+      });
     };
-    raf = window.requestAnimationFrame(tick);
+
+    if (activity !== 'speaking' || lowPower || reducedMotion) {
+      resetAudioShape();
+      return undefined;
+    }
+
+    const syncAudioShape = () => {
+      const rawLevel = levelRef?.current ?? 0;
+      const inputAmplitude = Math.min(
+        1,
+        Math.max(0, Number.isFinite(rawLevel) ? rawLevel : 0),
+      );
+      const speakingPulse = 0.18 + (Math.sin(performance.now() / 170) + 1) * 0.12;
+      const amplitude = Math.max(inputAmplitude, speakingPulse);
+      core.current?.setAttribute('r', (7 + amplitude * 2).toFixed(1));
+      halo.current?.setAttribute('opacity', (0.12 + amplitude * 0.2).toFixed(2));
+
+      const midpoint = (signalBars.length - 1) / 2;
+      bars.current.forEach((bar, index) => {
+        if (!bar) return;
+        const profile = 1 - Math.abs(index - midpoint) / (midpoint + 1);
+        const height = 2.5 + amplitude * (4 + profile * 12);
+        bar.setAttribute('y', (242 - height / 2).toFixed(1));
+        bar.setAttribute('height', height.toFixed(1));
+      });
+
+      rings.current.forEach((ring, index) => {
+        if (!ring) return;
+        ring.setAttribute('rx', (53 + index * 13 + amplitude * 8).toFixed(1));
+        ring.setAttribute('ry', (5 + amplitude * 2).toFixed(1));
+        ring.setAttribute('opacity', (0.1 + amplitude * 0.22).toFixed(2));
+      });
+    };
+
+    syncAudioShape();
+    const timer = window.setInterval(syncAudioShape, 100);
     return () => {
-      window.cancelAnimationFrame(raf);
-      mouth.current?.setAttribute('opacity', '0.14');
-      mouth.current?.setAttribute('ry', '1.9');
-      mouth.current?.setAttribute('rx', '5');
-      chestCore.current?.setAttribute('opacity', '0.38');
-      chestCore.current?.setAttribute('filter', 'url(#holo-glow)');
+      window.clearInterval(timer);
+      resetAudioShape();
     };
-  }, [activity, levelRef, lowPower]);
+  }, [activity, levelRef, lowPower, reducedMotion]);
 
   function handleAnimationEnd(event: ReactAnimationEvent) {
     if (event.animationName.startsWith('holo-materialize') || event.animationName.startsWith('holo-dematerialize')) {
@@ -81,149 +119,95 @@ function HologramFigureImpl({
     }
   }
 
-  const stageClass = lowPower ? 'steady' : stage;
+  const stageClass = lowPower || reducedMotion ? 'steady' : stage;
 
   return (
-    <svg className="holo-svg" viewBox="0 0 320 320" role="img" aria-label={`Holograma de Aura: ${activity}`}>
+    <svg className="holo-svg aura-signal-svg" viewBox="0 0 320 320" aria-hidden="true">
       <defs>
-        <linearGradient id="holo-cone-gradient" x1="0" y1="1" x2="0" y2="0">
-          <stop offset="0" style={{ stopColor: 'var(--cyan)', stopOpacity: 0.2 }} />
-          <stop offset=".55" style={{ stopColor: 'var(--cyan)', stopOpacity: 0.06 }} />
-          <stop offset="1" style={{ stopColor: 'var(--violet)', stopOpacity: 0 }} />
-        </linearGradient>
-        <linearGradient id="holo-figure-gradient" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" style={{ stopColor: 'var(--cyan)', stopOpacity: 0.34 }} />
-          <stop offset=".42" style={{ stopColor: 'var(--cyan)', stopOpacity: 0.14 }} />
-          <stop offset="1" style={{ stopColor: 'var(--violet)', stopOpacity: 0.1 }} />
-        </linearGradient>
-        <linearGradient id="holo-hair-gradient" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" style={{ stopColor: 'var(--cyan)', stopOpacity: 0.5 }} />
-          <stop offset="1" style={{ stopColor: 'var(--magenta)', stopOpacity: 0.12 }} />
-        </linearGradient>
-        <radialGradient id="holo-head-halo">
-          <stop offset="0" style={{ stopColor: 'var(--cyan)', stopOpacity: 0.4 }} />
-          <stop offset="1" style={{ stopColor: 'var(--cyan)', stopOpacity: 0 }} />
+        <radialGradient id={`${gradientId}-core`}>
+          <stop offset="0" stopColor="#b7f7ff" stopOpacity=".92" />
+          <stop offset=".28" stopColor="#54d9ff" stopOpacity=".72" />
+          <stop offset="1" stopColor="#1686a9" stopOpacity=".12" />
         </radialGradient>
-        <filter id="holo-glow" x="-60%" y="-60%" width="220%" height="220%">
-          <feGaussianBlur stdDeviation="2.4" result="blur" />
-          <feMerge>
-            <feMergeNode in="blur" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
-        <filter id="holo-glow-strong" x="-80%" y="-80%" width="260%" height="260%">
-          <feGaussianBlur stdDeviation="4.6" result="blur" />
-          <feMerge>
-            <feMergeNode in="blur" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
+        <radialGradient id={`${gradientId}-halo`}>
+          <stop offset="0" stopColor="#42d9ff" stopOpacity=".22" />
+          <stop offset="1" stopColor="#42d9ff" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={`${gradientId}-hair`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#dffbff" stopOpacity=".76" />
+          <stop offset=".48" stopColor="#54d9ff" stopOpacity=".48" />
+          <stop offset="1" stopColor="#1686a9" stopOpacity=".28" />
+        </linearGradient>
+        <linearGradient id={`${gradientId}-silhouette`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#b9f5ff" stopOpacity=".46" />
+          <stop offset=".58" stopColor="#54d9ff" stopOpacity=".2" />
+          <stop offset="1" stopColor="#1686a9" stopOpacity=".08" />
+        </linearGradient>
       </defs>
 
-      {/* Escena holografica: aqui vive la fase materialize/steady/dematerialize */}
-      <g className={`holo-scene holo-scene--${stageClass}`} onAnimationEnd={handleAnimationEnd}>
-        {/* Halo tras la cabeza */}
-        <circle className="holo-halo" cx="160" cy="126" r="86" fill="url(#holo-head-halo)" />
+      <g className={`holo-scene holo-scene--${stageClass} aura-signal-scene`} onAnimationEnd={handleAnimationEnd}>
+        <g className="holo-figure aura-signal-figure">
+          <circle className="aura-signal-halo" cx="160" cy="143" r="108" fill={`url(#${gradientId}-halo)`} />
+          <circle className="aura-signal-orbit aura-signal-orbit--outer" cx="160" cy="151" r="119" />
+          <circle className="aura-signal-orbit aura-signal-orbit--inner" cx="160" cy="151" r="101" />
+          <path className="aura-signal-arc" d="M 70 94 A 116 116 0 0 1 130 39" />
+          <path className="aura-signal-arc aura-signal-arc--secondary" d="M 243 218 A 116 116 0 0 1 202 258" />
+          <circle className="aura-signal-node" cx="160" cy="30" r="2.3" />
+          <circle className="aura-signal-node aura-signal-node--secondary" cx="160" cy="270" r="1.7" />
 
-        {/* Cono de proyeccion + base fisica */}
-        <g className="holo-cone">
-          <path d="M138 262 L106 66 L214 66 L182 262 Z" fill="url(#holo-cone-gradient)" />
-        </g>
-        <g className="holo-base">
-          <ellipse cx="160" cy="266" rx="58" ry="9" style={{ fill: 'var(--cyan)' }} opacity=".08" />
-          <ellipse cx="160" cy="266" rx="58" ry="9" fill="none" style={{ stroke: 'var(--cyan)' }} strokeOpacity=".4" strokeWidth="1" />
-          <ellipse cx="160" cy="266" rx="30" ry="4.6" style={{ fill: 'var(--cyan)' }} opacity=".3" filter="url(#holo-glow)" />
-        </g>
+          <g className="holo-aura-field" aria-hidden="true">
+            <ellipse className="holo-aura-ring holo-aura-ring--one" cx="160" cy="151" rx="124" ry="145" />
+            <ellipse className="holo-aura-ring holo-aura-ring--two" cx="160" cy="151" rx="132" ry="154" />
+            <path className="holo-aura-sweep" d="M 43 120 A 134 154 0 0 1 112 22" />
+            <path className="holo-aura-sweep holo-aura-sweep--secondary" d="M 208 281 A 134 154 0 0 1 277 182" />
+            <circle className="holo-particle holo-particle--1" cx="54" cy="195" r="1.5" />
+            <circle className="holo-particle holo-particle--2" cx="79" cy="119" r="1" />
+            <circle className="holo-particle holo-particle--3" cx="102" cy="52" r="1.4" />
+            <circle className="holo-particle holo-particle--4" cx="139" cy="25" r=".9" />
+            <circle className="holo-particle holo-particle--5" cx="216" cy="51" r="1.3" />
+            <circle className="holo-particle holo-particle--6" cx="248" cy="106" r="1" />
+            <circle className="holo-particle holo-particle--7" cx="264" cy="171" r="1.5" />
+            <circle className="holo-particle holo-particle--8" cx="228" cy="245" r="1" />
+            <circle className="holo-particle holo-particle--9" cx="166" cy="278" r="1.4" />
+            <circle className="holo-particle holo-particle--10" cx="101" cy="251" r=".9" />
+          </g>
 
-        {/* Lineas de escaneo horizontales dentro del cono */}
-        <g className="holo-scanlines" aria-hidden="true">
-          {[96, 116, 136, 156, 176, 196, 216, 236].map((y, index) => (
-            <line key={y} x1={112 + (index % 2) * 4} y1={y} x2={208 - (index % 2) * 4} y2={y}
-              style={{ stroke: 'var(--cyan)' }} strokeOpacity=".12" strokeWidth="1" />
-          ))}
-        </g>
+          <image className="holo-real-figure" href={hologramGirlSrc} x="29" y="3" width="262" height="262" preserveAspectRatio="xMidYMid meet" aria-label="Aura, asistente holográfica" />
+          <path className="holo-real-scan" d="M 38 76 H 282 M 38 127 H 282 M 38 178 H 282 M 38 229 H 282" />
+          <ellipse className="holo-real-floor" cx="160" cy="252" rx="78" ry="7" />
 
-        {/* Barrido de encendido (solo durante la materializacion) */}
-        <g className="holo-entrance" aria-hidden="true">
-          <rect className="holo-scan-beam" x="102" y="258" width="116" height="3" rx="1.5" fill="#f4feff" />
-          <rect className="holo-scan-trail" x="102" y="258" width="116" height="52" fill="url(#holo-cone-gradient)" opacity=".5" />
-        </g>
-
-        {/* Particulas ascendentes */}
-        <g className="holo-particles" aria-hidden="true">
-          {[
-            [130, 250, 1.6, 0], [166, 254, 1.2, -1.1], [192, 248, 1.9, -2.2],
-            [148, 252, 1.1, -3], [204, 251, 1.4, -3.9], [138, 255, 1.3, -4.6],
-            [178, 249, 1.1, -5.4], [156, 250, 1.7, -6.2],
-          ].map(([cx, cy, r, delay], index) => (
-            <circle key={index} className={`holo-particle holo-particle--${index + 1}`} cx={cx} cy={cy} r={r}
-              style={{ fill: index % 3 === 1 ? 'var(--magenta)' : 'var(--cyan)' }} />
-          ))}
-        </g>
-
-        {/* La figura: busto femenino holografico */}
-        <g className="holo-figure">
-          {/* Peinado voluminoso detras de la cabeza */}
-          <path className="holo-hair-back"
-            d="M113 190 C100 156 104 112 130 94 C147 81 173 81 190 94 C216 112 220 156 207 190 C214 148 202 116 160 112 C118 116 106 148 113 190 Z"
-            fill="url(#holo-hair-gradient)" opacity=".5" />
-          {/* Melena lateral cayendo sobre los hombros */}
-          <path className="holo-strand holo-strand--left" d="M114 148 C108 186 112 220 124 248" fill="none"
-            style={{ stroke: 'var(--cyan)' }} strokeOpacity=".45" strokeWidth="2" strokeLinecap="round" />
-          <path className="holo-strand holo-strand--left" d="M121 156 C118 190 120 214 128 240" fill="none"
-            style={{ stroke: 'var(--cyan)' }} strokeOpacity=".28" strokeWidth="1.2" strokeLinecap="round" />
-          <path className="holo-strand holo-strand--right" d="M206 148 C212 186 208 220 196 248" fill="none"
-            style={{ stroke: 'var(--cyan)' }} strokeOpacity=".45" strokeWidth="2" strokeLinecap="round" />
-          <path className="holo-strand holo-strand--right" d="M199 156 C202 190 200 214 192 240" fill="none"
-            style={{ stroke: 'var(--magenta)' }} strokeOpacity=".3" strokeWidth="1.2" strokeLinecap="round" />
-
-          {/* Rostro */}
-          <path className="holo-face"
-            d="M140 122 C140 104 149 95 160 95 C171 95 180 104 180 122 C180 144 172 164 160 170 C148 164 140 144 140 122 Z"
-            fill="url(#holo-figure-gradient)" />
-          <path className="holo-face" d="M140 122 C140 104 149 95 160 95 C171 95 180 104 180 122 C180 144 172 164 160 170 C148 164 140 144 140 122 Z"
-            fill="none" style={{ stroke: 'var(--cyan)' }} strokeOpacity=".55" strokeWidth="1" />
-
-          {/* Ojos luminosos */}
-          <ellipse className="holo-eye" cx="150" cy="128" rx="3.4" ry="1.7" fill="#f2feff" filter="url(#holo-glow)" />
-          <ellipse className="holo-eye" cx="170" cy="128" rx="3.4" ry="1.7" fill="#f2feff" filter="url(#holo-glow)" />
-
-          {/* Pomulos y nariz sutiles */}
-          <path d="M143 138 C146 143 149 145 152 146" fill="none" style={{ stroke: 'var(--cyan)' }} strokeOpacity=".25" strokeWidth="1" />
-          <path d="M177 138 C174 143 171 145 168 146" fill="none" style={{ stroke: 'var(--cyan)' }} strokeOpacity=".25" strokeWidth="1" />
-          <path d="M160 132 L160 139" style={{ stroke: 'var(--cyan)' }} strokeOpacity=".2" strokeWidth="1" strokeLinecap="round" />
-
-          {/* Boca reactiva */}
-          <ellipse ref={mouth} className="holo-mouth" cx="160" cy="149" rx="5" ry="1.9" fill="#ffffff" opacity=".14" filter="url(#holo-glow)" />
-
-          {/* Cuello y torso */}
-          <path className="holo-neck"
-            d="M150 164 C151 172 150 178 146 182 L174 182 C170 178 169 172 170 164 C163 170 157 170 150 164 Z"
-            fill="url(#holo-figure-gradient)" opacity=".8" />
-          <path className="holo-torso"
-            d="M104 252 C108 222 122 200 146 186 L152 181 L168 181 L174 186 C198 200 212 222 216 252 Z"
-            fill="url(#holo-figure-gradient)" />
-          <path className="holo-torso" d="M104 252 C108 222 122 200 146 186 L152 181 L168 181 L174 186 C198 200 212 222 216 252 Z"
-            fill="none" style={{ stroke: 'var(--cyan)' }} strokeOpacity=".45" strokeWidth="1" />
-          {/* Escote tecnico y nucleo del pecho */}
-          <path d="M146 186 L160 208 L174 186" fill="none" style={{ stroke: 'var(--cyan)' }} strokeOpacity=".35" strokeWidth="1" />
-          <path d="M140 196 C152 190 168 190 180 196" fill="none" style={{ stroke: 'var(--cyan)' }} strokeOpacity=".22" strokeWidth="1" />
-          <path d="M139 216 L181 216" style={{ stroke: 'var(--cyan)' }} strokeOpacity=".14" strokeWidth="1" strokeDasharray="3 4" />
-          <path ref={chestCore} className="holo-core" d="M160 200 L166 206 L160 212 L154 206 Z"
-            style={{ fill: 'var(--cyan)' }} opacity=".38" filter="url(#holo-glow)" />
-
-          {/* Ondas de voz que emanan del pecho al hablar */}
-          <g className="holo-voice-rings" aria-hidden="true">
-            {[0, 1, 2].map((index) => (
-              <ellipse key={index} className={`holo-ring holo-ring--${index + 1}`} cx="160" cy="212"
-                rx={18 + index * 11} ry={2.6 + index * 0.6} fill="none"
-                style={{ stroke: index === 1 ? 'var(--magenta)' : 'var(--cyan)' }} strokeWidth="1" />
+          <g className="aura-signal-ripples" aria-hidden="true">
+            {Array.from({ length: ringCount }, (_, index) => (
+              <ellipse
+                key={index}
+                ref={(node) => { rings.current[index] = node; }}
+                className={`aura-signal-ripple aura-signal-ripple--${index + 1}`}
+                cx="160"
+                cy="252"
+                rx={66 + index * 15}
+                ry={5 + index * 0.7}
+                fill="none"
+              />
             ))}
           </g>
 
-          {/* Reflejo del busto sobre la base */}
-          <g className="holo-reflection" aria-hidden="true">
-            <ellipse cx="160" cy="259" rx="34" ry="4.5" style={{ fill: 'var(--cyan)' }} opacity=".1" />
+          <circle ref={halo} className="aura-signal-core-halo" cx="160" cy="213" r="26" fill={`url(#${gradientId}-halo)`} opacity=".12" />
+          <circle ref={core} className="aura-signal-core" cx="160" cy="213" r="7" fill={`url(#${gradientId}-core)`} />
+          <circle className="aura-signal-core-outline" cx="160" cy="213" r="14" fill="none" />
+          <circle className="aura-signal-core-center" cx="160" cy="213" r="2" />
+
+          <g className="aura-signal-bars" aria-hidden="true">
+            {signalBars.map((index) => (
+              <rect
+                key={index}
+                ref={(node) => { bars.current[index] = node; }}
+                x={130 + index * 7.5}
+                y="260"
+                width="3.8"
+                height="8"
+                rx="1.9"
+              />
+            ))}
           </g>
         </g>
       </g>

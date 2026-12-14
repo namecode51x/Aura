@@ -17,7 +17,7 @@ from aura import skill_registry
 
 log = logging.getLogger("aura.work_queue")
 
-_SAFE_AUTONOMOUS_SKILLS = frozenset({
+SAFE_AUTONOMOUS_SKILLS = frozenset({
     "deep_research", "knowledge_search", "knowledge_folders",
     "system_info", "web_search", "web_fetch",
 })
@@ -28,6 +28,7 @@ _SECRET_VALUE = re.compile(
     r"(?i)\b(?:tvly-[A-Za-z0-9_-]*|gsk_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|"
     r"gh[pousr]_[A-Za-z0-9_]{8,}|Bearer\s+\S+)\b")
 _MAX_QUEUED = 100
+_MAX_ROUTINES = 20
 _MAX_ATTEMPTS = 3
 _HARD_HOURLY_CAP = 4
 _HARD_DAILY_CAP = 12
@@ -37,6 +38,7 @@ _HARD_DAILY_CAP = 12
 class WorkJob:
     job_id: int
     skill_id: str
+    routine_name: str
     status: str
     action_summary: str
     risk_level: int
@@ -54,6 +56,7 @@ class WorkJob:
         return cls(
             job_id=int(row["id"]),
             skill_id=str(row["skill_id"]),
+            routine_name=str(row["routine_name"] or ""),
             status=str(row["status"]),
             action_summary=str(row["action_summary"]),
             risk_level=int(row["risk_level"]),
@@ -75,6 +78,16 @@ class WorkReturnReport:
     spoken: str
     continuity: str = ""
     continuity_spoken: str = ""
+
+
+@dataclass(frozen=True)
+class RoutinePreview:
+    name: str
+    skill_id: str
+    skill_name: str
+    action_summary: str
+    repeat_seconds: int
+    network_domains: tuple[str, ...]
 
 
 def _contains_secret(value: Any) -> bool:
@@ -175,7 +188,9 @@ class AutonomousWorkQueue:
 
     def enqueue(self, skill_id: str, arguments: dict[str, Any], *,
                 priority: int = 0,
-                repeat_seconds: int | None = None) -> WorkJob:
+                repeat_seconds: int | None = None,
+                routine_name: str | None = None,
+                start_after_seconds: int | None = None) -> WorkJob:
         manifest = self._executor.registry.get(skill_id)
         validated = self._executor.registry.validate_arguments(
             skill_id, arguments)
@@ -193,6 +208,19 @@ class AutonomousWorkQueue:
                     or manifest.confirmation_locked:
                 raise ValueError(
                     "Las acciones que requieren aprobación no pueden repetirse.")
+        if routine_name is not None:
+            routine_name = self._validate_routine_name(routine_name)
+            if skill_id not in SAFE_AUTONOMOUS_SKILLS:
+                raise ValueError(
+                    "La skill no está aprobada para rutinas autónomas.")
+            if repeat_seconds is None:
+                raise ValueError("Una rutina debe tener una recurrencia.")
+            if start_after_seconds != repeat_seconds:
+                raise ValueError(
+                    "La primera ejecución de una rutina debe esperar su intervalo.")
+        elif start_after_seconds is not None:
+            raise ValueError(
+                "El inicio diferido solo está disponible para rutinas.")
         payload = json.dumps(validated, ensure_ascii=False, sort_keys=True,
                              separators=(",", ":"))
         if len(payload) > 8192:
@@ -202,14 +230,14 @@ class AutonomousWorkQueue:
         needs_approval = (
             risk >= 2 or manifest.confirmation_required
             or manifest.confirmation_locked
-            or skill_id not in _SAFE_AUTONOMOUS_SKILLS)
+            or skill_id not in SAFE_AUTONOMOUS_SKILLS)
         status = "awaiting_approval" if needs_approval else "queued"
         reason = ""
         if risk >= 2:
             reason = "riesgo 2 o 3: requiere aprobación escrita al regresar"
         elif manifest.confirmation_required or manifest.confirmation_locked:
             reason = "la skill exige confirmación escrita"
-        elif skill_id not in _SAFE_AUTONOMOUS_SKILLS:
+        elif skill_id not in SAFE_AUTONOMOUS_SKILLS:
             reason = "no tiene presupuesto autónomo verificado"
         now = self._clock()
         budget = self._budget_for(skill_id, manifest.timeout_seconds)
@@ -221,21 +249,178 @@ class AutonomousWorkQueue:
             active = self._db.query_one(
                 "SELECT COUNT(*) AS count FROM autonomous_jobs "
                 "WHERE status IN ('queued', 'running', 'awaiting_approval', "
-                "'approval_pending')")
+                "'approval_pending', 'paused')")
             if int(active["count"]) >= _MAX_QUEUED:
                 raise ValueError("La cola alcanzó su máximo de 100 tareas.")
+            if routine_name is not None:
+                self._ensure_routine_name_available(routine_name)
             job_id = self._db.execute(
                 "INSERT INTO autonomous_jobs "
-                "(skill_id, arguments_json, action_summary, risk_level, "
+                "(skill_id, routine_name, arguments_json, action_summary, risk_level, "
                 "priority, status, budget_json, repeat_seconds, next_run_at, "
                 "created_at, updated_at, last_error) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (skill_id, payload, action_summary, risk, priority, status,
-                 json.dumps(budget, sort_keys=True), repeat_seconds, now,
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (skill_id, routine_name or "", payload, action_summary, risk,
+                 priority, status, json.dumps(budget, sort_keys=True),
+                 repeat_seconds, now + (start_after_seconds or 0),
                  now, now, reason))
             self._audit("queued", job_id, skill_id, status)
             self._condition.notify_all()
         return self.get_job(job_id)
+
+    def preview_routine(self, name: str, skill_id: str,
+                        arguments: dict[str, Any],
+                        repeat_seconds: int) -> RoutinePreview:
+        clean_name = self._validate_routine_name(name)
+        if type(repeat_seconds) is not int or not 3600 <= repeat_seconds <= 30 * 86400:
+            raise ValueError(
+                "La recurrencia debe estar entre 1 hora y 30 días.")
+        if skill_id not in SAFE_AUTONOMOUS_SKILLS:
+            raise ValueError(
+                "La skill no está aprobada para rutinas autónomas.")
+        manifest = self._executor.registry.get(skill_id)
+        validated = self._executor.registry.validate_arguments(
+            skill_id, arguments)
+        if _contains_secret(validated):
+            raise ValueError(
+                "Las rutinas no guardan claves, credenciales, scripts ni tokens.")
+        payload = json.dumps(validated, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":"))
+        if len(payload) > 8192:
+            raise ValueError("Los argumentos de la rutina superan 8 KB.")
+        with self._condition:
+            self._ensure_routine_name_available(clean_name)
+        safe_args = skill_registry.redact(validated)
+        summary = (
+            f"{manifest.name} · argumentos "
+            f"{json.dumps(safe_args, ensure_ascii=False, sort_keys=True)}")
+        return RoutinePreview(
+            clean_name, skill_id, manifest.name, summary, repeat_seconds,
+            tuple(manifest.network_domains))
+
+    def create_routine(self, name: str, skill_id: str,
+                       arguments: dict[str, Any],
+                       repeat_seconds: int) -> WorkJob:
+        preview = self.preview_routine(
+            name, skill_id, arguments, repeat_seconds)
+        return self.enqueue(
+            preview.skill_id, arguments, repeat_seconds=preview.repeat_seconds,
+            routine_name=preview.name,
+            start_after_seconds=preview.repeat_seconds)
+
+    def list_routines(self, limit: int = 50) -> list[WorkJob]:
+        bounded = max(1, min(int(limit), 100))
+        rows = self._db.query(
+            "SELECT * FROM autonomous_jobs WHERE routine_name != '' "
+            "ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 "
+            "WHEN 'paused' THEN 2 ELSE 3 END, created_at DESC LIMIT ?",
+            (bounded,))
+        return [WorkJob.from_row(row) for row in rows]
+
+    def routine_catalog(self) -> list[dict[str, Any]]:
+        catalog = []
+        for skill_id in sorted(SAFE_AUTONOMOUS_SKILLS):
+            manifest = self._executor.registry.get(skill_id)
+            catalog.append({
+                "skill_id": skill_id,
+                "name": manifest.name,
+                "description": manifest.description,
+                "parameters": manifest.parameters,
+                "network_domains": list(manifest.network_domains),
+            })
+        return catalog
+
+    def routine_snapshot(self) -> dict[str, Any]:
+        routines = []
+        for job in self.list_routines():
+            runs = self._db.query(
+                "SELECT started_at, completed_at, status, error_code "
+                "FROM autonomous_job_runs WHERE job_id=? "
+                "ORDER BY started_at DESC, id DESC LIMIT 5",
+                (job.job_id,))
+            routines.append({
+                "job_id": job.job_id,
+                "name": job.routine_name,
+                "skill_id": job.skill_id,
+                "action_summary": job.action_summary,
+                "risk_level": job.risk_level,
+                "status": job.status,
+                "next_run_at": job.next_run_at,
+                "repeat_seconds": job.repeat_seconds,
+                "run_count": job.run_count,
+                "last_error": job.last_error,
+                "result_summary": job.result_summary,
+                "runs": [{
+                    "started_at": float(run["started_at"]),
+                    "completed_at": (float(run["completed_at"])
+                                     if run["completed_at"] is not None else None),
+                    "status": str(run["status"]),
+                    "error_code": str(run["error_code"] or ""),
+                } for run in runs],
+            })
+        return {
+            "paused": self.is_paused(),
+            "routines": routines,
+            "skills": self.routine_catalog(),
+        }
+
+    def pause_routine(self, job_id: int) -> WorkJob:
+        with self._condition:
+            job = self.get_job(job_id)
+            if not job.routine_name:
+                raise ValueError("Ese trabajo no es una rutina.")
+            if job.status == "paused":
+                return job
+            if job.status == "running":
+                raise ValueError(
+                    "La rutina está ejecutándose; pausa de nuevo cuando termine.")
+            if job.status != "queued":
+                raise ValueError("Esa rutina ya no está activa.")
+            self._db.execute(
+                "UPDATE autonomous_jobs SET status='paused', updated_at=? "
+                "WHERE id=? AND status='queued'",
+                (self._clock(), job.job_id))
+            self._audit("routine_paused", job.job_id, job.skill_id, "paused")
+            self._condition.notify_all()
+            return self.get_job(job.job_id)
+
+    def resume_routine(self, job_id: int) -> WorkJob:
+        with self._condition:
+            job = self.get_job(job_id)
+            if not job.routine_name:
+                raise ValueError("Ese trabajo no es una rutina.")
+            if job.status == "queued":
+                return job
+            if job.status != "paused":
+                raise ValueError("Esa rutina no está pausada.")
+            self._db.execute(
+                "UPDATE autonomous_jobs SET status='queued', updated_at=? "
+                "WHERE id=? AND status='paused'",
+                (self._clock(), job.job_id))
+            self._audit("routine_resumed", job.job_id, job.skill_id, "queued")
+            self._condition.notify_all()
+            return self.get_job(job.job_id)
+
+    def delete_routine(self, job_id: int) -> WorkJob:
+        now = self._clock()
+        with self._condition:
+            job = self.get_job(job_id)
+            if not job.routine_name:
+                raise ValueError("Ese trabajo no es una rutina.")
+            if job.status == "running" and self._current_cancel is not None:
+                if self._current_job_id == job.job_id:
+                    self._current_cancel.set()
+                    self._current_cancel_terminal = True
+            status = "cancelled" if job.status in ("queued", "paused") else job.status
+            completed_at = now if status == "cancelled" else job.next_run_at
+            self._db.execute(
+                "UPDATE autonomous_jobs SET routine_name='', repeat_seconds=NULL, "
+                "status=?, updated_at=?, completed_at=CASE WHEN ?='cancelled' "
+                "THEN ? ELSE completed_at END, last_error='' WHERE id=?",
+                (status, now, status, completed_at, job.job_id))
+            self._audit("routine_deleted", job.job_id, job.skill_id, status)
+            self._condition.notify_all()
+            return self.get_job(job.job_id)
 
     def set_away(self, away: bool) -> None:
         with self._condition:
@@ -245,6 +430,38 @@ class AutonomousWorkQueue:
             elif away and not self._is_paused():
                 self._executor.reset_stop()
             self._condition.notify_all()
+
+    def pause_all(self) -> bool:
+        """Pause queued work; an already-running skill is allowed to finish."""
+        with self._condition:
+            if self._is_paused():
+                return False
+            now = self._clock()
+            self._db.execute(
+                "INSERT INTO autonomous_work_control(singleton, paused, changed_at) "
+                "VALUES(1, 1, ?) ON CONFLICT(singleton) DO UPDATE SET "
+                "paused=1, changed_at=excluded.changed_at", (now,))
+            self._audit("paused_all", self._current_job_id or 0, "", "paused")
+            self._condition.notify_all()
+            return True
+
+    def resume_all(self) -> bool:
+        """Resume queued work; presence and the autonomous-work setting still gate it."""
+        with self._condition:
+            if not self._is_paused():
+                return False
+            now = self._clock()
+            self._db.execute(
+                "INSERT INTO autonomous_work_control(singleton, paused, changed_at) "
+                "VALUES(1, 0, ?) ON CONFLICT(singleton) DO UPDATE SET "
+                "paused=0, changed_at=excluded.changed_at", (now,))
+            self._executor.reset_stop()
+            self._audit("resumed_all", self._current_job_id or 0, "", "queued")
+            self._condition.notify_all()
+            return True
+
+    def is_paused(self) -> bool:
+        return self._is_paused()
 
     def emergency_stop(self) -> None:
         now = self._clock()
@@ -380,13 +597,19 @@ class AutonomousWorkQueue:
             "SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END) AS queued, "
             "SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) AS running, "
             "SUM(CASE WHEN status='awaiting_approval' THEN 1 ELSE 0 END) "
-            "AS approvals FROM autonomous_jobs")
+            "AS approvals, SUM(CASE WHEN status='paused' AND "
+            "routine_name != '' THEN 1 ELSE 0 END) AS paused_routines "
+            "FROM autonomous_jobs")
         if counts is None:
             return "La cola autónoma todavía no tiene tareas."
         paused = self._is_paused()
+        paused_routines = int(counts["paused_routines"] or 0)
+        paused_text = (f", {paused_routines} rutinas pausadas"
+                       if paused_routines else "")
         return (f"Cola autónoma: {int(counts['queued'] or 0)} en espera, "
                 f"{int(counts['running'] or 0)} en curso, "
                 f"{int(counts['approvals'] or 0)} por aprobar"
+                f"{paused_text}"
                 f"{'; pausa de emergencia activa' if paused else ''}.")
 
     def completed_since(self, since: float, limit: int = 10) -> list[WorkJob]:
@@ -636,7 +859,7 @@ class AutonomousWorkQueue:
             risk = int(manifest.risk_level)
             if (risk >= 2 or manifest.confirmation_required
                     or manifest.confirmation_locked
-                    or skill_id not in _SAFE_AUTONOMOUS_SKILLS):
+                    or skill_id not in SAFE_AUTONOMOUS_SKILLS):
                 result_status = "awaiting_approval"
                 summary = "Esta skill requiere revisión y confirmación escrita."
                 return
@@ -793,6 +1016,34 @@ class AutonomousWorkQueue:
         row = self._db.query_one(
             "SELECT paused FROM autonomous_work_control WHERE singleton=1")
         return bool(row and row["paused"])
+
+    @staticmethod
+    def _validate_routine_name(name: str) -> str:
+        if not isinstance(name, str):
+            raise ValueError("El nombre de la rutina debe ser texto.")
+        clean = " ".join(name.split())
+        if (not 1 <= len(clean) <= 60
+                or any(ord(character) < 32 for character in clean)
+                or _contains_secret(clean)):
+            raise ValueError(
+                "El nombre debe tener entre 1 y 60 caracteres y no incluir "
+                "credenciales.")
+        return clean
+
+    def _ensure_routine_name_available(self, name: str) -> None:
+        rows = self._db.query(
+            "SELECT routine_name, status FROM autonomous_jobs "
+            "WHERE routine_name != ''")
+        active = [row for row in rows if row["status"] in (
+            "queued", "running", "paused", "awaiting_approval",
+            "approval_pending")]
+        if len(active) >= _MAX_ROUTINES:
+            raise ValueError("Ya hay 20 rutinas activas o pausadas.")
+        if any(str(row["routine_name"]).casefold() == name.casefold()
+               for row in rows):
+            raise ValueError(
+                "Ya existe una rutina guardada con ese nombre; "
+                "elimínala antes de reutilizarlo.")
 
     def _keep_awake_enabled(self) -> bool:
         if self._settings is None:

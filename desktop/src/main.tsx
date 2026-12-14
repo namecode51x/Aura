@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { App } from './ui/App';
 import './ui/styles.css';
 import './ui/premium-theme.css';
+import './ui/premium-operations.css';
+import './ui/aura-v2.css';
+import './ui/aura-v2-views.css';
 
 if (new URLSearchParams(window.location.search).has('mediaWidget')) {
   document.documentElement.classList.add('media-widget-html');

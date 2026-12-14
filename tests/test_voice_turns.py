@@ -51,10 +51,30 @@ class VoiceTurnTests(unittest.TestCase):
         app.window = Mock()
         app.window.post.side_effect = lambda action: action()
         app.tts = Mock()
-        app._spoken = Mock(return_value="listo.")
+        app._spoken = lambda text, max_sentences=None: text
         AuraApp._chat_message(app, "aura", "Listo.", speak=True)
         app.window.append.assert_called_once_with("aura", "Señor, listo.")
         app.tts.say.assert_called_once_with("Señor, listo.")
+
+    def test_speech_mirrors_the_full_visible_reply_not_short_override(self):
+        app = AuraApp.__new__(AuraApp)
+        app.db = Mock()
+        app.window = Mock()
+        app.window.post.side_effect = lambda action: action()
+        app.tts = Mock()
+        app._spoken = lambda text, max_sentences=None: text
+        message = (
+            "Primera frase. Segunda frase. Tercera frase. Cuarta frase.")
+
+        AuraApp._chat_message(
+            app, "aura", message, say_text="Solo la primera frase.")
+
+        spoken = app.tts.say.call_args.args[0]
+        self.assertIn(
+            "primera frase. Segunda frase. Tercera frase. Cuarta frase.",
+            spoken)
+        self.assertNotIn("Solo la primera frase",
+                         spoken)
 
     def test_aura_own_voice_is_ignored_while_she_speaks(self):
         app = self._app()

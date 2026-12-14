@@ -10,6 +10,8 @@ from aura.integrations import (
     IntegrationError,
     IntegrationSync,
     NotionAdapter,
+    NotionNoteCategory,
+    NotionNotesDatabase,
     RemoteTask,
     TickTickAdapter,
     integration_task_sources,
@@ -25,6 +27,7 @@ class FakeResponse:
         self.data = data
         self.status_code = status
         self.ok = status < 400
+        self.headers = {}
 
     def json(self):
         return self.data
@@ -195,7 +198,9 @@ class AdapterTests(unittest.TestCase):
         adapter = NotionAdapter("token", "", session)
         created = adapter.create_note(
             "https://www.notion.so/Mi-Pagina-" + parent,
-            "Idea para Vyncs\n\nUsar una lista compacta en el inicio.")
+            "Idea para Vyncs\n\n## Objetivo\n\nMejorar el inicio.\n\n"
+            "- Usar una lista compacta.\n1. Revisar el diseño.\n"
+            "- [ ] Validar con usuarios.")
         payload = session.calls[-1][2]["json"]
         self.assertEqual(payload["parent"],
                          {"type": "page_id", "page_id":
@@ -203,16 +208,146 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("Idea para Vyncs",
                       payload["properties"]["title"]["title"][0]["text"]
                       ["content"])
-        self.assertEqual(payload["children"][0]["type"], "paragraph")
-        self.assertIn("lista compacta",
-                      payload["children"][0]["paragraph"]["rich_text"][0]
-                      ["text"]["content"])
+        self.assertEqual(
+            [block["type"] for block in payload["children"]],
+            ["heading_2", "paragraph", "bulleted_list_item",
+             "numbered_list_item", "to_do"])
+        self.assertIn(
+            "lista compacta",
+            payload["children"][2]["bulleted_list_item"]["rich_text"][0]
+            ["text"]["content"])
+        self.assertFalse(payload["children"][4]["to_do"]["checked"])
         self.assertEqual(created["url"], "https://notion.example/nota")
 
     def test_notion_note_rejects_empty_destination(self):
         adapter = NotionAdapter("token", "", FakeSession([]))
         with self.assertRaisesRegex(IntegrationError, "pagina valida"):
             adapter.create_note("una pagina cualquiera", "nota")
+
+    def test_find_notes_database_and_relation_categories(self):
+        response = FakeSession([
+            FakeResponse({"results": [{
+                "id": "column-list", "type": "column_list",
+                "has_children": True,
+            }]}),
+            FakeResponse({"results": [{
+                "id": "column", "type": "column", "has_children": True,
+            }]}),
+            FakeResponse({"results": [{
+                "id": "notes-database", "type": "child_database",
+            }]}),
+            FakeResponse({"data_sources": [{"id": "notes-source"}]}),
+            FakeResponse({
+                "title": [{"plain_text": "Notas"}],
+                "properties": {
+                    "Nombre": {"type": "title"},
+                    "Categoría": {
+                        "type": "relation",
+                        "relation": {"data_source_id": "categories-source"},
+                    },
+                },
+            }),
+            FakeResponse({"properties": {"Nombre": {"type": "title"}}}),
+            FakeResponse({"results": [
+                {"id": "ideas-id", "properties": {"Nombre": {
+                    "title": [{"plain_text": "Ideas"}]}}},
+                {"id": "work-id", "properties": {"Nombre": {
+                    "title": [{"plain_text": "Trabajo"}]}}},
+            ]}),
+        ])
+        adapter = NotionAdapter("token", "", response)
+
+        target = adapter.find_notes_database("a" * 32)
+
+        self.assertEqual(target.data_source_id, "notes-source")
+        self.assertEqual(target.title_property, "Nombre")
+        self.assertEqual(target.category_property, "Categoría")
+        self.assertEqual(
+            [(category.id, category.name) for category in target.categories],
+            [("ideas-id", "Ideas"), ("work-id", "Trabajo")])
+
+    def test_find_notes_database_reports_when_page_has_no_notes_database(self):
+        adapter = NotionAdapter(
+            "token", "", FakeSession([
+                FakeResponse({"results": [], "has_more": False}),
+            ]))
+
+        with self.assertRaisesRegex(
+                IntegrationError, "no encontre una base de notas"):
+            adapter.find_notes_database("a" * 32)
+
+    def test_find_notes_database_accepts_uncategorized_notes_collection(self):
+        adapter = NotionAdapter("token", "", FakeSession([
+            FakeResponse({"results": [{
+                "id": "notes-database", "type": "child_database",
+            }]}),
+            FakeResponse({"data_sources": [{"id": "notes-source"}]}),
+            FakeResponse({
+                "title": [{"plain_text": "Notas"}],
+                "properties": {"Nombre": {"type": "title"}},
+            }),
+        ]))
+
+        target = adapter.find_notes_database("a" * 32)
+
+        self.assertEqual(target.data_source_id, "notes-source")
+        self.assertEqual(target.title_property, "Nombre")
+        self.assertEqual(target.categories, ())
+
+    def test_database_note_is_created_as_categorized_database_row(self):
+        category = NotionNoteCategory("ideas-id", "Ideas")
+        database = NotionNotesDatabase(
+            data_source_id="notes-source",
+            title_property="Nombre",
+            category_property="Categoría",
+            category_property_type="relation",
+            categories=(category,),
+        )
+        session = FakeSession([FakeResponse({
+            "id": "abcdef1234567890abcdef1234567890",
+            "url": "https://notion.example/nota",
+        })])
+        adapter = NotionAdapter("token", "", session)
+
+        created = adapter.create_database_note(
+            database, "Idea de automatización\n\n## Próximo paso\n\nProbarlo.",
+            category)
+
+        payload = session.calls[0][2]["json"]
+        self.assertEqual(payload["parent"], {
+            "data_source_id": "notes-source",
+        })
+        self.assertEqual(
+            payload["properties"]["Categoría"]["relation"],
+            [{"id": "ideas-id"}])
+        self.assertEqual(
+            payload["properties"]["Nombre"]["title"][0]["text"]["content"],
+            "Idea de automatización")
+        self.assertIn("children", payload)
+        self.assertEqual(created["url"], "https://notion.example/nota")
+
+    def test_database_note_is_created_without_optional_category(self):
+        session = FakeSession([FakeResponse({
+            "id": "abcdef1234567890abcdef1234567890",
+            "url": "https://notion.example/nota",
+        })])
+        adapter = NotionAdapter("token", "", session)
+        database = NotionNotesDatabase("notes-source", "Nombre")
+
+        adapter.create_database_note(
+            database, "Idea de automatizacion\n\nSiguiente paso")
+
+        payload = session.calls[0][2]["json"]
+        self.assertEqual(
+            payload["parent"], {"data_source_id": "notes-source"})
+        self.assertEqual(
+            payload["properties"]["Nombre"]["title"][0]["text"]["content"],
+            "Idea de automatizacion")
+        self.assertEqual(set(payload["properties"]), {"Nombre"})
+        self.assertEqual(
+            payload["children"][0]["paragraph"]["rich_text"][0]["text"]
+            ["content"],
+            "Siguiente paso")
 
     def test_notion_page_id_accepts_urls_and_compact_ids(self):
         compact = "1234567890abcdef1234567890abcdef"
@@ -242,7 +377,18 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(IntegrationError, "opcion pendiente"):
             adapter.validate()
 
-    def test_notion_rejects_unknown_task_status(self):
+    def test_notion_accepts_custom_open_status_option(self):
+        schema = {"properties": {
+            "Task": {"type": "title"},
+            "Status": {"type": "select", "select": {"options": [
+                {"name": "Blocked"}, {"name": "Done"}]}},
+        }}
+        adapter = NotionAdapter("token", "source-id",
+                                FakeSession([FakeResponse(schema)]))
+
+        adapter.validate()
+
+    def test_notion_custom_open_status_maps_to_pending(self):
         page = {
             "id": "page-1",
             "properties": {
@@ -255,12 +401,66 @@ class AdapterTests(unittest.TestCase):
             FakeResponse({"results": [page], "has_more": False}),
         ])
         adapter = NotionAdapter("token", "source-id", session)
-        with self.assertRaisesRegex(IntegrationError, "estado"):
-            adapter.list_tasks()
+        task = adapter.list_tasks()[0]
+        self.assertEqual(task.status, "pending")
+
+    def test_notion_encodes_custom_open_status_option(self):
+        adapter = NotionAdapter("token", "source-id")
+        adapter.properties = {
+            "Task": {"type": "title"},
+            "Status": {"type": "select", "select": {"options": [
+                {"name": "Blocked"}, {"name": "Done"}]}},
+        }
+
+        properties = adapter._encode_properties(
+            RemoteTask("task-1", "Revisar propuesta", status="pending"))
+
+        self.assertEqual(
+            properties["Status"]["select"]["name"], "Blocked")
+
+    def test_retryable_integration_request_retries_rate_limit(self):
+        session = FakeSession([
+            FakeResponse({"message": "rate limited"}, 429),
+            FakeResponse({"id": "source-1"}),
+        ])
+        adapter = NotionAdapter("token", "source-id", session)
+
+        with patch("aura.integrations.time.sleep") as sleep:
+            response = adapter._call("GET", "/data_sources/source-id")
+
+        self.assertEqual(response["id"], "source-1")
+        self.assertEqual(len(session.calls), 2)
+        sleep.assert_called_once()
+
+    def test_ticktick_project_catalog_retries_rate_limit(self):
+        session = FakeSession([
+            FakeResponse({"message": "rate limited"}, 429),
+            FakeResponse([{"id": "p1", "kind": "TASK"}]),
+        ])
+        adapter = TickTickAdapter("token", session=session)
+
+        with patch("aura.integrations.time.sleep") as sleep:
+            projects = adapter.projects()
+
+        self.assertEqual(projects[0]["id"], "p1")
+        self.assertEqual(len(session.calls), 2)
+        sleep.assert_called_once()
+
+    def test_non_retryable_page_creation_does_not_duplicate_on_429(self):
+        session = FakeSession([FakeResponse({"message": "rate limited"}, 429)])
+        adapter = NotionAdapter("token", "source-id", session)
+
+        with patch("aura.integrations.time.sleep") as sleep:
+            with self.assertRaisesRegex(IntegrationError, "limite de solicitudes"):
+                adapter._call("POST", "/pages", json={})
+
+        self.assertEqual(len(session.calls), 1)
+        sleep.assert_not_called()
 
     def test_ticktick_lists_and_decodes_tasks(self):
         session = FakeSession([
             FakeResponse([{"id": "project-1", "kind": "TASK"}]),
+            FakeResponse({"tasks": []}),
             FakeResponse({"tasks": [{
                 "id": "task-1", "title": "Llamar al medico",
                 "content": "Confirmar horario",
@@ -276,13 +476,15 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(task.status, "completed")
         self.assertEqual(task.list_id, "project-1")
         self.assertEqual(session.headers["Authorization"], "Bearer tick-token")
+        # Sin lista configurada se recorren la Bandeja y todas las listas.
+        self.assertIn("/project/inbox/data", session.calls[1][1])
+        self.assertIn("/project/project-1/data", session.calls[2][1])
 
     def test_ticktick_create_sets_due_time_and_reminder(self):
         session = FakeSession([
-            FakeResponse([{"id": "project-1", "kind": "TASK"}]),
             FakeResponse({"id": "task-9", "title": "Llamar banco",
                           "dueDate": "2026-10-22T09:00:00-0400",
-                          "projectId": "project-1"}),
+                          "projectId": "inbox-1"}),
         ])
         adapter = TickTickAdapter("tick-token", session=session)
         created = adapter.create_task(RemoteTask(
@@ -293,12 +495,13 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(payload["dueDate"], "2026-10-22T10:00:00-0300")
         self.assertEqual(payload["timeZone"], "America/Santiago")
         self.assertEqual(payload["reminders"], ["TRIGGER:PT0S"])
+        # Sin lista elegida, TickTick coloca la tarea en la Bandeja.
+        self.assertNotIn("projectId", payload)
 
     def test_ticktick_all_day_has_no_midnight_reminder(self):
         session = FakeSession([
-            FakeResponse([{"id": "project-1", "kind": "TASK"}]),
             FakeResponse({"id": "task-10", "title": "Pagar",
-                          "isAllDay": True, "projectId": "project-1"}),
+                          "isAllDay": True, "projectId": "inbox-1"}),
         ])
         adapter = TickTickAdapter("tick-token", session=session)
         adapter.create_task(RemoteTask(
@@ -308,9 +511,24 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(payload["isAllDay"])
         self.assertNotIn("reminders", payload)
 
+    def test_reminder_notifier_choice_only_changes_ticktick_payload_explicitly(self):
+        task = RemoteTask(
+            "task-11", "Preparar examen",
+            due_utc="2026-10-22T13:00:00+00:00", has_time=True)
+        existing = TickTickAdapter("tick-token")._payload(task, "inbox")
+        aura = TickTickAdapter(
+            "tick-token", reminder_notifier="aura")._payload(task, "inbox")
+        ticktick = TickTickAdapter(
+            "tick-token", reminder_notifier="ticktick")._payload(task, "inbox")
+
+        self.assertEqual(existing["reminders"], ["TRIGGER:PT0S"])
+        self.assertEqual(aura["reminders"], [])
+        self.assertEqual(ticktick["reminders"], ["TRIGGER:PT0S"])
+
     def test_ticktick_all_day_date_uses_local_midnight(self):
         session = FakeSession([
             FakeResponse([{"id": "project-1", "kind": "TASK"}]),
+            FakeResponse({"tasks": []}),
             FakeResponse({"tasks": [{
                 "id": "task-2", "title": "Pagar factura",
                 "dueDate": "2026-10-20T00:00:00+00:00",
@@ -323,6 +541,48 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(task.has_time)
         self.assertEqual(task.due_utc, "2026-10-20T03:00:00+00:00")
 
+    def test_ticktick_update_uses_task_endpoint(self):
+        session = FakeSession([
+            FakeResponse({"id": "task-3", "title": "Actualizada",
+                          "projectId": "project-1", "status": 0}),
+        ])
+        adapter = TickTickAdapter(
+            "tick-token", "project-1", session=session)
+        updated = adapter.update_task(RemoteTask(
+            "task-3", "Actualizada", list_id="project-1"))
+        self.assertEqual(updated.title, "Actualizada")
+        self.assertIn("/task/task-3", session.calls[0][1])
+        self.assertEqual(session.calls[0][2]["json"]["id"], "task-3")
+
+    def test_ticktick_delete_uses_task_endpoint(self):
+        session = FakeSession([FakeResponse({}, 204)])
+        adapter = TickTickAdapter("tick-token", session=session)
+
+        adapter.delete_task("project-2", "task-4")
+
+        self.assertEqual(session.calls[0][0], "DELETE")
+        self.assertTrue(
+            session.calls[0][1].endswith("/project/project-2/task/task-4"))
+
+    def test_ticktick_uses_readable_lists_when_one_list_is_inaccessible(self):
+        session = FakeSession([
+            FakeResponse([{"id": "p1", "kind": "TASK"},
+                          {"id": "p2", "kind": "TASK"}]),
+            FakeResponse({"tasks": []}),
+            IntegrationError("TickTick: lista privada"),
+            FakeResponse({"tasks": [{
+                "id": "task-7", "title": "Desde p2",
+                "status": 0, "projectId": "p2",
+            }]}),
+        ])
+        adapter = TickTickAdapter("tick-token", session=session)
+        tasks = adapter.list_tasks()
+
+        self.assertEqual([task.id for task in tasks], ["task-7"])
+        self.assertEqual(adapter.inaccessible_project_ids, {"p1"})
+        self.assertIn("sincronización parcial", adapter.list_warnings[0])
+
+
     def test_remote_errors_do_not_include_request_credentials(self):
         session = FakeSession([FakeResponse({"message": "bad token"}, 401)])
         adapter = NotionAdapter("must-not-leak", "source-id", session)
@@ -332,10 +592,12 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("sin permisos", str(caught.exception))
 
     def test_network_failure_has_actionable_error(self):
-        session = FakeSession([requests.ConnectionError("private detail")])
+        session = FakeSession([
+            requests.ConnectionError("private detail") for _ in range(4)])
         adapter = NotionAdapter("must-not-leak", "source-id", session)
-        with self.assertRaises(IntegrationError) as caught:
-            adapter.validate()
+        with patch("aura.integrations.time.sleep"):
+            with self.assertRaises(IntegrationError) as caught:
+                adapter.validate()
         self.assertIn("fallo de red", str(caught.exception))
         self.assertNotIn("must-not-leak", str(caught.exception))
 
@@ -350,6 +612,7 @@ class SyncTests(unittest.TestCase):
         self.secrets = Mock()
         self.sync = IntegrationSync(
             self.db, self.tasks, self.settings, self.secrets)
+        self.sync._refresh_adapter_token = lambda service, adapter: None
 
     def tearDown(self):
         self.db.close()
@@ -381,6 +644,128 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(mappings[0]["notion_page_id"], "remote-1")
         self.assertEqual(rows[1]["status"], "completed")
         adapter.update_task.assert_not_called()
+
+    def test_missing_remote_mapping_is_reported_as_warning_without_recreation(self):
+        adapter = Mock()
+        adapter.list_tasks.return_value = []
+        self.sync._save_mapping(
+            self.local.id, "ticktick",
+            RemoteTask("remote-1", "Comprar cafe", list_id="project-1"),
+            adapter)
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+
+        result = self.sync.sync()
+
+        self.assertIn("vínculo(s) remoto(s)", result)
+        self.assertIn("no se recrearon", result)
+        adapter.create_task.assert_not_called()
+        state = self.db.query_one(
+            "SELECT last_success, last_error FROM sync_state WHERE key='all'")
+        self.assertIsNotNone(state["last_success"])
+        self.assertIn("vínculo(s) remoto(s)", state["last_error"])
+
+    def test_partial_ticktick_read_does_not_mark_inaccessible_tasks_missing(self):
+        adapter = TickTickAdapter(
+            "tick-token",
+            session=FakeSession([
+                FakeResponse([{"id": "p1", "kind": "TASK"},
+                              {"id": "p2", "kind": "TASK"}]),
+                FakeResponse({"tasks": []}),
+                FakeResponse({"message": "private list"}, 403),
+                FakeResponse({"tasks": []}),
+            ]))
+        self.sync._save_mapping(
+            self.local.id, "ticktick",
+            RemoteTask("remote-1", "Comprar cafe", list_id="p1"), adapter)
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+
+        with patch.object(self.sync, "_refresh_adapter_token"):
+            result = self.sync.sync()
+
+        self.assertIn("sincronización parcial", result)
+        self.assertNotIn("vínculo(s) remoto(s)", result)
+        self.assertEqual(adapter.inaccessible_project_ids, {"p1"})
+
+    def test_failed_task_update_does_not_block_other_items_and_is_retryable(self):
+        adapter = Mock()
+        second = self.tasks.create_raw("Enviar informe")
+        for task in (self.local, second):
+            self.sync._save_mapping(
+                task.id, "notion",
+                RemoteTask(f"remote-{task.id}", task.title), adapter)
+            self.db.execute(
+                "UPDATE tasks SET title=? WHERE id=?",
+                (task.title + " actualizado", task.id))
+        adapter.list_tasks.return_value = [
+            RemoteTask("remote-1", "Comprar cafe"),
+            RemoteTask("remote-2", "Enviar informe"),
+        ]
+        def update_remote(task):
+            if task.id == "remote-1":
+                raise IntegrationError("Notion: limite de solicitudes.")
+            return task
+
+        adapter.update_task.side_effect = update_remote
+        self.sync.configured_adapters = lambda: [("notion", adapter)]
+
+        result = self.sync.sync()
+
+        self.assertIn("Sincronizacion parcial", result)
+        self.assertEqual(adapter.update_task.call_count, 2)
+        rows = self.db.query(
+            "SELECT local_task_id, needs_retry, last_error FROM task_mapping "
+            "ORDER BY local_task_id")
+        self.assertEqual(rows[0]["needs_retry"], 1)
+        self.assertIn("limite de solicitudes", rows[0]["last_error"])
+        self.assertEqual(rows[1]["needs_retry"], 0)
+        self.assertIsNone(rows[1]["last_error"])
+
+    def test_failed_remote_create_is_recorded_and_retried_without_duplication(self):
+        adapter = Mock()
+        adapter.list_tasks.return_value = []
+        adapter.create_task.side_effect = [
+            IntegrationError("TickTick: limite de solicitudes."),
+            RemoteTask("remote-new", "Comprar cafe"),
+        ]
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+
+        first_result = self.sync.sync()
+        mapping = self.db.query_one(
+            "SELECT needs_retry, last_error, ticktick_task_id "
+            "FROM task_mapping WHERE local_task_id=?", (self.local.id,))
+
+        self.assertIn("Sincronizacion parcial", first_result)
+        self.assertEqual(mapping["needs_retry"], 1)
+        self.assertIsNone(mapping["ticktick_task_id"])
+        self.assertIn("limite de solicitudes", mapping["last_error"])
+
+        self.sync.sync()
+        mapping = self.db.query_one(
+            "SELECT needs_retry, last_error, ticktick_task_id "
+            "FROM task_mapping WHERE local_task_id=?", (self.local.id,))
+        self.assertEqual(adapter.create_task.call_count, 2)
+        self.assertEqual(mapping["ticktick_task_id"], "remote-new")
+        self.assertEqual(mapping["needs_retry"], 0)
+        self.assertIsNone(mapping["last_error"])
+
+    def test_ticktick_selected_list_ignores_mappings_from_other_lists(self):
+        adapter = Mock()
+        adapter.project_id = "selected-project"
+        adapter.list_tasks.return_value = []
+        self.sync._save_mapping(
+            self.local.id, "ticktick",
+            RemoteTask("remote-1", "Comprar cafe", list_id="other-project"),
+            adapter)
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+
+        result = self.sync.sync()
+
+        self.assertNotIn("Aviso:", result)
+        state = self.db.query_one(
+            "SELECT last_success, last_error FROM sync_state WHERE key='all'")
+        self.assertIsNotNone(state["last_success"])
+        self.assertIsNone(state["last_error"])
+        adapter.create_task.assert_not_called()
 
     def test_sync_applies_remote_change_when_local_is_unchanged(self):
         adapter = Mock()
@@ -414,6 +799,25 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(adapter.update_task.call_args.args[0].title,
                          "Comprar cafe molido")
 
+    def test_sync_pushes_local_completion_to_ticktick(self):
+        adapter = Mock()
+        baseline = RemoteTask("remote-1", "Comprar cafe")
+        self.sync._save_mapping(self.local.id, "ticktick", baseline, adapter)
+        adapter.list_tasks.return_value = [baseline]
+        adapter.update_task.side_effect = lambda task: task
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+        self.tasks.complete(self.local.id)
+
+        self.sync.sync()
+
+        adapter.update_task.assert_called_once()
+        self.assertEqual(adapter.update_task.call_args.args[0].status,
+                         "completed")
+        # TickTick oculta los completados de /project/{id}/data. El siguiente
+        # ciclo debe aceptar el estado remoto ya verificado sin fallar.
+        adapter.list_tasks.return_value = []
+        self.assertIn("Sincronizacion lista", self.sync.sync())
+
     def test_sync_does_not_overwrite_conflicting_local_and_remote_changes(self):
         adapter = Mock()
         baseline = RemoteTask("remote-1", "Comprar cafe")
@@ -425,13 +829,18 @@ class SyncTests(unittest.TestCase):
             RemoteTask("remote-1", "Comprar cafe organico")]
         self.sync.configured_adapters = lambda: [("notion", adapter)]
 
-        with self.assertRaisesRegex(IntegrationError, "no sobre"):
-            self.sync.sync()
+        result = self.sync.sync()
 
+        self.assertIn("no sobrescribí nada", result)
         row = self.db.query_one(
             "SELECT title FROM tasks WHERE id=?", (self.local.id,))
         self.assertEqual(row["title"], "Comprar cafe molido")
         adapter.update_task.assert_not_called()
+        mapping = self.db.query_one(
+            "SELECT needs_retry, last_error FROM task_mapping "
+            "WHERE local_task_id=?", (self.local.id,))
+        self.assertEqual(mapping["needs_retry"], 0)
+        self.assertIn("cambió", mapping["last_error"])
 
     def test_sync_does_not_guess_when_remote_and_local_title_match_but_data_differs(self):
         adapter = Mock()
@@ -439,9 +848,9 @@ class SyncTests(unittest.TestCase):
             RemoteTask("remote-1", "Comprar cafe", description="Leche")]
         self.sync.configured_adapters = lambda: [("notion", adapter)]
 
-        with self.assertRaisesRegex(IntegrationError, "coincide por titulo"):
-            self.sync.sync()
+        result = self.sync.sync()
 
+        self.assertIn("coincide por titulo", result)
         self.assertEqual(len(self.db.query("SELECT id FROM tasks")), 1)
         self.assertEqual(len(self.db.query("SELECT id FROM task_mapping")), 0)
 
@@ -466,6 +875,61 @@ class SyncTests(unittest.TestCase):
     def test_push_task_without_integrations_is_a_noop(self):
         self.sync.configured_adapters = lambda: []
         self.assertEqual(self.sync.push_task(self.local.id), {})
+
+    def test_sync_can_target_ticktick_without_querying_notion(self):
+        notion = Mock()
+        ticktick = Mock()
+        local_only = self.tasks.create_raw("Solo local")
+        ticktick.list_tasks.return_value = [
+            RemoteTask("tick-1", "Comprar cafe")]
+        ticktick.update_task.side_effect = lambda task: task
+        self.sync.configured_adapters = lambda: [
+            ("notion", notion), ("ticktick", ticktick)]
+        with patch.object(self.sync, "_refresh_adapter_token"):
+            self.sync.sync(services=("ticktick",))
+
+        notion.list_tasks.assert_not_called()
+        ticktick.list_tasks.assert_called_once()
+        ticktick.create_task.assert_not_called()
+        self.assertEqual(
+            [task.id for task in self.sync.local_tasks("ticktick")],
+            [self.local.id])
+        self.assertIsNone(self.db.query_one(
+            "SELECT ticktick_task_id FROM task_mapping WHERE local_task_id=?",
+            (local_only.id,)))
+
+    def test_delete_ticktick_task_removes_remote_and_local_copy(self):
+        adapter = Mock()
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+        self.sync._save_mapping(
+            self.local.id, "ticktick",
+            RemoteTask("remote-delete", "Comprar cafe", list_id="project-1"),
+            adapter)
+        with patch.object(self.sync, "_refresh_adapter_token"):
+            self.sync.delete_task(self.local.id)
+
+        adapter.delete_task.assert_called_once_with(
+            "project-1", "remote-delete")
+        self.assertIsNone(self.db.query_one(
+            "SELECT id FROM tasks WHERE id=?", (self.local.id,)))
+        self.assertIsNone(self.db.query_one(
+            "SELECT id FROM task_mapping WHERE local_task_id=?",
+            (self.local.id,)))
+
+    def test_delete_shared_ticktick_task_is_refused_before_remote_delete(self):
+        adapter = Mock()
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+        self.sync._save_mapping(
+            self.local.id, "notion",
+            RemoteTask("notion-1", "Comprar cafe"), adapter)
+        self.sync._save_mapping(
+            self.local.id, "ticktick",
+            RemoteTask("tick-1", "Comprar cafe"), adapter)
+
+        with self.assertRaisesRegex(IntegrationError, "también está vinculada"):
+            self.sync.delete_task(self.local.id)
+
+        adapter.delete_task.assert_not_called()
 
     def test_sync_requires_an_enabled_integration(self):
         self.sync.configured_adapters = lambda: []

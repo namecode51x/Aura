@@ -1,0 +1,110 @@
+/* Aura HUD v2: futurista, limpio y legible. Se carga al final.
+   Para volver al diseno anterior, quita su import en main.tsx. */
+:root {
+  --v2-bg: #070b14;
+  --v2-surface: #0d1422;
+  --v2-surface-2: #121c2e;
+  --v2-line: rgba(148, 184, 214, .16);
+  --v2-text: #eaf3fa;
+  --v2-muted: #a3b6ca;
+  --v2-accent: var(--cyan, #62e8ff);
+  --v2-radius: 16px;
+}
+
+.app-shell {
+  background: radial-gradient(ellipse 60% 45% at 85% 0%, color-mix(in srgb, var(--v2-accent) 10%, transparent), transparent 75%), var(--v2-bg);
+  color: var(--v2-text);
+}
+.app-shell button:focus-visible { outline: 2px solid var(--v2-accent); outline-offset: 2px; }
+
+/* Navegacion y cabeceras */
+.app-shell .nav-caption,
+.app-shell .sidebar-brand-copy small,
+.app-shell .sidebar-bottom strong,
+.app-shell .page-heading .eyebrow { display: none; }
+.app-shell .nav-item { min-height: 42px; border-radius: 12px; color: var(--v2-muted); }
+.app-shell .nav-item:hover { background: rgba(148, 184, 214, .07); color: var(--v2-text); }
+.app-shell .nav-item--active { background: color-mix(in srgb, var(--v2-accent) 13%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--v2-accent) 30%, transparent); color: var(--v2-text); }
+.app-shell .nav-label { font-size: 13px; }
+.app-shell .breadcrumb { font-size: 12px; }
+.app-shell .titlebar-status { font-size: 11px; }
+.app-shell .page-heading h1 { font-size: 24px; }
+
+/* Inicio: menos adornos */
+.app-shell .dashboard-intro .eyebrow,
+.app-shell .dashboard-intro-copy > p:last-child,
+.app-shell .dashboard-intro-clock > span:last-child,
+.app-shell .core-coordinate,
+.app-shell .core-scanline,
+.app-shell .core-index,
+.app-shell .intel-index,
+.app-shell .priority-index,
+.app-shell .module-card-index,
+.app-shell .dashboard-footer-strip { display: none; }
+.app-shell .aura-dashboard { display: flex; flex-direction: column; gap: 18px; }
+.app-shell .dashboard-command-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr); gap: 16px; }
+.app-shell .dashboard-priority-strip { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+.app-shell .dashboard-module-grid { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+@media (max-width: 980px) {
+  .app-shell .dashboard-command-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Tarjetas */
+.app-shell .core-console,
+.app-shell .intel-card,
+.app-shell .priority-card,
+.app-shell .dashboard-module-card { border: 1px solid var(--v2-line); border-radius: var(--v2-radius); background: linear-gradient(160deg, var(--v2-surface-2), var(--v2-surface)); box-shadow: 0 14px 36px rgba(0, 0, 0, .22); }
+.app-shell .core-console { border-color: color-mix(in srgb, var(--v2-accent) 28%, transparent); }
+
+/* Legibilidad */
+.app-shell .core-title small,
+.app-shell .intel-heading small,
+.app-shell .priority-card-heading small,
+.app-shell .module-card-heading small { color: var(--v2-muted); font-size: 11px; letter-spacing: .08em; }
+.app-shell .core-title h3,
+.app-shell .intel-heading h3,
+.app-shell .priority-card-heading h3,
+.app-shell .module-card-heading h3 { color: var(--v2-text); font-size: 15px; }
+.app-shell .core-status,
+.app-shell .core-readout,
+.app-shell .module-status,
+.app-shell .module-card-heading .module-status { max-width: none; font-size: 10px; }
+.app-shell .core-footnote b { font-size: 14px; }
+.app-shell .core-footnote small { font-size: 12px; }
+.app-shell .core-action-primary { min-height: 44px; border-radius: 12px; font-size: 13px; }
+.app-shell .core-action-mic { min-width: 44px; min-height: 44px; border-radius: 12px; }
+.app-shell .intel-event b,
+.app-shell .intel-quick-actions b,
+.app-shell .module-agent-row b,
+.app-shell .usage-provider b,
+.app-shell .voice-engine-row b,
+.app-shell .module-empty b,
+.app-shell .module-task-row b { font-size: 13px; }
+.app-shell .intel-event p { font-size: 12px; line-height: 1.5; }
+.app-shell .priority-value { font-size: 32px; }
+.app-shell .priority-agent-state b { font-size: 15px; }
+.app-shell .intel-event small,
+.app-shell .intel-quick-actions small,
+.app-shell .intel-link,
+.app-shell .intel-time,
+.app-shell .priority-dual-metric small,
+.app-shell .priority-dual-metric small span,
+.app-shell .priority-queue-value small,
+.app-shell .priority-agent-state small,
+.app-shell .priority-comparison,
+.app-shell .module-link,
+.app-shell .module-agent-row small,
+.app-shell .usage-provider small,
+.app-shell .voice-engine-row small,
+.app-shell .module-note,
+.app-shell .module-card-footer,
+.app-shell .module-card-footer .module-link,
+.app-shell .module-empty small,
+.app-shell .module-task-row small,
+.app-shell .module-inline-error { font-size: 11px; }
+
+/* Detalles plegables */
+.app-shell .dashboard-more > summary { padding: 14px 18px; border: 1px solid var(--v2-line); border-radius: var(--v2-radius); background: var(--v2-surface); color: var(--v2-text); cursor: pointer; font-size: 13px; }
+.app-shell .dashboard-more > summary:hover { border-color: color-mix(in srgb, var(--v2-accent) 40%, transparent); }
+.app-shell .dashboard-more > summary:focus-visible { outline: 2px solid var(--v2-accent); outline-offset: 2px; }
+.app-shell .dashboard-more[open] > summary { margin-bottom: 14px; }

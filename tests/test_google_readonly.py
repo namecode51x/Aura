@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import unittest
+from datetime import datetime
 from unittest.mock import Mock, patch
 
-from aura.google_readonly import GoogleReadOnlyClient, fetch_personal_briefing
+from aura.google_readonly import (
+    GoogleReadOnlyClient, fetch_calendar_events, fetch_personal_briefing,
+)
+from aura.dates_es import get_zone
 
 
 class Response:
@@ -54,6 +58,38 @@ class GoogleReadOnlyTests(unittest.TestCase):
         params = session.get.call_args.kwargs["params"]
         self.assertEqual(params["fields"], "items(summary,start,end,status)")
 
+    def test_calendar_planner_follows_read_only_event_pages(self):
+        session = Mock()
+        session.get.side_effect = [
+            Response({
+                "items": [{
+                    "summary": "Uno",
+                    "start": {"dateTime": "2026-12-04T10:00:00Z"},
+                    "end": {"dateTime": "2026-12-04T10:30:00Z"},
+                }],
+                "nextPageToken": "next-page",
+            }),
+            Response({"items": [{
+                "summary": "Dos",
+                "start": {"dateTime": "2026-12-04T11:00:00Z"},
+                "end": {"dateTime": "2026-12-04T11:30:00Z"},
+            }]}),
+        ]
+        client = GoogleReadOnlyClient("token", session=session)
+
+        events = client.upcoming_events(
+            start=datetime(2026, 12, 4, tzinfo=get_zone("UTC")),
+            end=datetime(2026, 12, 5, tzinfo=get_zone("UTC")), limit=20)
+
+        self.assertEqual([event["title"] for event in events], ["Uno", "Dos"])
+        first_params = session.get.call_args_list[0].kwargs["params"]
+        second_params = session.get.call_args_list[1].kwargs["params"]
+        self.assertEqual(
+            first_params["fields"], "nextPageToken,items(summary,start,end,status)")
+        self.assertEqual(second_params["pageToken"], "next-page")
+        self.assertNotIn("description", repr(session.get.call_args_list).lower())
+        self.assertNotIn("attendees", repr(session.get.call_args_list).lower())
+
     def test_personal_fetch_does_not_call_disconnected_services(self):
         store = Mock()
         data = fetch_personal_briefing(store, {})
@@ -70,6 +106,31 @@ class GoogleReadOnlyTests(unittest.TestCase):
         self.assertEqual(len(data["errors"]), 2)
         self.assertEqual(data["events"], [])
         self.assertEqual(data["emails"], [])
+
+    def test_planner_fetches_calendar_only_for_the_remaining_workday(self):
+        zone = get_zone("America/Santiago")
+        now = datetime(2026, 12, 4, 12, 0, tzinfo=zone)
+        store = Mock()
+        with patch("aura.integration_oauth.refresh_if_expiring",
+                   return_value="token") as refresh, patch(
+                       "aura.google_readonly.GoogleReadOnlyClient") as factory:
+            factory.return_value.upcoming_events.return_value = [
+                {"title": "Reunión", "start": "2026-12-04T15:00:00-03:00",
+                 "end": "2026-12-04T15:30:00-03:00"}]
+            events = fetch_calendar_events(
+                store, now=now, timezone_name="America/Santiago")
+
+        refresh.assert_called_once_with("google_calendar", store)
+        factory.return_value.upcoming_events.assert_called_once()
+        start = factory.return_value.upcoming_events.call_args.kwargs["start"]
+        end = factory.return_value.upcoming_events.call_args.kwargs["end"]
+        limit = factory.return_value.upcoming_events.call_args.kwargs["limit"]
+        self.assertEqual(start, now)
+        self.assertEqual((end.date().isoformat(), end.hour),
+                         ("2026-12-05", 0))
+        self.assertEqual(limit, 100)
+        factory.return_value.unread_mail.assert_not_called()
+        self.assertEqual(len(events), 1)
 
 
 if __name__ == "__main__":

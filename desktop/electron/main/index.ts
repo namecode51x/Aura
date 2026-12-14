@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, screen, session, shell, Tray } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { access, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
@@ -7,7 +7,7 @@ import { constants } from 'node:fs';
 import { join, resolve } from 'node:path';
 import * as si from 'systeminformation';
 import { TICKTICK_REDIRECT_URI } from '../shared';
-import type { ApiKeyStatus, DesktopPreferences, DesktopState, IntegrationService, IntegrationStatus, IntegrationStatuses, IntegrationTask, IntegrationTaskSnapshot, LocationEvent, LocationState, LlmProvider, ManualLocation, MediaControlAction, MediaState, MicrophoneDevice, MicrophoneStatus, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState } from '../shared';
+import type { Alarm, AlarmDraft, ApiKeyStatus, AutomationPreview, AutomationRoutineDraft, AutomationSnapshot, DesktopPreferences, DesktopState, HydrationSnapshot, IntegrationService, IntegrationStatus, IntegrationStatuses, IntegrationTask, IntegrationTaskSnapshot, LocationEvent, LocationState, LlmProvider, ManualLocation, MediaControlAction, MediaState, MicrophoneDevice, MicrophoneStatus, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, TickTickList, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState } from '../shared';
 import { isHidePanelCommand, isPanelOpenCommand } from './voice-command';
 
 interface UserSettings extends DesktopPreferences {
@@ -61,9 +61,12 @@ const defaultSettings: UserSettings = {
   wakeHotkey: 'CommandOrControl+Alt+J',
   closeToTray: true,
   mediaWidgetPlacement: 'taskbar',
+  reminderNotifier: 'existing',
   manualLocation: null,
   modules: { map: true, weather: true, system: true },
   aiProvider: 'groq',
+  groqModel: 'openai/gpt-oss-120b',
+  openrouterModel: 'meta-llama/llama-3.3-70b-instruct',
   localModelUrl: 'http://127.0.0.1:1234/v1',
   localModel: 'local-model',
   streamerWatchers: [],
@@ -74,12 +77,15 @@ const allowedHotkeys = new Set([
   'CommandOrControl+Shift+Space',
 ]);
 const llmProviders: LlmProvider[] = ['groq', 'openrouter'];
-const integrationServices: IntegrationService[] = ['notion', 'ticktick', 'gmail', 'google_calendar'];
+const integrationServices: IntegrationService[] = [
+  'notion', 'ticktick', 'gmail', 'google_calendar', 'microsoft_calendar',
+];
 const emptyIntegrationStatuses: IntegrationStatuses = {
   notion: { connected: false, configured: false },
   ticktick: { connected: false, configured: false },
   gmail: { connected: false, configured: false },
   google_calendar: { connected: false, configured: false },
+  microsoft_calendar: { connected: false, configured: false },
 };
 const emptyStreamingCredentialStatus: StreamingCredentialStatus = {
   twitch: false,
@@ -92,6 +98,31 @@ const pendingIntegrationRequests = new Map<string, {
 }>();
 const pendingIntegrationTaskRequests = new Map<string, {
   resolve: (snapshot: import('../shared').IntegrationTaskSnapshot) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}>();
+const queuedIntegrationTaskRequests: Array<{
+  requestId: string;
+  action: 'snapshot' | 'sync' | 'complete' | 'ticktick-lists' | 'ticktick-select';
+  taskId?: number;
+  listId?: string;
+}> = [];
+const pendingHydrationRequests = new Map<string, {
+  resolve: (snapshot: HydrationSnapshot) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}>();
+const pendingAlarmRequests = new Map<string, {
+  resolve: (alarms: Alarm[]) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}>();
+interface AutomationResponse {
+  snapshot?: AutomationSnapshot;
+  preview?: AutomationPreview;
+}
+const pendingAutomationRequests = new Map<string, {
+  resolve: (response: AutomationResponse) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
 }>();
@@ -141,6 +172,7 @@ let encryptedApiKeys: Partial<Record<LlmProvider, string>> = {};
 let apiKeys: Partial<Record<LlmProvider, string>> = {};
 const deletedApiKeys = new Set<LlmProvider>();
 let microphone: MicrophoneStatus = 'starting';
+let microphoneDevicesQuery: Promise<MicrophoneDevice[]> | null = null;
 let statusMessage = 'Iniciando servicios locales…';
 let quitting = false;
 let startupHidden = process.argv.includes('--hidden');
@@ -151,6 +183,8 @@ let conversationStdoutBuffer = '';
 let locationStdoutBuffer = '';
 let mediaStdoutBuffer = '';
 let conversationReady = false;
+let conversationRestartTimer: NodeJS.Timeout | null = null;
+let conversationResponseTimer: NodeJS.Timeout | null = null;
 let voiceCallState: VoiceCallState = 'inactive';
 let locationTrackingRequested = false;
 let currentLocation: LocationState = { status: 'starting' };
@@ -173,6 +207,7 @@ let integrationStatuses: IntegrationStatuses = {
   ticktick: { ...emptyIntegrationStatuses.ticktick },
   gmail: { ...emptyIntegrationStatuses.gmail },
   google_calendar: { ...emptyIntegrationStatuses.google_calendar },
+  microsoft_calendar: { ...emptyIntegrationStatuses.microsoft_calendar },
 };
 let streamingCredentials: StreamingCredentialStatus = {
   ...emptyStreamingCredentialStatus,
@@ -181,6 +216,8 @@ let tickTickOAuthServer: Server | null = null;
 let cancelTickTickOAuth: (() => void) | null = null;
 let googleOAuthServer: Server | null = null;
 let cancelGoogleOAuth: (() => void) | null = null;
+let microsoftOAuthServer: Server | null = null;
+let cancelMicrosoftOAuth: (() => void) | null = null;
 const pendingMediaCommands = new Map<number, {
   resolve: (success: boolean) => void;
   reject: (error: Error) => void;
@@ -376,6 +413,59 @@ function iconPath(): string {
   return resolve(app.getAppPath(), '..', 'assets', 'logo.ico');
 }
 
+function isTrustedRendererUrl(rawUrl: string, devUrl?: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    if (app.isPackaged) return url.protocol === 'file:';
+    if (!devUrl) return url.protocol === 'file:';
+    const trusted = new URL(devUrl);
+    return url.origin === trusted.origin;
+  } catch {
+    return false;
+  }
+}
+
+function hardenWebContents(contents: Electron.WebContents, devUrl?: string): void {
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const denyNavigation = (event: Electron.Event, url: string): void => {
+    if (!isTrustedRendererUrl(url, devUrl)) event.preventDefault();
+  };
+  contents.on('will-navigate', denyNavigation);
+  contents.on('will-redirect', denyNavigation);
+  contents.on('will-attach-webview', (event) => event.preventDefault());
+}
+
+function installElectronSecurityPolicy(): void {
+  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  const trustedConnect = devUrl ? `connect-src 'self' ${new URL(devUrl).origin} ws://127.0.0.1:* ws://localhost:*` : "connect-src 'self'";
+  const contentSecurityPolicy = [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    trustedConnect,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    if (isTrustedRendererUrl(details.url, devUrl)) {
+      callback({ responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [contentSecurityPolicy],
+        'X-Content-Type-Options': ['nosniff'],
+        'Referrer-Policy': ['no-referrer'],
+      } });
+      return;
+    }
+    callback({ responseHeaders: details.responseHeaders });
+  });
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+}
+
 function makeTrayMenu(): Electron.Menu {
   const items: Electron.MenuItemConstructorOptions[] = [
     { label: 'Abrir panel', click: showWindow, type: 'normal' },
@@ -509,6 +599,16 @@ function showQuickBar(): void {
   quickBarWindow.setPosition(x, y);
   quickBarWindow.show();
   quickBarWindow.focus();
+  quickBarWindow.webContents.focus();
+  const window = quickBarWindow;
+  const focusRetry = setTimeout(() => {
+    if (quickBarWindow === window && !window.isDestroyed()
+      && window.isVisible() && !window.isFocused()) {
+      window.focus();
+      window.webContents.focus();
+    }
+  }, 120);
+  focusRetry.unref();
   quickBarWindow.webContents.send('aura:quickbar-opened');
 }
 
@@ -563,11 +663,13 @@ function submitCommand(command: string, source: 'voice' | 'keyboard'): void {
   }
   const text = command.trim();
   if (!text) return;
-  handleMediaWidgetCommand(text);
   if (isPanelOpenCommand(text)) {
     quickBarWindow?.hide();
+    mainWindow?.webContents.send('aura:user-command', text, source);
     showControlPanel();
+    return;
   }
+  handleMediaWidgetCommand(text);
   mainWindow?.webContents.send('aura:user-command', text, source);
   sendConversation(text, source === 'voice');
 }
@@ -575,7 +677,6 @@ function submitCommand(command: string, source: 'voice' | 'keyboard'): void {
 function handleWakeCommand(command: string): void {
   if (accessLocked) return;
   mainWindow?.webContents.send('aura:wake-command', command);
-  handleMediaWidgetCommand(command);
   if (isHidePanelCommand(command)) {
     hideWindow();
     return;
@@ -583,7 +684,9 @@ function handleWakeCommand(command: string): void {
   if (isPanelOpenCommand(command)) {
     quickBarWindow?.hide();
     showControlPanel();
+    return;
   }
+  handleMediaWidgetCommand(command);
 }
 
 function welcomeVerifiedUser(command?: string): void {
@@ -607,6 +710,7 @@ function acceptVoiceCommand(command: string): void {
   if (command) {
     mainWindow?.webContents.send('aura:user-command', command, 'voice');
     handleWakeCommand(command);
+    if (isPanelOpenCommand(command)) return;
     sendConversation(command, true);
   } else if (conversationWorker && !conversationWorker.killed && conversationReady) {
     speakVoicePrompt('Dígame, señor. ¿Qué necesita?');
@@ -720,10 +824,7 @@ function parseWorkerOutput(chunk: Buffer): void {
         continue;
       }
       if (command) {
-        welcomeVerifiedUser(command);
-        mainWindow?.webContents.send('aura:user-command', command, 'voice');
-        handleWakeCommand(command);
-        sendConversation(command, true);
+        acceptVoiceCommand(command);
       } else if (conversationWorker && !conversationWorker.killed && conversationReady) {
         speakVoicePrompt('Dígame, señor. ¿Qué necesita?');
       }
@@ -771,7 +872,22 @@ async function fileExists(filePath: string): Promise<boolean> {
   }
 }
 
-async function queryMicrophoneDevices(): Promise<MicrophoneDevice[]> {
+function queryMicrophoneDevices(): Promise<MicrophoneDevice[]> {
+  if (microphoneDevicesQuery) return microphoneDevicesQuery;
+  const request = queryMicrophoneDevicesOnce();
+  microphoneDevicesQuery = request;
+  void request.then(
+    () => {
+      if (microphoneDevicesQuery === request) microphoneDevicesQuery = null;
+    },
+    () => {
+      if (microphoneDevicesQuery === request) microphoneDevicesQuery = null;
+    },
+  );
+  return request;
+}
+
+async function queryMicrophoneDevicesOnce(): Promise<MicrophoneDevice[]> {
   const executable = app.isPackaged
     ? join(process.resourcesPath, 'aura-wake-word-worker.exe')
     : pythonExecutable();
@@ -798,7 +914,7 @@ async function queryMicrophoneDevices(): Promise<MicrophoneDevice[]> {
       settled = true;
       worker.kill();
       rejectDevices(new Error('La consulta de micrófonos tardó demasiado.'));
-    }, 12000);
+    }, 30000);
     worker.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
     worker.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
     worker.on('error', (error) => {
@@ -954,6 +1070,17 @@ async function restartWakeWorker(): Promise<void> {
   await startWakeWorker();
 }
 
+function scheduleConversationRestart(reason: string): void {
+  if (quitting || conversationRestartTimer !== null) return;
+  conversationRestartTimer = setTimeout(() => {
+    conversationRestartTimer = null;
+    if (!conversationWorker || conversationWorker.killed || !conversationReady) {
+      console.warn(`[Aura cerebro] reiniciando después de: ${reason}`);
+      startConversationWorker();
+    }
+  }, 800);
+}
+
 function sendConversation(text: string, voice: boolean): void {
   if (accessLocked) {
     mainWindow?.webContents.send('aura:conversation-event', {
@@ -988,7 +1115,23 @@ function sendConversation(text: string, voice: boolean): void {
     }
     return;
   }
-  conversationWorker.stdin.write(`${JSON.stringify({ type: 'message', text, voice })}\n`);
+  try {
+    conversationWorker.stdin.write(`${JSON.stringify({ type: 'message', text, voice })}\n`);
+    if (conversationResponseTimer !== null) clearTimeout(conversationResponseTimer);
+    conversationResponseTimer = setTimeout(() => {
+      conversationResponseTimer = null;
+      mainWindow?.webContents.send('aura:conversation-event', {
+        type: 'error',
+        text: 'Aura no respondió a tiempo. El servicio se está recuperando; inténtalo otra vez.',
+      });
+      scheduleConversationRestart('sin respuesta del cerebro durante 45 segundos');
+    }, 45_000);
+  } catch (error) {
+    mainWindow?.webContents.send('aura:conversation-event', {
+      type: 'error',
+      text: 'No se pudo entregar el mensaje al cerebro de Aura.',
+    });
+  }
 }
 
 function positionSpeakingOverlay(): void {
@@ -1004,8 +1147,8 @@ function positionSpeakingOverlay(): void {
 
 function createSpeakingOverlayWindow(): void {
   speakingOverlayWindow = new BrowserWindow({
-    width: 246,
-    height: 224,
+    width: 270,
+    height: 86,
     show: false,
     frame: false,
     resizable: false,
@@ -1028,6 +1171,7 @@ function createSpeakingOverlayWindow(): void {
   speakingOverlayWindow.setAlwaysOnTop(true, 'floating');
   speakingOverlayWindow.setIgnoreMouseEvents(true, { forward: true });
   const devUrl = process.env.ELECTRON_RENDERER_URL;
+  hardenWebContents(speakingOverlayWindow.webContents, devUrl);
   if (devUrl) {
     const url = new URL(devUrl);
     url.searchParams.set('speakingOverlay', '1');
@@ -1095,6 +1239,55 @@ function updateSpeakingOverlay(state: string): void {
   }
 }
 
+function acknowledgeReminderNotification(requestId: string, delivered: boolean): void {
+  if (!conversationWorker || conversationWorker.killed) return;
+  try {
+    conversationWorker.stdin.write(`${JSON.stringify({
+      type: 'notification-ack', requestId, delivered,
+    })}\n`);
+  } catch (error) {
+    console.error('No se pudo devolver la confirmación del recordatorio:', error);
+  }
+}
+
+function showReminderNotification(requestId: string, text: string): void {
+  if (!Notification.isSupported()) {
+    acknowledgeReminderNotification(requestId, false);
+    return;
+  }
+  let settled = false;
+  let timeout: NodeJS.Timeout | null = null;
+  const settle = (delivered: boolean): void => {
+    if (settled) return;
+    settled = true;
+    if (timeout) clearTimeout(timeout);
+    acknowledgeReminderNotification(requestId, delivered);
+  };
+  try {
+    const notification = new Notification({
+      title: 'Aura · Recordatorio',
+      body: text.slice(0, 240),
+      silent: true,
+    });
+    notification.once('show', () => settle(true));
+    notification.once('failed', () => settle(false));
+    notification.once('close', () => settle(false));
+    timeout = setTimeout(() => settle(false), 8000);
+    notification.show();
+  } catch (error) {
+    console.error('No se pudo mostrar el recordatorio de Aura:', error);
+    settle(false);
+  }
+}
+
+function showAlarmDialog(alarm: unknown): void {
+  if (!isRecord(alarm) || typeof alarm.id !== 'string'
+    || !/^[a-f0-9]{32}$/.test(alarm.id)
+    || typeof alarm.name !== 'string' || !alarm.name.trim()) return;
+  showWindow();
+  mainWindow?.webContents.send('aura:alarm-ringing', alarm);
+}
+
 function parseConversationOutput(chunk: Buffer): void {
   conversationStdoutBuffer += chunk.toString('utf8');
   const lines = conversationStdoutBuffer.split(/\r?\n/);
@@ -1103,6 +1296,14 @@ function parseConversationOutput(chunk: Buffer): void {
     if (!line.trim()) continue;
     try {
       const event = JSON.parse(line);
+      if (event.type === 'error'
+        || (event.type === 'message' && (event.role === 'assistant' || event.role === 'system'))
+        || (event.type === 'state' && event.state === 'idle')) {
+        if (conversationResponseTimer !== null) {
+          clearTimeout(conversationResponseTimer);
+          conversationResponseTimer = null;
+        }
+      }
       if (event.type === 'streaming-credential-status') {
         const status = parseStreamingCredentialStatus(event.status);
         if (status) publishStreamingCredentialStatus(status);
@@ -1192,10 +1393,107 @@ function parseConversationOutput(chunk: Buffer): void {
         }
         continue;
       }
+      if (event.type === 'hydration-result'
+        && typeof event.requestId === 'string') {
+        const pending = pendingHydrationRequests.get(event.requestId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingHydrationRequests.delete(event.requestId);
+          if (typeof event.error === 'string' && event.error) {
+            pending.reject(new Error(event.error));
+          } else {
+            const snapshot = parseHydrationSnapshot(event.snapshot);
+            if (!snapshot) {
+              pending.reject(new Error('El controlador devolvió un estado de hidratación inválido.'));
+            } else {
+              pending.resolve(snapshot);
+            }
+          }
+        }
+        continue;
+      }
+      if (event.type === 'alarm-ui-result'
+        && typeof event.requestId === 'string') {
+        const pending = pendingAlarmRequests.get(event.requestId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingAlarmRequests.delete(event.requestId);
+          if (typeof event.error === 'string' && event.error) {
+            pending.reject(new Error(event.error));
+          } else {
+            const alarms = isRecord(event.snapshot) ? parseAlarmList(event.snapshot.alarms) : null;
+            if (!alarms) {
+              pending.reject(new Error('El controlador devolvió una lista de alarmas inválida.'));
+            } else {
+              pending.resolve(alarms);
+            }
+          }
+        }
+        continue;
+      }
+      if (event.type === 'automation-result'
+        && typeof event.requestId === 'string') {
+        const pending = pendingAutomationRequests.get(event.requestId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingAutomationRequests.delete(event.requestId);
+          if (typeof event.error === 'string' && event.error) {
+            pending.reject(new Error(event.error));
+          } else if (event.preview !== undefined && event.preview !== null) {
+            const preview = parseAutomationPreview(event.preview);
+            if (!preview) {
+              pending.reject(new Error('El controlador devolvió una vista previa de rutina inválida.'));
+            } else {
+              pending.resolve({ preview });
+            }
+          } else {
+            const snapshot = parseAutomationSnapshot(event.snapshot);
+            if (!snapshot) {
+              pending.reject(new Error('El controlador devolvió un estado de automatización inválido.'));
+            } else {
+              pending.resolve({ snapshot });
+            }
+          }
+        }
+        continue;
+      }
+      if (event.type === 'reminder-notification') {
+        if (typeof event.requestId !== 'string'
+          || !/^[a-f0-9]{32}$/.test(event.requestId)
+          || typeof event.text !== 'string' || !event.text.trim()) {
+          console.error('Aura devolvió una solicitud de notificación inválida.');
+        } else {
+          showReminderNotification(event.requestId, event.text);
+        }
+        continue;
+      }
+      if (event.type === 'hydration-notification') {
+        if (typeof event.text !== 'string' || !event.text.trim()) {
+          console.error('Aura devolvió un aviso de hidratación vacío o inválido.');
+        } else if (Notification.isSupported()) {
+          new Notification({
+            title: 'Aura · Hidratación',
+            body: event.text.slice(0, 240),
+            silent: true,
+          }).show();
+        } else {
+          console.error('Las notificaciones del sistema no están disponibles para Aura.');
+        }
+        continue;
+      }
+      if (event.type === 'alarm-notification') {
+        if (typeof event.shortTone !== 'boolean' || !isRecord(event.alarm)) {
+          console.error('Aura devolvió una notificación de alarma inválida.');
+        } else {
+          showAlarmDialog(event.alarm);
+        }
+        continue;
+      }
       if (event.type === 'ready') {
         conversationReady = true;
         sendControllerSettings();
         sendControllerApiKeys();
+        flushQueuedIntegrationTaskRequests();
         for (const pending of pendingConversationMessages.splice(0)) {
           sendConversation(pending.text, pending.voice);
         }
@@ -1238,8 +1536,9 @@ function parseIntegrationStatuses(value: unknown): IntegrationStatuses | null {
   const ticktick = parseIntegrationStatus(value.ticktick);
   const gmail = parseIntegrationStatus(value.gmail);
   const google_calendar = parseIntegrationStatus(value.google_calendar);
-  return notion && ticktick && gmail && google_calendar
-    ? { notion, ticktick, gmail, google_calendar } : null;
+  const microsoft_calendar = parseIntegrationStatus(value.microsoft_calendar);
+  return notion && ticktick && gmail && google_calendar && microsoft_calendar
+    ? { notion, ticktick, gmail, google_calendar, microsoft_calendar } : null;
 }
 
 function parseIntegrationTask(value: unknown): IntegrationTask | null {
@@ -1283,6 +1582,14 @@ function parseIntegrationTaskSnapshot(value: unknown): IntegrationTaskSnapshot |
     if (!task) return null;
     tasks.push(task);
   }
+  const tickTickLists: TickTickList[] = [];
+  if (Array.isArray(value.tickTickLists)) {
+    for (const item of value.tickTickLists) {
+      if (isRecord(item) && typeof item.id === 'string' && typeof item.name === 'string') {
+        tickTickLists.push({ id: item.id, name: item.name });
+      }
+    }
+  }
   return {
     tasks,
     sync: {
@@ -1290,6 +1597,236 @@ function parseIntegrationTaskSnapshot(value: unknown): IntegrationTaskSnapshot |
       lastError: typeof value.sync.lastError === 'string' ? value.sync.lastError : '',
     },
     integrations,
+    tickTickLists,
+    tickTickSelected: typeof value.tickTickSelected === 'string' ? value.tickTickSelected : '',
+    tickTickListsError: typeof value.tickTickListsError === 'string' ? value.tickTickListsError : '',
+  };
+}
+
+function parseHydrationSnapshot(value: unknown): HydrationSnapshot | null {
+  if (!isRecord(value)
+    || typeof value.enabled !== 'boolean'
+    || typeof value.wake_time !== 'string'
+    || typeof value.sleep_time !== 'string'
+    || typeof value.prompts_per_day !== 'number'
+    || !Number.isInteger(value.prompts_per_day)
+    || typeof value.intervalMinutes !== 'number'
+    || !Number.isInteger(value.intervalMinutes)
+    || !Array.isArray(value.days)
+    || value.days.some((day) => typeof day !== 'number' || !Number.isInteger(day) || day < 0 || day > 6)
+    || typeof value.dailyGoalGlasses !== 'number'
+    || !Number.isInteger(value.dailyGoalGlasses)
+    || typeof value.pausedUntil !== 'number'
+    || !Number.isFinite(value.pausedUntil)
+    || !Array.isArray(value.historyWeek)
+    || typeof value.checkInsToday !== 'number'
+    || !Number.isInteger(value.checkInsToday)
+    || !(value.lastIntakeAt === null || (typeof value.lastIntakeAt === 'number' && Number.isFinite(value.lastIntakeAt)))
+    || !(value.nextPromptAt === null || (typeof value.nextPromptAt === 'number' && Number.isFinite(value.nextPromptAt)))) {
+    return null;
+  }
+  const historyWeek = value.historyWeek.map((entry) => {
+    if (!isRecord(entry) || typeof entry.localDate !== 'string'
+      || typeof entry.count !== 'number' || !Number.isInteger(entry.count) || entry.count < 0) return null;
+    return { localDate: entry.localDate, count: entry.count };
+  });
+  if (historyWeek.some((entry) => entry === null)) return null;
+  return {
+    enabled: value.enabled,
+    wakeTime: value.wake_time,
+    sleepTime: value.sleep_time,
+    promptsPerDay: value.prompts_per_day,
+    intervalMinutes: value.intervalMinutes,
+    days: value.days as number[],
+    dailyGoalGlasses: value.dailyGoalGlasses,
+    pausedUntil: value.pausedUntil,
+    checkInsToday: value.checkInsToday,
+    lastIntakeAt: value.lastIntakeAt,
+    nextPromptAt: value.nextPromptAt,
+    historyWeek: historyWeek as Array<{ localDate: string; count: number }>,
+  };
+}
+
+function parseAlarmList(value: unknown): Alarm[] | null {
+  if (!Array.isArray(value)) return null;
+  const alarms: Alarm[] = [];
+  for (const item of value) {
+    if (!isRecord(item)
+      || typeof item.id !== 'string' || !/^[a-f0-9]{32}$/.test(item.id)
+      || typeof item.name !== 'string'
+      || typeof item.nextFireAt !== 'number' || !Number.isFinite(item.nextFireAt)
+      || typeof item.localTime !== 'string'
+      || !Array.isArray(item.days)
+      || item.days.some((day) => typeof day !== 'number' || !Number.isInteger(day) || day < 0 || day > 6)
+      || typeof item.enabled !== 'boolean'
+      || !['local', 'gentle', 'bright', 'spotify'].includes(String(item.tone))
+      || typeof item.snoozeMinutes !== 'number' || ![5, 10, 15].includes(item.snoozeMinutes)
+      || typeof item.ringing !== 'boolean'
+      || typeof item.lastState !== 'string'
+      || !(item.lastFiredAt === null || (typeof item.lastFiredAt === 'number' && Number.isFinite(item.lastFiredAt)))) {
+      return null;
+    }
+    alarms.push({
+      id: item.id,
+      name: item.name,
+      nextFireAt: item.nextFireAt,
+      localTime: item.localTime,
+      days: item.days as number[],
+      enabled: item.enabled,
+      tone: item.tone as Alarm['tone'],
+      snoozeMinutes: item.snoozeMinutes,
+      ringing: item.ringing,
+      lastState: item.lastState,
+      lastFiredAt: item.lastFiredAt,
+    });
+  }
+  return alarms;
+}
+
+function parseAlarmDraft(value: unknown): AlarmDraft {
+  if (!isRecord(value)
+    || typeof value.name !== 'string' || value.name.trim().length < 1 || value.name.length > 120
+    || typeof value.dueAt !== 'number' || !Number.isFinite(value.dueAt)
+    || !Array.isArray(value.days)
+    || value.days.length > 7
+    || value.days.some((day) => typeof day !== 'number' || !Number.isInteger(day) || day < 0 || day > 6)
+    || new Set(value.days).size !== value.days.length
+    || !['local', 'gentle', 'bright'].includes(String(value.tone))
+    || typeof value.snoozeMinutes !== 'number' || ![5, 10, 15].includes(value.snoozeMinutes)) {
+    throw new TypeError('Los datos de la alarma no son válidos.');
+  }
+  return {
+    name: value.name.trim(),
+    dueAt: value.dueAt,
+    days: value.days as number[],
+    tone: value.tone as AlarmDraft['tone'],
+    snoozeMinutes: value.snoozeMinutes,
+  };
+}
+
+function isAutomationRoutineStatus(value: unknown): value is AutomationSnapshot['routines'][number]['status'] {
+  return value === 'queued' || value === 'running' || value === 'paused'
+    || value === 'awaiting_approval' || value === 'approval_pending'
+    || value === 'completed' || value === 'failed' || value === 'blocked'
+    || value === 'cancelled';
+}
+
+function parseAutomationSnapshot(value: unknown): AutomationSnapshot | null {
+  if (!isRecord(value) || typeof value.paused !== 'boolean'
+    || typeof value.enabled !== 'boolean'
+    || typeof value.presence_mode !== 'string'
+    || !Array.isArray(value.routines) || !Array.isArray(value.skills)) {
+    return null;
+  }
+  const routines: AutomationSnapshot['routines'] = [];
+  for (const item of value.routines) {
+    if (!isRecord(item) || typeof item.job_id !== 'number'
+      || !Number.isInteger(item.job_id) || item.job_id < 1
+      || typeof item.name !== 'string' || typeof item.skill_id !== 'string'
+      || typeof item.action_summary !== 'string'
+      || typeof item.risk_level !== 'number' || !Number.isInteger(item.risk_level)
+      || !isAutomationRoutineStatus(item.status)
+      || typeof item.next_run_at !== 'number' || !Number.isFinite(item.next_run_at)
+      || !(item.repeat_seconds === null
+        || (typeof item.repeat_seconds === 'number' && Number.isInteger(item.repeat_seconds)))
+      || typeof item.run_count !== 'number' || !Number.isInteger(item.run_count)
+      || typeof item.last_error !== 'string'
+      || typeof item.result_summary !== 'string'
+      || !Array.isArray(item.runs)) return null;
+    const runs: AutomationSnapshot['routines'][number]['runs'] = [];
+    for (const run of item.runs) {
+      if (!isRecord(run) || typeof run.started_at !== 'number'
+        || !Number.isFinite(run.started_at)
+        || !(run.completed_at === null
+          || (typeof run.completed_at === 'number' && Number.isFinite(run.completed_at)))
+        || !isAutomationRoutineStatus(run.status)
+        || typeof run.error_code !== 'string') return null;
+      runs.push({
+        startedAt: run.started_at,
+        completedAt: run.completed_at,
+        status: run.status,
+        errorCode: run.error_code,
+      });
+    }
+    routines.push({
+      jobId: item.job_id,
+      name: item.name,
+      skillId: item.skill_id,
+      actionSummary: item.action_summary,
+      riskLevel: item.risk_level,
+      status: item.status,
+      nextRunAt: item.next_run_at,
+      repeatSeconds: item.repeat_seconds,
+      runCount: item.run_count,
+      lastError: item.last_error,
+      resultSummary: item.result_summary,
+      runs,
+    });
+  }
+  const skills: AutomationSnapshot['skills'] = [];
+  for (const item of value.skills) {
+    if (!isRecord(item) || typeof item.skill_id !== 'string'
+      || typeof item.name !== 'string' || typeof item.description !== 'string'
+      || !isRecord(item.parameters) || !isRecord(item.parameters.properties)
+      || !Array.isArray(item.parameters.required)
+      || item.parameters.required.some((field) => typeof field !== 'string')
+      || !Array.isArray(item.network_domains)
+      || item.network_domains.some((domain) => typeof domain !== 'string')) return null;
+    const properties: AutomationSnapshot['skills'][number]['parameters']['properties'] = {};
+    for (const [field, schema] of Object.entries(item.parameters.properties)) {
+      if (!isRecord(schema)
+        || (schema.type !== undefined
+          && schema.type !== 'string' && schema.type !== 'integer'
+          && schema.type !== 'number' && schema.type !== 'boolean')
+        || (schema.description !== undefined && typeof schema.description !== 'string')) return null;
+      properties[field] = {
+        type: schema.type as AutomationSnapshot['skills'][number]['parameters']['properties'][string]['type'],
+        description: schema.description as string | undefined,
+        minimum: typeof schema.minimum === 'number' ? schema.minimum : undefined,
+        maximum: typeof schema.maximum === 'number' ? schema.maximum : undefined,
+        minLength: typeof schema.minLength === 'number' ? schema.minLength : undefined,
+        maxLength: typeof schema.maxLength === 'number' ? schema.maxLength : undefined,
+        enum: Array.isArray(schema.enum)
+          ? schema.enum.filter((entry): entry is string | number | boolean =>
+            typeof entry === 'string' || typeof entry === 'number' || typeof entry === 'boolean')
+          : undefined,
+      };
+    }
+    skills.push({
+      skillId: item.skill_id,
+      name: item.name,
+      description: item.description,
+      parameters: {
+        properties,
+        required: item.parameters.required as string[],
+      },
+      networkDomains: item.network_domains as string[],
+    });
+  }
+  return {
+    paused: value.paused,
+    enabled: value.enabled,
+    presenceMode: value.presence_mode,
+    routines,
+    skills,
+  };
+}
+
+function parseAutomationPreview(value: unknown): AutomationPreview | null {
+  if (!isRecord(value) || typeof value.name !== 'string'
+    || typeof value.skill_id !== 'string' || typeof value.skill_name !== 'string'
+    || typeof value.action_summary !== 'string'
+    || typeof value.repeat_seconds !== 'number'
+    || !Number.isInteger(value.repeat_seconds)
+    || !Array.isArray(value.network_domains)
+    || value.network_domains.some((domain) => typeof domain !== 'string')) return null;
+  return {
+    name: value.name,
+    skill_id: value.skill_id,
+    skill_name: value.skill_name,
+    action_summary: value.action_summary,
+    repeat_seconds: value.repeat_seconds,
+    network_domains: value.network_domains,
   };
 }
 
@@ -1420,10 +1957,52 @@ function failPendingIntegrationRequests(message: string): void {
 }
 
 function failPendingIntegrationTaskRequests(message: string): void {
+  queuedIntegrationTaskRequests.splice(0);
   for (const [requestId, pending] of pendingIntegrationTaskRequests) {
     clearTimeout(pending.timer);
     pending.reject(new Error(message));
     pendingIntegrationTaskRequests.delete(requestId);
+  }
+}
+
+function failPendingAutomationRequests(message: string): void {
+  for (const [requestId, pending] of pendingAutomationRequests) {
+    clearTimeout(pending.timer);
+    pending.reject(new Error(message));
+    pendingAutomationRequests.delete(requestId);
+  }
+}
+
+function sendControllerIntegrationTaskRequest(request: {
+  requestId: string;
+  action: 'snapshot' | 'sync' | 'complete' | 'ticktick-lists' | 'ticktick-select';
+  taskId?: number;
+  listId?: string;
+}): void {
+  if (!pendingIntegrationTaskRequests.has(request.requestId)) return;
+  if (!conversationWorker || conversationWorker.killed || !conversationReady) {
+    queuedIntegrationTaskRequests.push(request);
+    return;
+  }
+  try {
+    conversationWorker.stdin.write(`${JSON.stringify({
+      type: 'integration-tasks-action',
+      ...request,
+    })}\n`);
+  } catch (error) {
+    const pending = pendingIntegrationTaskRequests.get(request.requestId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingIntegrationTaskRequests.delete(request.requestId);
+    pending.reject(new Error(
+      'No se pudo enviar la solicitud al controlador de Aura.',
+      { cause: error }));
+  }
+}
+
+function flushQueuedIntegrationTaskRequests(): void {
+  for (const request of queuedIntegrationTaskRequests.splice(0)) {
+    sendControllerIntegrationTaskRequest(request);
   }
 }
 
@@ -2063,6 +2642,7 @@ function launchConversationWorker(command: string, args: string[]): void {
     conversationReady = false;
     failPendingIntegrationRequests(`El controlador de Aura terminó inesperadamente: ${error.message}`);
     failPendingIntegrationTaskRequests(`El controlador de Aura terminó inesperadamente: ${error.message}`);
+    failPendingAutomationRequests(`El controlador de Aura terminó inesperadamente: ${error.message}`);
     failPendingStreamingCredentialRequests(
       `El controlador de Aura terminó inesperadamente: ${error.message}`);
     pendingConversationMessages.splice(0);
@@ -2071,26 +2651,32 @@ function launchConversationWorker(command: string, args: string[]): void {
       type: 'error',
       text: `No se pudo iniciar el cerebro de Aura: ${error.message}`,
     });
+    scheduleConversationRestart(error.message);
   });
   conversationWorker.on('close', (code) => {
     conversationWorker = null;
     conversationReady = false;
     failPendingIntegrationRequests(`El servicio de conversación terminó (${code ?? 'sin código'}).`);
     failPendingIntegrationTaskRequests(`El servicio de conversación terminó (${code ?? 'sin código'}).`);
+    failPendingAutomationRequests(`El servicio de conversación terminó (${code ?? 'sin código'}).`);
     failPendingStreamingCredentialRequests(
       `El servicio de conversación terminó (${code ?? 'sin código'}).`);
-    pendingConversationMessages.splice(0);
     pendingVoiceNotices.splice(0);
     if (!quitting) {
       mainWindow?.webContents.send('aura:conversation-event', {
         type: 'error',
         text: `El servicio de conversación terminó (${code ?? 'sin código'}).`,
       });
+      scheduleConversationRestart(`cierre del proceso (${code ?? 'sin código'})`);
     }
   });
 }
 
 function startConversationWorker(): void {
+  if (conversationRestartTimer !== null) {
+    clearTimeout(conversationRestartTimer);
+    conversationRestartTimer = null;
+  }
   const executable = app.isPackaged
     ? join(process.resourcesPath, 'aura-controller-worker.exe')
     : pythonExecutable();
@@ -2243,6 +2829,10 @@ function validatePreferences(value: unknown): DesktopPreferences {
   if (value.mediaWidgetPlacement !== 'desktop' && value.mediaWidgetPlacement !== 'taskbar') {
     throw new TypeError('La ubicación del widget multimedia no es válida.');
   }
+  if (value.reminderNotifier !== 'existing' && value.reminderNotifier !== 'aura'
+    && value.reminderNotifier !== 'ticktick') {
+    throw new TypeError('El notificador de recordatorios seleccionado no es válido.');
+  }
   if (typeof value.wakeHotkey !== 'string' || !allowedHotkeys.has(value.wakeHotkey)) {
     throw new TypeError('El atajo seleccionado no está disponible.');
   }
@@ -2250,7 +2840,9 @@ function validatePreferences(value: unknown): DesktopPreferences {
     && value.aiProvider !== 'local') {
     throw new TypeError('El proveedor de IA seleccionado no es válido.');
   }
-  if (typeof value.localModelUrl !== 'string' || value.localModelUrl.length > 256
+  if (typeof value.groqModel !== 'string' || value.groqModel.length > 120
+    || typeof value.openrouterModel !== 'string' || value.openrouterModel.length > 120
+    || typeof value.localModelUrl !== 'string' || value.localModelUrl.length > 256
     || typeof value.localModel !== 'string' || value.localModel.length > 120) {
     throw new TypeError('La dirección o el modelo local no son válidos.');
   }
@@ -2281,6 +2873,7 @@ function validatePreferences(value: unknown): DesktopPreferences {
     wakeHotkey: value.wakeHotkey,
     closeToTray: value.closeToTray,
     mediaWidgetPlacement: value.mediaWidgetPlacement,
+    reminderNotifier: value.reminderNotifier,
     manualLocation,
     modules: {
       map: modules.map === true,
@@ -2288,6 +2881,8 @@ function validatePreferences(value: unknown): DesktopPreferences {
       system: modules.system === true,
     },
     aiProvider: value.aiProvider,
+    groqModel: value.groqModel.trim(),
+    openrouterModel: value.openrouterModel.trim(),
     localModelUrl: value.localModelUrl.trim(),
     localModel: value.localModel.trim(),
   };
@@ -2391,15 +2986,37 @@ async function auraCredentialPath(): Promise<string> {
   return join(directory, 'encrypted-aura-access.json');
 }
 
+async function encryptStoredValue(value: string): Promise<string> {
+  return (await safeStorage.encryptStringAsync(value)).toString('base64');
+}
+
+async function decryptStoredValue(ciphertext: string): Promise<{
+  value: string;
+  ciphertext: string;
+}> {
+  const decrypted = await safeStorage.decryptStringAsync(
+    Buffer.from(ciphertext, 'base64'));
+  return {
+    value: decrypted.result,
+    ciphertext: decrypted.shouldReEncrypt
+      ? await encryptStoredValue(decrypted.result)
+      : ciphertext,
+  };
+}
+
+async function writeEncryptedRecord(path: string, value: unknown): Promise<void> {
+  const temporary = `${path}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(value)}\n`, 'utf8');
+  await rename(temporary, path);
+}
+
 async function persistAuraCredential(credential: AuraAccessCredential): Promise<void> {
-  if (!safeStorage.isEncryptionAvailable()) {
+  if (!await safeStorage.isAsyncEncryptionAvailable()) {
     throw new Error('El almacenamiento cifrado de Windows no está disponible para la contraseña de Aura.');
   }
   const path = await auraCredentialPath();
-  const temporary = `${path}.tmp`;
-  const encrypted = safeStorage.encryptString(JSON.stringify(credential)).toString('base64');
-  await writeFile(temporary, `${JSON.stringify({ version: 1, credential: encrypted })}\n`, 'utf8');
-  await rename(temporary, path);
+  const encrypted = await encryptStoredValue(JSON.stringify(credential));
+  await writeEncryptedRecord(path, { version: 1, credential: encrypted });
 }
 
 async function loadAuraCredential(): Promise<void> {
@@ -2411,7 +3028,7 @@ async function loadAuraCredential(): Promise<void> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw new Error('No se pudo leer la credencial cifrada de Aura.', { cause: error });
   }
-  if (!safeStorage.isEncryptionAvailable()) {
+  if (!await safeStorage.isAsyncEncryptionAvailable()) {
     publishVoiceIdentityStatus({
       state: 'error',
       samplesCollected: 0,
@@ -2425,14 +3042,19 @@ async function loadAuraCredential(): Promise<void> {
       || stored.credential.length > 4096) {
       throw new Error('El archivo cifrado de la contraseña tiene un formato no válido.');
     }
-    const parsed: unknown = JSON.parse(
-      safeStorage.decryptString(Buffer.from(stored.credential, 'base64')),
-    );
+    const decrypted = await decryptStoredValue(stored.credential);
+    const parsed: unknown = JSON.parse(decrypted.value);
     if (!isRecord(parsed) || parsed.version !== 1
       || typeof parsed.salt !== 'string' || !/^[a-f\d]{32}$/i.test(parsed.salt)
       || typeof parsed.hash !== 'string' || !/^[a-f\d]{128}$/i.test(parsed.hash)
       || typeof parsed.locked !== 'boolean') {
       throw new Error('La credencial descifrada de Aura tiene un formato no válido.');
+    }
+    if (decrypted.ciphertext !== stored.credential) {
+      await writeEncryptedRecord(path, {
+        version: 1,
+        credential: decrypted.ciphertext,
+      });
     }
     accessCredential = {
       version: 1,
@@ -2545,7 +3167,7 @@ async function loadVoiceProfile(): Promise<void> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw new Error('No se pudo leer el perfil cifrado de voz.', { cause: error });
   }
-  if (!safeStorage.isEncryptionAvailable()) {
+  if (!await safeStorage.isAsyncEncryptionAvailable()) {
     publishVoiceIdentityStatus({
       state: 'error',
       samplesCollected: 0,
@@ -2559,9 +3181,14 @@ async function loadVoiceProfile(): Promise<void> {
       || stored.profile.length > 16_384) {
       throw new Error('El archivo del perfil cifrado tiene un formato no válido.');
     }
-    voiceProfile = validateVoiceProfile(JSON.parse(
-      safeStorage.decryptString(Buffer.from(stored.profile, 'base64')),
-    ) as unknown);
+    const decrypted = await decryptStoredValue(stored.profile);
+    voiceProfile = validateVoiceProfile(JSON.parse(decrypted.value) as unknown);
+    if (decrypted.ciphertext !== stored.profile) {
+      await writeEncryptedRecord(path, {
+        version: 1,
+        profile: decrypted.ciphertext,
+      });
+    }
     publishVoiceIdentityStatus({
       state: 'enrolled',
       samplesCollected: voiceEnrollmentSampleCount,
@@ -2578,14 +3205,12 @@ async function loadVoiceProfile(): Promise<void> {
 }
 
 async function saveVoiceProfile(profile: VoiceProfile): Promise<void> {
-  if (!safeStorage.isEncryptionAvailable()) {
+  if (!await safeStorage.isAsyncEncryptionAvailable()) {
     throw new Error('Windows no ofrece almacenamiento cifrado para guardar tu perfil de voz.');
   }
   const path = await voiceProfilePath();
-  const temporary = `${path}.tmp`;
-  const encrypted = safeStorage.encryptString(JSON.stringify(profile)).toString('base64');
-  await writeFile(temporary, `${JSON.stringify({ version: 1, profile: encrypted })}\n`, 'utf8');
-  await rename(temporary, path);
+  const encrypted = await encryptStoredValue(JSON.stringify(profile));
+  await writeEncryptedRecord(path, { version: 1, profile: encrypted });
 }
 
 function cancelVoiceChallenge(): void {
@@ -2833,7 +3458,7 @@ async function deleteVoiceIdentity(): Promise<void> {
 }
 
 async function loadApiKeys(): Promise<void> {
-  if (!safeStorage.isEncryptionAvailable()) {
+  if (!await safeStorage.isAsyncEncryptionAvailable()) {
     throw new Error('Windows no ofrece almacenamiento cifrado seguro para las claves de API.');
   }
   const path = await apiKeysPath();
@@ -2847,6 +3472,7 @@ async function loadApiKeys(): Promise<void> {
   if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.keys)) {
     throw new Error('El archivo cifrado de claves de API tiene un formato no válido.');
   }
+  let reencrypted = false;
   for (const provider of llmProviders) {
     if (Array.isArray(parsed.deleted) && parsed.deleted.includes(provider)) {
       deletedApiKeys.add(provider);
@@ -2857,16 +3483,19 @@ async function loadApiKeys(): Promise<void> {
       throw new Error(`La clave cifrada de ${provider} tiene un formato no válido.`);
     }
     try {
-      const plaintext = safeStorage.decryptString(Buffer.from(ciphertext, 'base64'));
+      const decrypted = await decryptStoredValue(ciphertext);
+      const plaintext = decrypted.value;
       if (plaintext.length < 8 || plaintext.length > 512) {
         throw new Error('La longitud descifrada no es válida.');
       }
-      encryptedApiKeys[provider] = ciphertext;
+      encryptedApiKeys[provider] = decrypted.ciphertext;
       apiKeys[provider] = plaintext;
+      reencrypted ||= decrypted.ciphertext !== ciphertext;
     } catch (error) {
       throw new Error(`No se pudo descifrar la clave guardada de ${provider}.`, { cause: error });
     }
   }
+  if (reencrypted) await saveApiKeys();
 }
 
 async function saveApiKeys(): Promise<void> {
@@ -2898,7 +3527,10 @@ function sendControllerSettings(): void {
       speechLanguage: settings.speechLanguage,
       speechRate: settings.speechRate,
       speechVolume: settings.speechVolume,
+      reminderNotifier: settings.reminderNotifier,
       aiProvider: settings.aiProvider,
+      groqModel: settings.groqModel,
+      openrouterModel: settings.openrouterModel,
       localModelUrl: settings.localModelUrl,
       localModel: settings.localModel,
     },
@@ -2919,7 +3551,8 @@ function sendControllerApiKeys(): void {
 
 function isIntegrationService(value: unknown): value is IntegrationService {
   return value === 'notion' || value === 'ticktick'
-    || value === 'gmail' || value === 'google_calendar';
+    || value === 'gmail' || value === 'google_calendar'
+    || value === 'microsoft_calendar';
 }
 
 function publishIntegrationStatuses(next: IntegrationStatuses): void {
@@ -2969,41 +3602,188 @@ function requestStreamingCredentialAction(
 }
 
 function requestControllerIntegrationTasks(
-  action: 'snapshot' | 'sync' | 'complete',
+  action: 'snapshot' | 'sync' | 'complete' | 'ticktick-lists' | 'ticktick-select',
   taskId?: number,
+  listId?: string,
 ): Promise<IntegrationTaskSnapshot> {
-  if (!conversationWorker || conversationWorker.killed || !conversationReady) {
-    return Promise.reject(new Error('El servicio de Aura aún no está listo. Espera unos segundos y vuelve a intentarlo.'));
-  }
   const requestId = randomBytes(16).toString('hex');
   return new Promise((resolveRequest, rejectRequest) => {
     const timer = setTimeout(() => {
       pendingIntegrationTaskRequests.delete(requestId);
-      rejectRequest(new Error('La consulta de tareas tardó demasiado.'));
+      for (let index = queuedIntegrationTaskRequests.length - 1; index >= 0; index -= 1) {
+        if (queuedIntegrationTaskRequests[index].requestId === requestId) {
+          queuedIntegrationTaskRequests.splice(index, 1);
+        }
+      }
+      rejectRequest(new Error(
+        conversationReady
+          ? 'La consulta de tareas tardó demasiado.'
+          : 'El servicio de Aura no estuvo listo a tiempo.'));
     }, 120_000);
     pendingIntegrationTaskRequests.set(requestId, {
       resolve: resolveRequest,
       reject: rejectRequest,
       timer,
     });
+    sendControllerIntegrationTaskRequest({
+      requestId,
+      action,
+      taskId,
+      listId,
+    });
+  });
+}
+
+function requestControllerHydration(
+  action: 'snapshot' | 'configure' | 'intake' | 'pause',
+  config?: Pick<HydrationSnapshot, 'enabled' | 'wakeTime' | 'sleepTime' | 'promptsPerDay' | 'intervalMinutes' | 'days' | 'dailyGoalGlasses'>,
+): Promise<HydrationSnapshot> {
+  if (!conversationWorker || conversationWorker.killed || !conversationReady) {
+    return Promise.reject(new Error('El servicio de Aura aún no está listo. Espera unos segundos y vuelve a intentarlo.'));
+  }
+  const requestId = randomBytes(16).toString('hex');
+  return new Promise((resolveRequest, rejectRequest) => {
+    const timer = setTimeout(() => {
+      pendingHydrationRequests.delete(requestId);
+      rejectRequest(new Error('La solicitud de hidratación tardó demasiado.'));
+    }, 15_000);
+    pendingHydrationRequests.set(requestId, {
+      resolve: resolveRequest,
+      reject: rejectRequest,
+      timer,
+    });
     try {
       conversationWorker!.stdin.write(`${JSON.stringify({
-        type: 'integration-tasks-action',
+        type: 'hydration-action',
         requestId,
         action,
-        taskId,
+        config: config ? {
+          enabled: config.enabled,
+          wake_time: config.wakeTime,
+          sleep_time: config.sleepTime,
+          prompts_per_day: config.promptsPerDay,
+          interval_minutes: config.intervalMinutes,
+          days: config.days,
+          daily_goal_glasses: config.dailyGoalGlasses,
+        } : undefined,
       })}\n`);
     } catch (error) {
       clearTimeout(timer);
-      pendingIntegrationTaskRequests.delete(requestId);
+      pendingHydrationRequests.delete(requestId);
       rejectRequest(new Error('No se pudo enviar la solicitud al controlador de Aura.', { cause: error }));
     }
   });
 }
 
+function requestControllerAlarm(
+  action: 'snapshot' | 'create' | 'update' | 'enable' | 'delete' | 'stop' | 'snooze',
+  payload?: { alarmId?: string; enabled?: boolean; draft?: AlarmDraft },
+): Promise<Alarm[]> {
+  if (!conversationWorker || conversationWorker.killed || !conversationReady) {
+    return Promise.reject(new Error('El servicio de Aura aún no está listo. Espera unos segundos y vuelve a intentarlo.'));
+  }
+  const requestId = randomBytes(16).toString('hex');
+  return new Promise((resolveRequest, rejectRequest) => {
+    const timer = setTimeout(() => {
+      pendingAlarmRequests.delete(requestId);
+      rejectRequest(new Error('La solicitud de alarmas tardó demasiado.'));
+    }, 15_000);
+    pendingAlarmRequests.set(requestId, { resolve: resolveRequest, reject: rejectRequest, timer });
+    try {
+      conversationWorker!.stdin.write(`${JSON.stringify({
+        type: 'alarm-ui-action', requestId, action, payload,
+      })}\n`);
+    } catch (error) {
+      clearTimeout(timer);
+      pendingAlarmRequests.delete(requestId);
+      rejectRequest(new Error('No se pudo enviar la solicitud al controlador de Aura.', { cause: error }));
+    }
+  });
+}
+
+function parseAutomationDraft(value: unknown): AutomationRoutineDraft {
+  if (!isRecord(value)
+    || typeof value.name !== 'string'
+    || typeof value.skillId !== 'string'
+    || !isRecord(value.arguments)
+    || typeof value.repeatSeconds !== 'number'
+    || !Number.isInteger(value.repeatSeconds)
+    || value.repeatSeconds < 3600 || value.repeatSeconds > 30 * 86400) {
+    throw new TypeError('Los datos de la rutina no son válidos.');
+  }
+  if (value.name.trim().length < 1 || value.name.length > 60
+    || value.skillId.length > 80) {
+    throw new TypeError('El nombre o la acción de la rutina no son válidos.');
+  }
+  const args: Record<string, string | number | boolean> = {};
+  for (const [key, item] of Object.entries(value.arguments)) {
+    if (!key || key.length > 80
+      || (typeof item !== 'string' && typeof item !== 'number'
+        && typeof item !== 'boolean')
+      || (typeof item === 'number' && !Number.isFinite(item))
+      || (typeof item === 'string' && item.length > 2000)) {
+      throw new TypeError('Los parámetros de la rutina no son válidos.');
+    }
+    args[key] = item;
+  }
+  if (JSON.stringify(args).length > 8192) {
+    throw new TypeError('Los parámetros de la rutina superan el límite permitido.');
+  }
+  return {
+    name: value.name.trim(),
+    skillId: value.skillId,
+    arguments: args,
+    repeatSeconds: value.repeatSeconds,
+  };
+}
+
+function requestControllerAutomation(
+  action: 'snapshot' | 'preview' | 'create' | 'pause' | 'resume'
+    | 'delete' | 'pause_all' | 'resume_all',
+  payload: Record<string, unknown> = {},
+): Promise<AutomationResponse> {
+  if (!conversationWorker || conversationWorker.killed || !conversationReady) {
+    return Promise.reject(new Error('El servicio de Aura aún no está listo. Espera unos segundos y vuelve a intentarlo.'));
+  }
+  const requestId = randomBytes(16).toString('hex');
+  return new Promise((resolveRequest, rejectRequest) => {
+    const timer = setTimeout(() => {
+      pendingAutomationRequests.delete(requestId);
+      rejectRequest(new Error('La solicitud de automatización tardó demasiado.'));
+    }, 20_000);
+    pendingAutomationRequests.set(requestId, {
+      resolve: resolveRequest,
+      reject: rejectRequest,
+      timer,
+    });
+    try {
+      conversationWorker!.stdin.write(`${JSON.stringify({
+        type: 'automation-action',
+        requestId,
+        action,
+        payload,
+      })}\n`);
+    } catch (error) {
+      clearTimeout(timer);
+      pendingAutomationRequests.delete(requestId);
+      rejectRequest(new Error(
+        'No se pudo enviar la solicitud al controlador de Aura.',
+        { cause: error }));
+    }
+  });
+}
+
+function automationSnapshot(response: AutomationResponse): AutomationSnapshot {
+  if (!response.snapshot) {
+    throw new Error('El controlador no devolvió el estado de automatización.');
+  }
+  return response.snapshot;
+}
+
 function requestControllerIntegration(
   service: IntegrationService,
-  action: 'connect-notion' | 'connect-ticktick' | 'connect-google' | 'disconnect',
+  action: 'connect-notion' | 'connect-ticktick' | 'connect-google'
+    | 'connect-microsoft' | 'disconnect',
   values: Record<string, unknown> = {},
 ): Promise<IntegrationStatus> {
   if (!conversationWorker || conversationWorker.killed || !conversationReady) {
@@ -3015,7 +3795,9 @@ function requestControllerIntegration(
       pendingIntegrationRequests.delete(requestId);
       const label = service === 'notion' ? 'Notion'
         : service === 'ticktick' ? 'TickTick'
-          : service === 'gmail' ? 'Gmail' : 'Google Calendar';
+          : service === 'gmail' ? 'Gmail'
+            : service === 'google_calendar' ? 'Google Calendar'
+              : 'Microsoft Calendar';
       rejectRequest(new Error(`La conexión con ${label} tardó demasiado. Comprueba internet e inténtalo otra vez.`));
     }, 120_000);
     pendingIntegrationRequests.set(requestId, {
@@ -3213,6 +3995,98 @@ async function waitForGoogleAuthorization(state: string): Promise<{
   return { code, close, redirectUri };
 }
 
+async function waitForMicrosoftAuthorization(state: string): Promise<{
+  code: Promise<string>;
+  close: () => void;
+  redirectUri: string;
+}> {
+  if (tickTickOAuthServer || googleOAuthServer || microsoftOAuthServer) {
+    throw new Error('Ya hay una autorización en curso. Espera o cancélala antes de iniciar otra.');
+  }
+  let resolveCode!: (code: string) => void;
+  let rejectCode!: (error: Error) => void;
+  let settled = false;
+  const code = new Promise<string>((resolve, reject) => {
+    resolveCode = resolve;
+    rejectCode = reject;
+  });
+  const server = createServer((request, response) => {
+    const requestUrl = new URL(request.url ?? '/', 'http://localhost');
+    if (request.method !== 'GET' || requestUrl.pathname !== '/') {
+      response.writeHead(404);
+      response.end();
+      return;
+    }
+    const returnedState = requestUrl.searchParams.get('state') ?? '';
+    const expected = Buffer.from(state);
+    const received = Buffer.from(returnedState);
+    if (expected.length !== received.length || !timingSafeEqual(expected, received)) {
+      response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      response.end('La autorización de Aura no coincide. Vuelve a intentarlo desde Aura.');
+      return;
+    }
+    const providerError = requestUrl.searchParams.get('error');
+    const authorizationCode = requestUrl.searchParams.get('code');
+    response.writeHead(providerError || !authorizationCode ? 400 : 200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    });
+    response.end(providerError || !authorizationCode
+      ? 'Microsoft no autorizó el acceso. Puedes cerrar esta pestaña y volver a Aura.'
+      : 'Microsoft Calendar quedó autorizado. Puedes cerrar esta pestaña y volver a Aura.');
+    if (settled) return;
+    settled = true;
+    clearTimeout(timeout);
+    server.close();
+    microsoftOAuthServer = null;
+    cancelMicrosoftOAuth = null;
+    if (providerError || !authorizationCode) {
+      rejectCode(new Error('Microsoft no autorizó el acceso. Revisa la app y vuelve a intentarlo.'));
+    } else {
+      resolveCode(authorizationCode);
+    }
+  });
+  microsoftOAuthServer = server;
+  const timeout = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    server.close();
+    microsoftOAuthServer = null;
+    cancelMicrosoftOAuth = null;
+    rejectCode(new Error('No se recibió la autorización de Microsoft en 2 minutos.'));
+  }, 120_000);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, 'localhost', resolve);
+    });
+  } catch (error) {
+    clearTimeout(timeout);
+    microsoftOAuthServer = null;
+    throw new Error('No se pudo iniciar el retorno local de Microsoft. Cierra otra autorización e inténtalo de nuevo.', { cause: error });
+  }
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    clearTimeout(timeout);
+    server.close();
+    microsoftOAuthServer = null;
+    throw new Error('No se pudo obtener el retorno local de Microsoft.');
+  }
+  const redirectUri = `http://localhost:${address.port}`;
+  const close = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timeout);
+    server.close();
+    microsoftOAuthServer = null;
+    cancelMicrosoftOAuth = null;
+    rejectCode(new Error('La autorización de Microsoft se canceló.'));
+  };
+  cancelMicrosoftOAuth = close;
+  return { code, close, redirectUri };
+}
+
 async function connectGoogle(service: 'gmail' | 'google_calendar', clientId: string, clientSecret: string): Promise<IntegrationStatus> {
   const id = clientId.trim();
   const secret = clientSecret.trim();
@@ -3274,6 +4148,71 @@ async function connectGoogle(service: 'gmail' | 'google_calendar', clientId: str
         ? { expiresIn: tokens.expires_in }
         : {}),
     });
+  } finally {
+    callback.close();
+  }
+}
+
+async function connectMicrosoftCalendar(clientId: string): Promise<IntegrationStatus> {
+  const id = clientId.trim();
+  if (id.length < 8 || id.length > 256 || /[\r\n\0]/.test(id)) {
+    throw new TypeError('El Client ID de Microsoft no tiene un formato válido.');
+  }
+  if (process.platform !== 'win32') {
+    throw new Error('La conexión de Microsoft Calendar requiere Windows y el Administrador de credenciales.');
+  }
+  const state = randomBytes(32).toString('hex');
+  const codeVerifier = randomBytes(32).toString('base64url');
+  const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
+  const callback = await waitForMicrosoftAuthorization(state);
+  try {
+    const authorizationUrl = new URL(
+      'https://login.microsoftonline.com/common/oauth2/v2.0/authorize');
+    authorizationUrl.search = new URLSearchParams({
+      client_id: id,
+      redirect_uri: callback.redirectUri,
+      response_type: 'code',
+      response_mode: 'query',
+      scope: 'offline_access Calendars.Read',
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+    }).toString();
+    await shell.openExternal(authorizationUrl.toString());
+    const code = await callback.code;
+    const tokenResponse = await fetch(
+      'https://login.microsoftonline.com/common/oauth2/v2.0/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: id,
+          scope: 'offline_access Calendars.Read',
+          code,
+          code_verifier: codeVerifier,
+          grant_type: 'authorization_code',
+          redirect_uri: callback.redirectUri,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+    if (!tokenResponse.ok) {
+      throw new Error(`Microsoft rechazó el intercambio OAuth (HTTP ${tokenResponse.status}). Revisa el Client ID y el URI de retorno local.`);
+    }
+    const tokens: unknown = await tokenResponse.json();
+    if (!isRecord(tokens) || typeof tokens.access_token !== 'string'
+      || tokens.access_token.trim().length < 8
+      || typeof tokens.refresh_token !== 'string'
+      || tokens.refresh_token.trim().length < 8
+      || !Number.isInteger(tokens.expires_in)
+      || (tokens.expires_in as number) < 1) {
+      throw new Error('Microsoft devolvió una autorización incompleta; vuelve a intentarlo y concede acceso sin conexión.');
+    }
+    return await requestControllerIntegration(
+      'microsoft_calendar', 'connect-microsoft', {
+        clientId: id,
+        accessToken: tokens.access_token,
+        refreshToken: tokens.refresh_token,
+        expiresIn: tokens.expires_in,
+      });
   } finally {
     callback.close();
   }
@@ -3397,7 +4336,7 @@ function broadcastPreferences(): void {
 }
 
 async function saveApiKey(provider: LlmProvider, key: string): Promise<ApiKeyStatus> {
-  if (!safeStorage.isEncryptionAvailable()) {
+  if (!await safeStorage.isAsyncEncryptionAvailable()) {
     throw new Error('El almacenamiento cifrado de Windows no está disponible.');
   }
   const value = key.trim();
@@ -3407,7 +4346,7 @@ async function saveApiKey(provider: LlmProvider, key: string): Promise<ApiKeySta
   const previousCiphertext = encryptedApiKeys[provider];
   const previousKey = apiKeys[provider];
   const wasDeleted = deletedApiKeys.has(provider);
-  const ciphertext = safeStorage.encryptString(value).toString('base64');
+  const ciphertext = await encryptStoredValue(value);
   encryptedApiKeys[provider] = ciphertext;
   apiKeys[provider] = value;
   deletedApiKeys.delete(provider);
@@ -3491,6 +4430,7 @@ function createWindow(): void {
   });
 
   const devUrl = process.env.ELECTRON_RENDERER_URL;
+  hardenWebContents(mainWindow.webContents, devUrl);
   if (devUrl) {
     void mainWindow.loadURL(devUrl).catch((error: unknown) => {
       console.error('No se pudo iniciar el renderer de desarrollo de Aura:', error);
@@ -3554,7 +4494,7 @@ function createWindow(): void {
     mainWindowReady = true;
     if (accessLocked) showControlPanel();
     else if (pendingWindowOpen === 'control-panel') showControlPanel();
-    else if (pendingWindowOpen === 'window') showWindow();
+    else if (pendingWindowOpen === 'window' || !startupHidden) showWindow();
   });
   mainWindow.on('show', () => {
     if (mainWindow) focusMainWindow(mainWindow);
@@ -3610,6 +4550,7 @@ function createMediaWidgetWindow(): void {
   });
   mediaWidgetWindow.setAlwaysOnTop(true, 'floating');
   const devUrl = process.env.ELECTRON_RENDERER_URL;
+  hardenWebContents(mediaWidgetWindow.webContents, devUrl);
   if (devUrl) {
     const url = new URL(devUrl);
     url.searchParams.set('mediaWidget', '1');
@@ -3720,6 +4661,7 @@ function createQuickBarWindow(): void {
   });
 
   const devUrl = process.env.ELECTRON_RENDERER_URL;
+  hardenWebContents(quickBarWindow.webContents, devUrl);
   if (devUrl) {
     const url = new URL(devUrl);
     url.searchParams.set('quickbar', '1');
@@ -3735,8 +4677,9 @@ function createQuickBarWindow(): void {
     const window = quickBarWindow;
     if (!window || window.isDestroyed()) return;
     const timeout = setTimeout(() => {
-      if (quickBarWindow === window && !window.isFocused()) requestQuickBarClose();
-    }, 100);
+      if (quickBarWindow === window && !window.isDestroyed()
+        && window.isVisible() && !window.isFocused()) requestQuickBarClose();
+    }, 250);
     timeout.unref();
   });
   quickBarWindow.on('close', (event) => {
@@ -3789,6 +4732,9 @@ function quitApplication(): void {
   cancelGoogleOAuth?.();
   googleOAuthServer?.close();
   googleOAuthServer = null;
+  cancelMicrosoftOAuth?.();
+  microsoftOAuthServer?.close();
+  microsoftOAuthServer = null;
   failPendingIntegrationRequests('Aura se está cerrando.');
   failPendingStreamingCredentialRequests('Aura se está cerrando.');
   void stopWakeWorker();
@@ -3833,7 +4779,13 @@ if (!hasInstanceLock) {
 } else {
   app.on('second-instance', () => showWindow());
   app.whenReady().then(async () => {
+    powerMonitor.on('resume', () => {
+      if (conversationWorker && !conversationWorker.killed && conversationReady) {
+        conversationWorker.stdin.write('{"type":"resume"}\n');
+      }
+    });
     try {
+      installElectronSecurityPolicy();
       await loadSettings();
       await loadApiKeys();
       await loadAuraCredential();
@@ -4060,6 +5012,22 @@ if (!hasInstanceLock) {
         }
         return updatePreferences(preferences);
       });
+      ipcMain.handle('aura:get-screen-sources', async (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede consultar fuentes de pantalla.');
+        }
+        const sources = await desktopCapturer.getSources({
+          types: ['screen', 'window'],
+          thumbnailSize: { width: 320, height: 180 },
+          fetchWindowIcons: false,
+        });
+        return sources.map((source) => ({
+          id: source.id,
+          name: source.name.slice(0, 160),
+          thumbnail: source.thumbnail.toDataURL(),
+          kind: source.id.startsWith('window:') ? 'window' : 'screen',
+        }));
+      });
       ipcMain.handle('aura:get-api-key-status', (event) => {
         if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
           throw new Error('Solo el panel principal puede consultar el estado de claves.');
@@ -4112,6 +5080,235 @@ if (!hasInstanceLock) {
         }
         return requestControllerIntegrationTasks('complete', taskId);
       });
+      ipcMain.handle('aura:get-ticktick-lists', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede consultar las listas de TickTick.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para consultar TickTick.');
+        return requestControllerIntegrationTasks('ticktick-lists');
+      });
+      ipcMain.handle('aura:select-ticktick-list', (event, listId: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede elegir la lista de TickTick.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para configurar TickTick.');
+        if (typeof listId !== 'string' || listId.length > 128 || /[\r\n\0]/.test(listId)) {
+          throw new TypeError('La lista de TickTick no es válida.');
+        }
+        return requestControllerIntegrationTasks('ticktick-select', undefined, listId);
+      });
+      ipcMain.handle('aura:get-hydration', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede consultar la hidratación.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para consultar estos ajustes.');
+        return requestControllerHydration('snapshot');
+      });
+      ipcMain.handle('aura:configure-hydration', (event, value: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede configurar la hidratación.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para cambiar estos ajustes.');
+        if (!isRecord(value)
+          || typeof value.enabled !== 'boolean'
+          || typeof value.wakeTime !== 'string'
+          || typeof value.sleepTime !== 'string'
+          || typeof value.promptsPerDay !== 'number'
+          || !Number.isInteger(value.promptsPerDay)
+          || typeof value.intervalMinutes !== 'number'
+          || !Number.isInteger(value.intervalMinutes)
+          || !Array.isArray(value.days)
+          || value.days.length < 1 || value.days.length > 7
+          || value.days.some((day) => typeof day !== 'number' || !Number.isInteger(day) || day < 0 || day > 6)
+          || new Set(value.days).size !== value.days.length
+          || typeof value.dailyGoalGlasses !== 'number'
+          || !Number.isInteger(value.dailyGoalGlasses)) {
+          throw new TypeError('Los ajustes de hidratación no son válidos.');
+        }
+        return requestControllerHydration('configure', {
+          enabled: value.enabled,
+          wakeTime: value.wakeTime,
+          sleepTime: value.sleepTime,
+          promptsPerDay: value.promptsPerDay,
+          intervalMinutes: value.intervalMinutes,
+          days: value.days as number[],
+          dailyGoalGlasses: value.dailyGoalGlasses,
+        });
+      });
+      ipcMain.handle('aura:record-hydration-intake', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede registrar una toma de agua.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para registrar agua.');
+        return requestControllerHydration('intake');
+      });
+      ipcMain.handle('aura:pause-hydration', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede pausar la hidratación.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para pausar la hidratación.');
+        return requestControllerHydration('pause');
+      });
+      ipcMain.handle('aura:get-alarms', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede consultar las alarmas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para consultar las alarmas.');
+        return requestControllerAlarm('snapshot');
+      });
+      ipcMain.handle('aura:create-alarm', (event, value: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede crear alarmas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para crear alarmas.');
+        return requestControllerAlarm('create', { draft: parseAlarmDraft(value) });
+      });
+      ipcMain.handle('aura:update-alarm', (event, id: unknown, value: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede editar alarmas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para editar alarmas.');
+        if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) throw new TypeError('El identificador de alarma no es válido.');
+        return requestControllerAlarm('update', { alarmId: id, draft: parseAlarmDraft(value) });
+      });
+      ipcMain.handle('aura:set-alarm-enabled', (event, id: unknown, enabled: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede activar o desactivar alarmas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para cambiar alarmas.');
+        if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) || typeof enabled !== 'boolean') {
+          throw new TypeError('Los datos para activar la alarma no son válidos.');
+        }
+        return requestControllerAlarm('enable', { alarmId: id, enabled });
+      });
+      ipcMain.handle('aura:delete-alarm', (event, id: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede borrar alarmas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para borrar alarmas.');
+        if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) throw new TypeError('El identificador de alarma no es válido.');
+        return requestControllerAlarm('delete', { alarmId: id });
+      });
+      ipcMain.handle('aura:stop-alarm', (event, id: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede apagar alarmas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para apagar alarmas.');
+        if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) throw new TypeError('El identificador de alarma no es válido.');
+        return requestControllerAlarm('stop', { alarmId: id });
+      });
+      ipcMain.handle('aura:snooze-alarm', (event, id: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede posponer alarmas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para posponer alarmas.');
+        if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) throw new TypeError('El identificador de alarma no es válido.');
+        return requestControllerAlarm('snooze', { alarmId: id });
+      });
+      ipcMain.handle('aura:get-automation-snapshot', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede consultar las automatizaciones.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para revisar las automatizaciones.');
+        return requestControllerAutomation('snapshot').then(automationSnapshot);
+      });
+      ipcMain.handle('aura:preview-automation', (event, value: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede previsualizar automatizaciones.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para previsualizar una rutina.');
+        const draft = parseAutomationDraft(value);
+        return requestControllerAutomation('preview', {
+          name: draft.name,
+          skill_id: draft.skillId,
+          arguments: draft.arguments,
+          repeat_seconds: draft.repeatSeconds,
+        }).then((response) => {
+          if (!response.preview) {
+            throw new Error('El controlador no devolvió la vista previa de la rutina.');
+          }
+          return response.preview;
+        });
+      });
+      ipcMain.handle('aura:create-automation', (event, value: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede crear automatizaciones.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para crear una rutina.');
+        const draft = parseAutomationDraft(value);
+        return requestControllerAutomation('create', {
+          name: draft.name,
+          skill_id: draft.skillId,
+          arguments: draft.arguments,
+          repeat_seconds: draft.repeatSeconds,
+        }).then(automationSnapshot);
+      });
+      ipcMain.handle('aura:pause-automation', (event, jobId: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede pausar rutinas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para pausar rutinas.');
+        if (typeof jobId !== 'number' || !Number.isInteger(jobId) || jobId < 1) {
+          throw new TypeError('El identificador de rutina no es válido.');
+        }
+        return requestControllerAutomation('pause', { job_id: jobId })
+          .then(automationSnapshot);
+      });
+      ipcMain.handle('aura:resume-automation', (event, jobId: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede reanudar rutinas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para reanudar rutinas.');
+        if (typeof jobId !== 'number' || !Number.isInteger(jobId) || jobId < 1) {
+          throw new TypeError('El identificador de rutina no es válido.');
+        }
+        return requestControllerAutomation('resume', { job_id: jobId })
+          .then(automationSnapshot);
+      });
+      ipcMain.handle('aura:delete-automation', async (event, jobId: unknown) => {
+        const parent = mainWindow;
+        if (!parent || BrowserWindow.fromWebContents(event.sender) !== parent) {
+          throw new Error('Solo el panel principal puede eliminar rutinas.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para eliminar rutinas.');
+        if (typeof jobId !== 'number' || !Number.isInteger(jobId) || jobId < 1) {
+          throw new TypeError('El identificador de rutina no es válido.');
+        }
+        const confirmation = await dialog.showMessageBox(parent, {
+          type: 'warning',
+          title: 'Eliminar rutina',
+          message: `¿Eliminar la rutina #${jobId}?`,
+          detail: 'No se volverá a ejecutar. Si está corriendo, Aura intentará detenerla de forma cooperativa.',
+          buttons: ['Cancelar', 'Eliminar rutina'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (confirmation.response !== 1) {
+          return {
+            snapshot: automationSnapshot(
+              await requestControllerAutomation('snapshot')),
+            deleted: false,
+          };
+        }
+        const snapshot = automationSnapshot(
+          await requestControllerAutomation('delete', { job_id: jobId }));
+        return { snapshot, deleted: true };
+      });
+      ipcMain.handle('aura:pause-all-automations', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede pausar automatizaciones.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para pausar las automatizaciones.');
+        return requestControllerAutomation('pause_all').then(automationSnapshot);
+      });
+      ipcMain.handle('aura:resume-all-automations', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede reanudar automatizaciones.');
+        }
+        if (accessLocked) throw new Error('Desbloquea Aura para reanudar las automatizaciones.');
+        return requestControllerAutomation('resume_all').then(automationSnapshot);
+      });
       ipcMain.handle('aura:connect-notion', (event, token: unknown) => {
         if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
           throw new Error('Solo el panel principal puede conectar Notion.');
@@ -4154,6 +5351,21 @@ if (!hasInstanceLock) {
           throw new Error('Solo el panel principal puede cancelar Google OAuth.');
         }
         cancelGoogleOAuth?.();
+      });
+      ipcMain.handle('aura:connect-microsoft-calendar', async (event, clientId: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede conectar Microsoft Calendar.');
+        }
+        if (typeof clientId !== 'string') {
+          throw new TypeError('El Client ID de Microsoft no es válido.');
+        }
+        return connectMicrosoftCalendar(clientId);
+      });
+      ipcMain.handle('aura:cancel-microsoft-oauth', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede cancelar Microsoft OAuth.');
+        }
+        cancelMicrosoftOAuth?.();
       });
       ipcMain.handle('aura:get-streaming-credential-status', (event) => {
         if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
@@ -4242,6 +5454,9 @@ app.on('before-quit', () => {
   cancelGoogleOAuth?.();
   googleOAuthServer?.close();
   googleOAuthServer = null;
+  cancelMicrosoftOAuth?.();
+  microsoftOAuthServer?.close();
+  microsoftOAuthServer = null;
   failPendingIntegrationRequests('Aura se está cerrando.');
   failPendingStreamingCredentialRequests('Aura se está cerrando.');
   void stopWakeWorker();

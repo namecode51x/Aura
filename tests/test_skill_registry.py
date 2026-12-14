@@ -4,9 +4,11 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from aura.skill_registry import (
     SkillExecutor,
+    SkillContext,
     SkillRegistry,
     SkillValidationError,
     redact,
@@ -41,6 +43,25 @@ class SkillRegistryTests(unittest.TestCase):
         self.assertTrue(skills["ordenar_deshacer"].confirmation_required)
         self.assertNotIn("_aura_skill_system_info", __import__("sys").modules)
 
+    def test_open_installed_app_accepts_app_name_alias(self):
+        from aura.skills.open_installed_app import execute
+
+        registry = SkillRegistry([BUILTIN_SKILLS])
+        registry.discover()
+        arguments = {"app_name": "Spotify"}
+        self.assertEqual(
+            registry.validate_arguments("open_installed_app", arguments),
+            arguments)
+
+        launches = []
+        app = SimpleNamespace(
+            apps=SimpleNamespace(
+                resolve=lambda name: SimpleNamespace(name=name),
+                launch=lambda name: launches.append(name)))
+        result = execute(arguments, SkillContext(data={"app": app}))
+        self.assertTrue(result.success)
+        self.assertEqual(launches, ["Spotify"])
+
     def test_power_and_close_skills_require_confirmation_and_shutdown_is_not_blocked(self):
         registry = SkillRegistry()
         skills = registry.discover()
@@ -65,6 +86,109 @@ class SkillRegistryTests(unittest.TestCase):
         self.assertEqual([item["skill"] for item in manifests], ["system_info"])
         with self.assertRaises(SkillValidationError):
             registry.planning_manifests(["system_info", "invented"])
+
+    def test_automation_catalog_contains_only_explicit_capabilities(self):
+        registry = SkillRegistry()
+        registry.discover()
+        catalog = registry.automation_catalog()
+        skills = {item["skill"]: item for item in catalog}
+
+        self.assertEqual(set(skills), {
+            "deep_research", "knowledge_folders", "knowledge_search",
+            "system_info", "web_fetch", "web_search",
+        })
+        self.assertEqual(
+            {item["skill"] for item in registry.automation_catalog(
+                category="browser")},
+            {"web_fetch", "web_search"},
+        )
+        self.assertEqual(
+            {item["skill"] for item in registry.automation_catalog(
+                unattended_only=True)},
+            set(skills),
+        )
+        self.assertNotIn("manifest_path", skills["system_info"])
+        self.assertNotIn("powershell_run", skills)
+
+    def test_automation_metadata_rejects_unsafe_or_incomplete_declarations(self):
+        invalid_metadata = (
+            (2, {
+                "category": "files",
+                "effect": "local_write",
+                "idempotent": True,
+                "preview_required": False,
+                "undo_supported": True,
+                "unattended_allowed": False,
+            }),
+            (2, {
+                "category": "files",
+                "effect": "local_write",
+                "idempotent": True,
+                "preview_required": True,
+                "undo_supported": True,
+                "unattended_allowed": True,
+            }),
+            (0, {
+                "category": "arbitrary",
+                "effect": "read",
+                "idempotent": True,
+                "preview_required": False,
+                "undo_supported": False,
+                "unattended_allowed": False,
+            }),
+        )
+        for tier, metadata in invalid_metadata:
+            with self.subTest(metadata=metadata), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                _registry_with_skill(folder, tier=tier)
+                path = folder / "sample.skill.json"
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+                manifest["automation"] = metadata
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaises(SkillValidationError):
+                    SkillRegistry([folder]).discover()
+
+    def test_confirmed_local_write_can_be_cataloged_but_not_unattended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _registry_with_skill(folder, tier=2)
+            path = folder / "sample.skill.json"
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            manifest["automation"] = {
+                "category": "files",
+                "effect": "local_write",
+                "idempotent": False,
+                "preview_required": True,
+                "undo_supported": True,
+                "unattended_allowed": False,
+            }
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            catalog = SkillRegistry([folder]).automation_catalog()
+
+        self.assertEqual(len(catalog), 1)
+        self.assertEqual(catalog[0]["automation"]["effect"], "local_write")
+        self.assertFalse(catalog[0]["automation"]["unattended_allowed"])
+
+    def test_optional_confirmation_does_not_authorize_automation_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            _registry_with_skill(folder, tier=1)
+            path = folder / "sample.skill.json"
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            manifest["confirmation_required"] = True
+            manifest["automation"] = {
+                "category": "files",
+                "effect": "local_write",
+                "idempotent": True,
+                "preview_required": True,
+                "undo_supported": True,
+                "unattended_allowed": False,
+            }
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            with self.assertRaises(SkillValidationError):
+                SkillRegistry([folder]).discover()
 
     def test_manifest_rejects_unknown_schema_constraints(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -229,6 +353,31 @@ class SkillRegistryTests(unittest.TestCase):
         self.assertIn("[REDACTED]", events[0][1])
         self.assertNotIn("abcdefghijklmnopqrstuvwxyz", events[0][1])
         self.assertEqual(redact({"api_key": "private"})["api_key"], "[REDACTED]")
+
+    def test_confirmation_hash_is_single_use_and_binds_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = _registry_with_skill(Path(tmp), tier=1)
+            calls = []
+            registry._modules["sample"] = _fake_module(
+                execute=lambda args, context: calls.append(args) or _success())
+            permissions = set()
+            executor = SkillExecutor(registry, permissions=lambda: permissions)
+            pending = executor.request("sample", {"value": "x"},
+                                       context_data={"window": "A"})
+            self.assertEqual(len(pending.call_hash), 64)
+            permissions.add("changed")
+            rejected = executor.confirm_latest("sí", {"window": "A"})
+            self.assertEqual(rejected.status, "rejected")
+            self.assertEqual(calls, [])
+            self.assertEqual(executor.confirm_latest("sí").status, "no_pending")
+
+            permissions.clear()
+            pending = executor.request("sample", {"value": "x"},
+                                       context_data={"window": "A"})
+            changed = executor.confirm_latest("sí", {"window": "B"})
+            self.assertEqual(changed.status, "rejected")
+            self.assertEqual(pending.call_hash, changed.call_hash)
+            self.assertEqual(calls, [])
 
     def test_undo_is_available_for_reversible_tier_one_action(self):
         with tempfile.TemporaryDirectory() as tmp:

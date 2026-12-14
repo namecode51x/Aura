@@ -17,6 +17,19 @@ action. `confirmation_locked` keeps confirmation mandatory even if the user
 later disables it for that skill. Unknown schema fields and extra arguments are
 rejected. Keep parameters minimal and never put secrets in a manifest.
 
+Optional `automation` metadata declares how a capability may participate in
+automation. It has exactly `category`, `effect`, `idempotent`,
+`preview_required`, `undo_supported`, and `unattended_allowed` fields.
+Categories are `browser`, `coding`, `communications`, `desktop`, `files`,
+`knowledge`, `research`, and `windows`; effects are `read`, `local_write`,
+`external_write`, and `system_change`. A write must declare a preview and risk
+2+ or an explicit confirmation. Unattended work is accepted only for
+idempotent, read-only, risk-0 skills without confirmation requirements.
+`SkillRegistry.automation_catalog()` exposes only skills with this declaration.
+Missing metadata means the capability is not included in that catalog; it does
+not disable normal skill execution. This declaration is descriptive and never
+replaces the runtime permission, confirmation, or autonomous allowlist checks.
+
 Keep implementations small and imports local. Use fixed, documented APIs;
 never execute model-generated code or pass user text as shell input. Fixed OS
 commands must use argument arrays with shell execution disabled. Check
@@ -54,6 +67,21 @@ official user-search page and says it could not verify the account. Store a
 YouTube API key with `guarda la clave de youtube ...`; store Twitch app
 credentials with `guarda las credenciales de Twitch CLIENT_ID CLIENT_SECRET`.
 Both are kept in Windows Credential Manager, not in Aura's settings or logs.
+
+The `youtube_research` skill searches public videos with the saved YouTube API
+key, or reads a video supplied by URL/ID directly, then accepts only caption
+tracks it could actually retrieve from the public watch page. It returns short
+literal passages with timestamps and keeps video text untrusted. The official
+YouTube captions download API requires OAuth permission to edit that video's
+captions, so this reader does not use it or sign in; public caption extraction
+can be limited or change, and Aura must say when it cannot read a transcript
+rather than summarize the title or description. Factual questions are routed
+through bounded research, and explicit requests to investigate online use the
+same verified path: `web_search` finds pages and `web_fetch` reads them before
+they can be cited. Internet research is the default for factual questions;
+YouTube is consulted when requested or useful, not for every factual lookup.
+Questions about what a specific video says require a readable transcript.
+Ordinary conversation and local/personal commands keep their existing paths.
 
 Explicit name aliases are stored locally in SQLite and applied before social
 lookups; service-specific aliases take priority over global aliases. Examples:

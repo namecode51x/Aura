@@ -7,6 +7,13 @@ export interface DesktopState {
   message: string;
 }
 
+export interface ScreenSource {
+  id: string;
+  name: string;
+  thumbnail: string;
+  kind: 'screen' | 'window';
+}
+
 export type WindowAction = 'minimize' | 'maximize' | 'close' | 'fullscreen' | 'hide-quick-bar';
 export type PanelAnimation = 'enter' | 'exit';
 export type UpdateStatus = 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'downloaded' | 'error' | 'unsupported';
@@ -14,7 +21,8 @@ export type CommandSource = 'voice' | 'keyboard';
 export type LlmProvider = 'groq' | 'openrouter';
 export type AiProvider = LlmProvider | 'local';
 export type VoiceCallState = 'inactive' | 'waiting' | 'listening' | 'thinking' | 'speaking' | 'paused';
-export type IntegrationService = 'notion' | 'ticktick' | 'gmail' | 'google_calendar';
+export type IntegrationService = 'notion' | 'ticktick' | 'gmail' | 'google_calendar' | 'microsoft_calendar';
+export type ReminderNotifier = 'existing' | 'aura' | 'ticktick';
 export type StreamingPlatform = 'twitch' | 'kick';
 export type StreamerPlatform = 'twitch' | 'kick' | 'youtube' | 'tiktok';
 export type StreamingCredentialStatus = Record<StreamingPlatform, boolean>;
@@ -65,6 +73,129 @@ export interface IntegrationTaskSnapshot {
     lastError: string;
   };
   integrations: IntegrationStatuses;
+  tickTickLists?: TickTickList[];
+  tickTickSelected?: string;
+  tickTickListsError?: string;
+}
+
+export interface HydrationSnapshot {
+  enabled: boolean;
+  wakeTime: string;
+  sleepTime: string;
+  promptsPerDay: number;
+  intervalMinutes: number;
+  days: number[];
+  dailyGoalGlasses: number;
+  pausedUntil: number;
+  checkInsToday: number;
+  lastIntakeAt: number | null;
+  nextPromptAt: number | null;
+  historyWeek: Array<{ localDate: string; count: number }>;
+}
+
+export interface Alarm {
+  id: string;
+  name: string;
+  nextFireAt: number;
+  localTime: string;
+  days: number[];
+  enabled: boolean;
+  tone: 'local' | 'gentle' | 'bright' | 'spotify';
+  snoozeMinutes: number;
+  ringing: boolean;
+  lastState: string;
+  lastFiredAt: number | null;
+}
+
+export interface AlarmDraft {
+  name: string;
+  dueAt: number;
+  days: number[];
+  tone: Alarm['tone'];
+  snoozeMinutes: number;
+}
+
+export type AutomationRoutineStatus =
+  | 'queued'
+  | 'running'
+  | 'paused'
+  | 'awaiting_approval'
+  | 'approval_pending'
+  | 'completed'
+  | 'failed'
+  | 'blocked'
+  | 'cancelled';
+
+export interface AutomationParameter {
+  type?: 'string' | 'integer' | 'number' | 'boolean';
+  description?: string;
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  enum?: Array<string | number | boolean>;
+}
+
+export interface AutomationSkill {
+  skillId: string;
+  name: string;
+  description: string;
+  parameters: {
+    properties: Record<string, AutomationParameter>;
+    required: string[];
+  };
+  networkDomains: string[];
+}
+
+export interface AutomationRun {
+  startedAt: number;
+  completedAt: number | null;
+  status: AutomationRoutineStatus;
+  errorCode: string;
+}
+
+export interface AutomationRoutine {
+  jobId: number;
+  name: string;
+  skillId: string;
+  actionSummary: string;
+  riskLevel: number;
+  status: AutomationRoutineStatus;
+  nextRunAt: number;
+  repeatSeconds: number | null;
+  runCount: number;
+  lastError: string;
+  resultSummary: string;
+  runs: AutomationRun[];
+}
+
+export interface AutomationSnapshot {
+  paused: boolean;
+  enabled: boolean;
+  presenceMode: string;
+  routines: AutomationRoutine[];
+  skills: AutomationSkill[];
+}
+
+export interface AutomationRoutineDraft {
+  name: string;
+  skillId: string;
+  arguments: Record<string, string | number | boolean>;
+  repeatSeconds: number;
+}
+
+export interface AutomationPreview {
+  name: string;
+  skill_id: string;
+  skill_name: string;
+  action_summary: string;
+  repeat_seconds: number;
+  network_domains: string[];
+}
+
+export interface TickTickList {
+  id: string;
+  name: string;
 }
 
 export interface MediaState {
@@ -104,6 +235,7 @@ export interface DesktopPreferences {
   wakeHotkey: string;
   closeToTray: boolean;
   mediaWidgetPlacement: MediaWidgetPlacement;
+  reminderNotifier: ReminderNotifier;
   manualLocation: ManualLocation | null;
   modules: {
     map: boolean;
@@ -111,6 +243,8 @@ export interface DesktopPreferences {
     system: boolean;
   };
   aiProvider: AiProvider;
+  groqModel: string;
+  openrouterModel: string;
   localModelUrl: string;
   localModel: string;
 }
@@ -148,10 +282,32 @@ export interface AuraDesktopApi {
   getIntegrationTasks(): Promise<IntegrationTaskSnapshot>;
   syncIntegrationTasks(): Promise<IntegrationTaskSnapshot>;
   completeIntegrationTask(taskId: number): Promise<IntegrationTaskSnapshot>;
+  getTickTickLists(): Promise<IntegrationTaskSnapshot>;
+  selectTickTickList(listId: string): Promise<IntegrationTaskSnapshot>;
+  getHydrationSnapshot(): Promise<HydrationSnapshot>;
+  configureHydration(settings: Pick<HydrationSnapshot, 'enabled' | 'wakeTime' | 'sleepTime' | 'promptsPerDay' | 'intervalMinutes' | 'days' | 'dailyGoalGlasses'>): Promise<HydrationSnapshot>;
+  recordHydrationIntake(): Promise<HydrationSnapshot>;
+  pauseHydration(): Promise<HydrationSnapshot>;
+  getAlarms(): Promise<Alarm[]>;
+  createAlarm(draft: AlarmDraft): Promise<Alarm[]>;
+  updateAlarm(id: string, draft: AlarmDraft): Promise<Alarm[]>;
+  setAlarmEnabled(id: string, enabled: boolean): Promise<Alarm[]>;
+  deleteAlarm(id: string): Promise<Alarm[]>;
+  stopAlarm(id: string): Promise<Alarm[]>;
+  snoozeAlarm(id: string): Promise<Alarm[]>;
+  getAutomationSnapshot(): Promise<AutomationSnapshot>;
+  previewAutomation(draft: AutomationRoutineDraft): Promise<AutomationPreview>;
+  createAutomation(draft: AutomationRoutineDraft): Promise<AutomationSnapshot>;
+  pauseAutomation(jobId: number): Promise<AutomationSnapshot>;
+  resumeAutomation(jobId: number): Promise<AutomationSnapshot>;
+  deleteAutomation(jobId: number): Promise<{ snapshot: AutomationSnapshot; deleted: boolean }>;
+  pauseAllAutomations(): Promise<AutomationSnapshot>;
+  resumeAllAutomations(): Promise<AutomationSnapshot>;
   onState(callback: (state: DesktopState) => void): () => void;
   onWakeCommand(callback: (command: string) => void): () => void;
   onControlPanelOpen(callback: () => void): () => void;
   onUserCommand(callback: (command: string, source: CommandSource) => void): () => void;
+  onAlarmRinging(callback: (alarm: Alarm) => void): () => void;
   onQuickBarOpened(callback: () => void): () => void;
   onQuickBarCloseRequested(callback: () => void): () => void;
   onConversationEvent(callback: (event: ConversationEvent) => void): () => void;
@@ -190,6 +346,7 @@ export interface AuraDesktopApi {
   getPreferences(): Promise<DesktopPreferences>;
   updatePreferences(preferences: DesktopPreferences): Promise<DesktopPreferences>;
   onPreferences(callback: (preferences: DesktopPreferences) => void): () => void;
+  getScreenSources(): Promise<ScreenSource[]>;
   getApiKeyStatus(): Promise<ApiKeyStatus>;
   setApiKey(provider: LlmProvider, key: string): Promise<ApiKeyStatus>;
   deleteApiKey(provider: LlmProvider): Promise<ApiKeyStatus>;
@@ -199,6 +356,8 @@ export interface AuraDesktopApi {
   connectTickTick(clientId: string, clientSecret: string): Promise<IntegrationStatus>;
   connectGoogle(service: 'gmail' | 'google_calendar', clientId: string, clientSecret: string): Promise<IntegrationStatus>;
   cancelGoogleOAuth(): Promise<void>;
+  connectMicrosoftCalendar(clientId: string): Promise<IntegrationStatus>;
+  cancelMicrosoftOAuth(): Promise<void>;
   cancelTickTickOAuth(): Promise<void>;
   getStreamingCredentialStatus(): Promise<StreamingCredentialStatus>;
   onStreamingCredentialStatus(callback: (status: StreamingCredentialStatus) => void): () => void;

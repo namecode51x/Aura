@@ -170,6 +170,39 @@ class YouTubeResolverTests(unittest.TestCase):
         self.assertEqual(http.calls[0][1],
                          social_resolvers.YOUTUBE_API + "/search")
 
+    def test_research_search_returns_only_complete_video_records(self):
+        channel_id = "UC" + "a" * 22
+        http = Http(gets=[Response({"items": [{
+            "id": {"videoId": "abcDEF_1234"},
+            "snippet": {
+                "title": "Explicación real",
+                "channelId": channel_id,
+                "channelTitle": "Canal real",
+                "publishedAt": "2025-03-01T10:00:00Z",
+            },
+        }, {
+            "id": {"videoId": "../bad"},
+            "snippet": {"title": "No válido", "channelTitle": "Canal"},
+        }]})])
+
+        videos = social_resolvers.YouTubeResolver("api-key", http).search_videos(
+            "tema real", limit=2)
+
+        self.assertEqual(len(videos), 1)
+        self.assertEqual(videos[0].channel_id, channel_id)
+        self.assertEqual(videos[0].published_at, "2025-03-01T10:00:00Z")
+        self.assertEqual(
+            videos[0].url,
+            "https://www.youtube.com/watch?v=abcDEF_1234")
+        self.assertEqual(http.calls[0][2]["params"]["maxResults"], 2)
+
+    def test_research_search_requires_api_key_without_network_access(self):
+        http = Http()
+        with self.assertRaisesRegex(
+                social_resolvers.ResolverError, "clave de YouTube Data API"):
+            social_resolvers.YouTubeResolver("", http).search_videos("tema")
+        self.assertEqual(http.calls, [])
+
     def test_latest_video_requires_channel_match_in_rss(self):
         channel_id = "UC" + "a" * 22
         feed = (

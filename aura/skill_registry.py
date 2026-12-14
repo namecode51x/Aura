@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import logging
 import math
@@ -32,10 +33,39 @@ _SECRET_VALUE = re.compile(
 )
 _YES = {"si", "sí", "confirmo", "confirmar", "yes"}
 _NO = {"no", "cancelar", "cancela"}
+_AUTOMATION_CATEGORIES = frozenset({
+    "browser", "coding", "communications", "desktop", "files",
+    "knowledge", "research", "windows",
+})
+_AUTOMATION_EFFECTS = frozenset({
+    "external_write", "local_write", "read", "system_change",
+})
 
 
 class SkillValidationError(ValueError):
     """Raised when a manifest, plan, or skill argument violates its contract."""
+
+
+@dataclass(frozen=True)
+class AutomationMetadata:
+    """Explicit automation semantics; absent metadata means not cataloged."""
+
+    category: str
+    effect: str
+    idempotent: bool
+    preview_required: bool
+    undo_supported: bool
+    unattended_allowed: bool
+
+    def public_dict(self) -> dict[str, Any]:
+        return {
+            "category": self.category,
+            "effect": self.effect,
+            "idempotent": self.idempotent,
+            "preview_required": self.preview_required,
+            "undo_supported": self.undo_supported,
+            "unattended_allowed": self.unattended_allowed,
+        }
 
 
 @dataclass(frozen=True)
@@ -54,10 +84,11 @@ class SkillManifest:
     manifest_path: Path
     module_path: Path
     confirmation_phrase_template: str | None = None
+    automation: AutomationMetadata | None = None
 
     def public_dict(self) -> dict[str, Any]:
         """Return the model-safe manifest data, excluding local paths."""
-        return {
+        result = {
             "skill": self.skill_id,
             "name": self.name,
             "description": self.description,
@@ -71,6 +102,9 @@ class SkillManifest:
             "timeout_seconds": self.timeout_seconds,
             "network_domains": list(self.network_domains),
         }
+        if self.automation is not None:
+            result["automation"] = self.automation.public_dict()
+        return result
 
 
 @dataclass
@@ -139,6 +173,7 @@ class SkillExecution:
     confirmation_phrase: str | None = None
     arguments: dict[str, Any] | None = None
     risk_level: int = 0
+    call_hash: str | None = None
 
 
 @dataclass
@@ -153,6 +188,7 @@ class _PendingAction:
     untrusted_content: bool = False
     plan_deadline: float | None = None
     request_text: str = ""
+    call_hash: str = ""
 
 
 def _require_exact_keys(value: dict, required: set[str], optional: set[str],
@@ -163,6 +199,63 @@ def _require_exact_keys(value: dict, required: set[str], optional: set[str],
         raise SkillValidationError(
             f"{where}: missing keys {sorted(missing)}, unknown keys {sorted(extra)}"
         )
+
+
+def _load_automation_metadata(
+    raw: Any,
+    *,
+    skill_id: str,
+    risk_level: int,
+    confirmation_required: bool,
+    confirmation_locked: bool,
+) -> AutomationMetadata | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise SkillValidationError(
+            f"{skill_id}: automation metadata must be an object")
+    required = {
+        "category", "effect", "idempotent", "preview_required",
+        "undo_supported", "unattended_allowed",
+    }
+    _require_exact_keys(raw, required, set(), f"{skill_id}.automation")
+    category, effect = raw["category"], raw["effect"]
+    if not isinstance(category, str) or category not in _AUTOMATION_CATEGORIES:
+        raise SkillValidationError(
+            f"{skill_id}.automation.category is not supported")
+    if not isinstance(effect, str) or effect not in _AUTOMATION_EFFECTS:
+        raise SkillValidationError(
+            f"{skill_id}.automation.effect is not supported")
+    for key in ("idempotent", "preview_required", "undo_supported",
+                "unattended_allowed"):
+        if type(raw[key]) is not bool:
+            raise SkillValidationError(
+                f"{skill_id}.automation.{key} must be boolean")
+    if effect != "read" and not raw["preview_required"]:
+        raise SkillValidationError(
+            f"{skill_id}.automation writes require a preview")
+    if (effect != "read"
+            and risk_level < 2
+            and not confirmation_locked):
+        raise SkillValidationError(
+            f"{skill_id}.automation writes require risk 2+ or locked confirmation")
+    if raw["unattended_allowed"] and (
+            effect != "read"
+            or not raw["idempotent"]
+            or risk_level != 0
+            or confirmation_required
+            or confirmation_locked):
+        raise SkillValidationError(
+            f"{skill_id}.automation unattended work must be read-only, "
+            "idempotent, and risk 0")
+    return AutomationMetadata(
+        category=category,
+        effect=effect,
+        idempotent=raw["idempotent"],
+        preview_required=raw["preview_required"],
+        undo_supported=raw["undo_supported"],
+        unattended_allowed=raw["unattended_allowed"],
+    )
 
 
 def _validate_schema_definition(schema: Any, location: str = "parameters") -> None:
@@ -352,6 +445,30 @@ class SkillRegistry:
             raise SkillValidationError("planner context contains duplicate skills")
         return [self.get(skill_id).public_dict() for skill_id in skill_ids]
 
+    def automation_catalog(
+        self,
+        *,
+        category: str | None = None,
+        unattended_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Return only skills with explicit automation metadata."""
+        if category is not None and category not in _AUTOMATION_CATEGORIES:
+            raise SkillValidationError("automation category is not supported")
+        if type(unattended_only) is not bool:
+            raise TypeError("unattended_only must be boolean")
+        catalog = []
+        for manifest in sorted(self.manifests.values(),
+                               key=lambda item: item.skill_id):
+            metadata = manifest.automation
+            if metadata is None:
+                continue
+            if category is not None and metadata.category != category:
+                continue
+            if unattended_only and not metadata.unattended_allowed:
+                continue
+            catalog.append(manifest.public_dict())
+        return catalog
+
     def validate_arguments(self, skill_id: str, arguments: Any) -> dict[str, Any]:
         manifest = self.get(skill_id)
         _validate_value(arguments, manifest.parameters, f"{skill_id}.arguments")
@@ -391,7 +508,8 @@ class SkillRegistry:
         }
         _require_exact_keys(
             raw, required,
-            {"confirmation_locked", "confirmation_phrase_template"},
+            {"confirmation_locked", "confirmation_phrase_template",
+             "automation"},
             path.name)
         if not isinstance(raw["name"], str) or not raw["name"].strip():
             raise SkillValidationError(f"{path.name}: name is required")
@@ -412,6 +530,13 @@ class SkillRegistry:
         if type(confirmation_locked) is not bool:
             raise SkillValidationError(
                 f"{path.name}: confirmation_locked must be boolean")
+        automation = _load_automation_metadata(
+            raw.get("automation"),
+            skill_id=skill_id,
+            risk_level=raw["risk_level"],
+            confirmation_required=raw["confirmation_required"],
+            confirmation_locked=confirmation_locked,
+        )
         _validate_schema_definition(raw["parameters"])
         phrase_template = raw.get("confirmation_phrase_template")
         if phrase_template is not None:
@@ -472,6 +597,7 @@ class SkillRegistry:
             manifest_path=path,
             module_path=module_path,
             confirmation_phrase_template=phrase_template,
+            automation=automation,
         )
 
 
@@ -507,6 +633,33 @@ def redact(value: Any, key: str = "") -> Any:
     if isinstance(value, str):
         return _SECRET_VALUE.sub("[REDACTED]", value)
     return value
+
+
+def _call_hash(manifest: SkillManifest, arguments: dict[str, Any], tier: int,
+               untrusted: bool, request_text: str,
+               permissions: set[str] | frozenset[str],
+               context_data: dict[str, Any] | None = None) -> str:
+    """Bind approval to the exact validated call and its security context.
+
+    The raw canonical payload is hashed locally and is never written to the
+    audit log. This makes a changed argument, permission, manifest, or
+    contextual observation invalidate a pending approval without persisting
+    secrets.
+    """
+    payload = {
+        "skill": manifest.skill_id,
+        "manifest": manifest.public_dict(),
+        "arguments": arguments,
+        "tier": tier,
+        "permissions": sorted(permissions),
+        "network_domains": sorted(manifest.network_domains),
+        "untrusted_content": bool(untrusted),
+        "request_text": request_text,
+        "context": context_data or {},
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 class SkillExecutor:
@@ -580,6 +733,8 @@ class SkillExecutor:
             "skill_name": manifest.name,
             "risk_level": tier,
             "seconds_remaining": remaining,
+            "pending_id": pending.pending_id,
+            "call_hash": pending.call_hash,
         }
 
     def request(self, skill_id: str, arguments: dict[str, Any], *,
@@ -641,6 +796,7 @@ class SkillExecutor:
             outcome = self._queue_confirmation(
                 manifest, arguments, tier, untrusted_content, _plan_deadline,
                 request_text=request_text,
+                context_data=context_data,
                 events_task=_events_task,
             )
             outcome.risk_level = tier
@@ -657,11 +813,28 @@ class SkillExecutor:
             pending = self._pending
             if pending is None:
                 return SkillExecution("no_pending", "", "No hay ninguna acción pendiente.")
+            current_hash = _call_hash(
+                self.registry.get(pending.skill_id), pending.arguments,
+                pending.tier, pending.untrusted_content, pending.request_text,
+                self._permissions(), context_data,
+            )
+            if current_hash != pending.call_hash:
+                self._pending = None
+                self._audit(pending.skill_id, pending.arguments, pending.tier,
+                            "rejected", "context_changed",
+                            request_text=pending.request_text,
+                            call_hash=pending.call_hash)
+                return SkillExecution(
+                    "rejected", pending.skill_id,
+                    "El contexto de seguridad cambió; la confirmación fue invalidada.",
+                    call_hash=pending.call_hash,
+                )
             if time.monotonic() >= pending.expires_at:
                 self._pending = None
                 self._audit(pending.skill_id, pending.arguments, pending.tier,
                             "expired", "not_run",
-                            request_text=pending.request_text)
+                            request_text=pending.request_text,
+                            call_hash=pending.call_hash)
                 return SkillExecution("expired", pending.skill_id,
                                       "La confirmación venció; no ejecuté nada.")
             if pending.waiting_for_phrase:
@@ -669,7 +842,8 @@ class SkillExecutor:
                     self._pending = None
                     self._audit(pending.skill_id, pending.arguments, pending.tier,
                                 "rejected", "not_run",
-                                request_text=pending.request_text)
+                                request_text=pending.request_text,
+                                call_hash=pending.call_hash)
                     return SkillExecution("rejected", pending.skill_id,
                                           "La frase no coincide; no ejecuté nada.")
                 self._pending = None
@@ -677,14 +851,16 @@ class SkillExecutor:
                 self._pending = None
                 self._audit(pending.skill_id, pending.arguments, pending.tier,
                             "declined", "not_run",
-                            request_text=pending.request_text)
+                            request_text=pending.request_text,
+                            call_hash=pending.call_hash)
                 return SkillExecution("declined", pending.skill_id,
                                       "Entendido; no hice cambios.")
             elif normalized not in _YES:
                 self._pending = None
                 self._audit(pending.skill_id, pending.arguments, pending.tier,
                             "rejected", "not_run",
-                            request_text=pending.request_text)
+                            request_text=pending.request_text,
+                            call_hash=pending.call_hash)
                 return SkillExecution("rejected", pending.skill_id,
                                       "La confirmación no coincide; no ejecuté nada.")
             elif pending.tier >= 3:
@@ -694,13 +870,14 @@ class SkillExecutor:
                 return SkillExecution(
                     "confirmation_required", pending.skill_id,
                     f"Escribe exactamente: {phrase}", pending_id=pending.pending_id,
-                    confirmation_phrase=phrase,
+                    confirmation_phrase=phrase, call_hash=pending.call_hash,
                 )
 
         return self._execute(
             self.registry.get(pending.skill_id), pending.arguments, pending.tier,
             pending.untrusted_content, context_data, pending.plan_deadline,
             pending.request_text, confirmed=True,
+            call_hash=pending.call_hash,
         )
 
     def execute_plan(self, plan: Any, *,
@@ -793,8 +970,13 @@ class SkillExecutor:
                             untrusted: bool,
                             plan_deadline: float | None,
                             request_text: str = "",
+                            context_data: dict[str, Any] | None = None,
                             events_task: str | None = None) -> SkillExecution:
         pending_id = f"{manifest.skill_id}-{time.monotonic_ns()}"
+        call_hash = _call_hash(
+            manifest, arguments, tier, untrusted, request_text,
+            self._permissions(), context_data,
+        )
         phrase = (
             manifest.confirmation_phrase_template.format(**arguments)
             if tier >= 3 and manifest.confirmation_phrase_template
@@ -808,21 +990,24 @@ class SkillExecutor:
                 pending_id, manifest.skill_id, dict(arguments),
                 expires_at, tier, phrase, untrusted_content=untrusted,
                 plan_deadline=plan_deadline, request_text=request_text,
+                call_hash=call_hash,
             )
         self._audit(manifest.skill_id, arguments, tier, "pending", "not_run",
-                    request_text=request_text)
+                    request_text=request_text, call_hash=call_hash,
+                    pending_id=pending_id)
         self._emit_event(events_mod.WAITING, events_task or "",
                          manifest.skill_id,
                          detail="necesito tu confirmación")
         exact = json.dumps(redact(arguments), ensure_ascii=False, sort_keys=True)
         explanation = (f"Confirma riesgo {tier}: {manifest.name} con "
-                       f"argumentos {exact}.")
+                       f"argumentos {exact}. Huella: {call_hash[:12]}.")
         return SkillExecution(
             "confirmation_required", manifest.skill_id, explanation,
             pending_id=pending_id,
             confirmation_phrase=phrase if tier >= 3 else None,
             arguments=dict(arguments),
             risk_level=tier,
+            call_hash=call_hash,
         )
 
     def _execute(self, manifest: SkillManifest, arguments: dict[str, Any],
@@ -832,7 +1017,8 @@ class SkillExecutor:
                  request_text: str = "",
                  confirmed: bool = False,
                  events_task: str | None = None,
-                 cancel_event: threading.Event | None = None) -> SkillExecution:
+                 cancel_event: threading.Event | None = None,
+                 call_hash: str | None = None) -> SkillExecution:
         if self._stop_event.is_set() or (
                 cancel_event is not None and cancel_event.is_set()):
             return SkillExecution("cancelled", manifest.skill_id, "Acción cancelada.")
@@ -892,7 +1078,8 @@ class SkillExecutor:
                                      "timeout")
                 self._audit(manifest.skill_id, arguments, tier,
                             "confirmed" if confirmed else "not_required",
-                            "timeout", request_text=request_text)
+                            "timeout", request_text=request_text,
+                            call_hash=call_hash)
                 self._finish_events(owns_events, task_id, manifest.skill_id,
                                     False, started, "timeout")
                 return SkillExecution("timeout", manifest.skill_id, result.summary, result)
@@ -907,7 +1094,8 @@ class SkillExecutor:
             failed = SkillResult(False, [], error, error="execution_error")
             self._audit(manifest.skill_id, arguments, tier,
                         "confirmed" if confirmed else "not_required",
-                        "failed", request_text=request_text)
+                        "failed", request_text=request_text,
+                        call_hash=call_hash)
             self._finish_events(owns_events, task_id, manifest.skill_id,
                                 False, started, error)
             return SkillExecution("failed", manifest.skill_id, error, failed)
@@ -925,6 +1113,7 @@ class SkillExecutor:
             manifest.skill_id, arguments, tier,
             "confirmed" if confirmed else "not_required",
             audit_result, result.evidence, request_text=request_text,
+            call_hash=call_hash,
         )
         if result.success and result.requires_approval:
             status = "awaiting_approval"
@@ -939,7 +1128,8 @@ class SkillExecutor:
                             result.summary if not result.success else "",
                             verified=bool(result.verified))
         return SkillExecution(status,
-                              manifest.skill_id, result.summary, result)
+                              manifest.skill_id, result.summary, result,
+                              call_hash=call_hash)
 
     # -- progress events ----------------------------------------------------
     def _new_event_task(self, label: str) -> str:
@@ -980,7 +1170,8 @@ class SkillExecutor:
     def _audit(self, skill_id: str, arguments: Any, tier: int,
                confirmation: str, result: str,
                evidence: list[str] | None = None,
-               *, request_text: str = "") -> None:
+               *, request_text: str = "", call_hash: str | None = None,
+               pending_id: str | None = None) -> None:
         if self._audit_callback is None:
             return
         payload = json.dumps({
@@ -991,5 +1182,7 @@ class SkillExecutor:
             "confirmation": confirmation,
             "result": result,
             "evidence": redact(evidence or []),
+            "call_hash": call_hash or "",
+            "pending_id": pending_id or "",
         }, ensure_ascii=False, sort_keys=True)
         self._audit_callback("skill_execution", payload)

@@ -42,6 +42,61 @@ en el menú de bandeja finaliza la aplicación.
 La interfaz web anterior se retiró al completar esta fase; Aura ya no inicia un
 servidor local ni abre una página en el navegador.
 
+## Fase 1: recordatorios solicitados y zona horaria
+
+Los recordatorios con hora solicitados por el usuario se guardan en SQLite y
+siguen funcionando aunque la proactividad esté apagada, Aura esté en DESCANSO o
+el usuario diga «calla». No se cancelan ni expiran por el ciclo de proactividad.
+Al iniciar el controlador y al volver Windows de suspensión, Aura revisa los
+vencimientos pendientes; un recordatorio ya confirmado por el sistema no se
+duplica tras reiniciar. Si el sistema no acepta la notificación, el recordatorio
+permanece pendiente para otro intento.
+
+Comandos en español, tanto por texto como por voz: `mis recordatorios`, `pospón
+10 minutos`, `hecho` y `cancela el recordatorio N`. `hecho` resuelve el
+recordatorio vencido más reciente; los números corresponden al orden de la lista.
+La confirmación de la zona horaria, en cambio, requiere escribir en el chat.
+
+Aura habla solo si no está silenciada y el contexto permite interrumpir. En
+pantalla completa, llamada, micrófono ocupado, sesión bloqueada, horas
+silenciosas u otras condiciones que bloquean la voz, el aviso se muestra como
+notificación de Windows con `silent: true`; Aura no reproduce un sonido para ese
+recordatorio. Mantener la notificación visible no completa ni cancela el elemento:
+usa `hecho` o cancélalo expresamente cuando lo hayas atendido.
+
+En **Ajustes → Quién avisa los recordatorios** se elige **Conservar
+comportamiento actual**, **Aura · aviso local** o **TickTick · aviso remoto**.
+La primera opción conserva el comportamiento previo. Al guardar una opción
+explícita, Aura sincroniza ese criterio con TickTick para evitar avisos
+duplicados cuando una tarea está vinculada.
+
+Di o escribe `zona horaria` para ver el identificador de Windows y la zona actual
+de Aura. «Cambia la zona horaria de Aura a <zona IANA>» solo prepara una
+solicitud; el cambio requiere escribir la frase exacta `CONFIRMO CAMBIAR LA ZONA
+HORARIA A <zona IANA>` dentro de dos minutos. Hasta confirmarlo no cambia la zona
+ni las fechas existentes. Al aprobarlo se conserva cada `due_utc`, se recalcula
+su representación local y no se empujan fechas modificadas a TickTick.
+
+Verificación de desarrollo (desde la raíz del repositorio; solo usa DB temporal
+en las pruebas):
+
+```powershell
+python -m pytest tests/test_reminders.py tests/test_aura_commands_app.py tests/test_router.py tests/test_integrations.py tests/test_db.py -q
+cd desktop
+npm run typecheck
+npm run build
+```
+
+El build y las pruebas con dobles no sustituyen una comprobación manual de la
+notificación nativa de Windows, la ausencia de sonido, suspensión/reanudación ni
+la cuenta TickTick del usuario. Esas comprobaciones en vivo siguen pendientes.
+La suite Python completa reciente terminó con **1711 passed, 2 skipped y 287
+subtests**; `npm run build` pasó los gates de seguridad Electron, TypeScript y
+Vite. Una única medición final aislada en DESCANSO, con proactividad apagada y
+SQLite temporal, registró **117,3 MB RSS / 72,6 MB privados / 0 % CPU** durante
+15,1 s. El medidor usa el controlador Python bajo su harness, no la interfaz
+Electron; no había medición base disponible para comparar.
+
 ## Fase 3: conversación, voz y núcleo visual
 
 El panel Inicio muestra un núcleo SVG/CSS de bajo consumo que cambia entre
@@ -76,8 +131,13 @@ después de que Vosk detecte el silencio. La captura usa bloques de 100 ms y
 remuestreo PCM16 sin depender de `audioop`, que ya no forma parte de Python 3.13+.
 En **Personalización avanzada → Voz y rendimiento** puedes activar el overlay
 flotante que aparece mientras Aura habla y usar **Probar voz y overlay** para
-verificar el motor configurado y su animación. Si el motor TTS falla, Aura lo
-indica en el chat e intenta responder con la voz de Windows.
+verificar el motor configurado y su animación. Es un indicador compacto,
+anclado a la esquina inferior derecha, que no muestra la transcripción ni el
+texto de la respuesta. El visualizador elegido en Ajustes se aplica al momento;
+el color de acento, la intensidad y el modo de bajo consumo también se respetan.
+El holograma muestra una asistente femenina estilizada con líneas finas, no una
+cara fotorrealista. Si el motor TTS falla, Aura lo indica en el chat e intenta
+responder con la voz de Windows.
 
 ## Fase 4: mapa y ubicación de Windows
 
@@ -202,8 +262,33 @@ Windows o perder el perfil del sistema.
 La configuración persistente incluye nombre y palabra de activación, tono e
 instrucciones de IA, voz, color, animaciones, bajo consumo, atajo, inicio con
 Windows, comportamiento al cerrar, módulos, estado del micrófono y pista de
-dispositivo y overlay de voz. Las claves Groq/OpenRouter se cifran con `safeStorage` de Electron;
-no se guardan en texto plano ni se incluyen en el proceso de preferencias.
+dispositivo, overlay de voz y recordatorios voluntarios de hidratación. Las
+claves Groq/OpenRouter se cifran con `safeStorage` de Electron; no se guardan en
+texto plano ni se incluyen en el proceso de preferencias.
+
+### Recordatorios voluntarios de hidratación
+
+En **Configuración → Hidratación** puedes activarlos explícitamente, definir tu
+horario y elegir de 3 a 6 momentos sugeridos, distribuidos a lo largo del día
+(no son alarmas repetidas cada cierto número de minutos). El ajuste está
+apagado inicialmente; el horario predeterminado es 08:00–22:00 con cuatro
+momentos sugeridos. Aura guarda localmente los check-ins que registras con el
+botón **Anotar que bebí agua** o diciendo «tomé agua»; no mide el volumen que
+bebiste ni te impone una cuota. Si anotas una toma en los últimos 75 minutos, el
+aviso de ese momento se omite. También se omite si llevas 10 minutos ausente,
+hay una aplicación a pantalla completa o ya pasó la ventana de 20 minutos; no
+se acumulan avisos pendientes. Las notificaciones se entregan por el sistema de
+Windows.
+
+Comandos: «activa los recordatorios de agua», «pausa los recordatorios de
+agua», «estado de mi hidratación» y «cambia mi horario de hidratación de 07:30
+a 21:30». Para registrar una toma: «tomé agua». La pauta evita prescribir una
+cantidad universal: [CDC](https://www.cdc.gov/healthy-weight-growth/water-healthy-drinks/index.html)
+señala que las necesidades varían entre personas y circunstancias; el
+[NHS](https://www.nhs.uk/live-well/eat-well/food-guidelines-and-food-labels/water-drinks-nutrition/)
+describe sus cantidades generales como una guía. Estos avisos son un apoyo
+conductual, no consejo médico; sigue las indicaciones individualizadas de tu
+profesional de salud.
 
 El instalador empaqueta workers Python autónomos, el modelo español Vosk y el
 modelo Vosk de identidad de voz. En
@@ -289,10 +374,11 @@ a intentarlo. El
 estado OAuth se valida mediante `state`, y el intercambio y el guardado de
 credenciales se hacen localmente; Aura solicita permisos para leer y modificar
 tareas. La cuenta, los tokens y el secreto de cliente se guardan en el
-Administrador de credenciales de Windows. Si hay varias listas, elige la que
-Aura te presenta en el chat. **Desconectar** revoca el acceso local y elimina
-las credenciales guardadas; no revoca la app desde los portales de los
-proveedores.
+Administrador de credenciales de Windows. Aura sincroniza la Bandeja y todas
+las listas de tareas; si prefieres una sola, elígela en **Ajustes → TickTick**
+(las tareas ya importadas se conservan). **Desconectar** revoca el acceso local
+y elimina las credenciales guardadas; no revoca la app desde los portales de
+los proveedores.
 
 La conexión de Notion usa la API `2025-09-03`; su búsqueda de bases consulta
 `data_source`, el tipo requerido desde la separación de bases y fuentes de
@@ -321,6 +407,25 @@ programado muestra conteos y también evita la nube cuando hay datos Google
 conectados. Google puede exigir verificación de la app OAuth por el alcance de
 Gmail; el estado de verificación depende del proyecto de Google Cloud.
 
+### Avisos locales de cambios de Microsoft Calendar
+
+En **Personalización avanzada → Microsoft Calendar · Cambios**, registra una
+aplicación pública en [Microsoft Entra](https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade).
+Si quieres admitir cuentas personales y organizacionales, elige ese tipo de
+cuenta al registrarla. Agrega la plataforma **Aplicaciones móviles y de
+escritorio**, el URI loopback `http://localhost` y el permiso delegado
+`Calendars.Read`; no crees ni pegues un Client Secret. Pega el Client ID en
+Aura y autoriza la cuenta en el navegador.
+
+Aura consulta `me/calendarView/delta` cada cinco minutos para una ventana móvil
+de siete días. La primera consulta establece el cursor y no genera una
+notificación; las siguientes muestran un aviso genérico cuando detectan cambios.
+Graph entrega temporalmente los objetos de eventos al equipo, pero Aura descarta
+sus detalles, conserva solo el cursor Delta en el Administrador de credenciales
+de Windows y no envía contenido a un modelo. No se crea una suscripción push ni
+se expone un endpoint público; la detección puede tardar hasta cinco minutos.
+La sincronización usa el [endpoint Delta oficial](https://learn.microsoft.com/en-us/graph/api/event-delta?view=graph-rest-1.0).
+
 ### Usar un modelo local
 
 En **Configuración → Claves del cerebro**, selecciona **Modelo local · sin
@@ -343,6 +448,53 @@ credenciales o una API no responde, Aura lo señala y no interpreta esa
 plataforma como offline. La verificación de Kick usa el slug del canal; si el
 nombre visible no coincide con su slug, di su usuario de Kick.
 
+### Centro de automatización
+
+Abre **Automatizaciones** desde la navegación principal para consultar rutinas,
+crear una desde las skills seguras disponibles y revisar su vista previa antes
+de guardarla. La vista previa valida los argumentos y muestra la acción,
+frecuencia y dominios de red declarados; no ejecuta la skill. Las rutinas
+recurren entre 1 hora y 30 días y su primera ejecución espera el intervalo
+completo. Solo se ejecutan mientras Aura está en AUSENTE-TRABAJANDO.
+
+Desde el centro puedes pausar o reanudar una rutina o toda la cola, revisar sus
+ejecuciones recientes y eliminarla con confirmación nativa. Pausar la cola
+bloquea nuevas ejecuciones, pero no cancela una acción que ya comenzó. El
+controlador local vuelve a validar skills y argumentos; no se habilitan comandos
+de shell ni acciones externas no autorizadas.
+
+### Prueba inicial de Claude y Roblox Studio
+
+La fase de viabilidad incluye dos comprobaciones locales y conservadoras:
+
+- `aura.claude_ui_probe` identifica únicamente la ventana activa de Claude
+  Desktop o una pestaña `claude.ai` en Chrome/Edge mediante UI Automation. No
+  inspecciona otras pestañas, lee conversaciones ni escribe en la ventana. El
+  estado de uso se devuelve siempre como
+  `unknown`; Aura no debe enviar prompts automáticamente hasta verificar un
+  indicador visible y estable en el cliente elegido.
+- `roblox-plugin/AuraReadOnlyProbe.lua` es un plugin local de Studio que lee
+  únicamente el script que el usuario seleccione y muestra un fragmento en un
+  panel. No hace solicitudes de red, no modifica scripts y no guarda ni publica
+  el place. Usa `ScriptEditorService:GetEditorSource`, una API oficial de plugin.
+
+Para probar Claude desde la raíz del repositorio, enfoca primero el cliente
+elegido y ejecuta `python -m aura.claude_ui_probe --client claude_web` o
+`python -m aura.claude_ui_probe --client claude_desktop`. La salida no incluye
+el título de ventana, la URL completa ni mensajes. `usage_state` seguirá siendo
+`unknown` hasta validar un indicador visible. Requiere `pywinauto`; si no está
+instalado, el probe devuelve `unavailable` y no selecciona ninguna ventana.
+
+Para comprobar Studio, usa una copia local o un place de prueba. Habilita
+**Plugin Debugging Enabled**, inserta un Script temporal en ServerStorage,
+pega el contenido de `roblox-plugin/AuraReadOnlyProbe.lua`, selecciónalo y usa
+**Plugins → Save as Local Plugin**. Después elimina el Script temporal del
+place (Studio lo carga desde PluginDebugService), selecciona exactamente un
+Script, LocalScript o ModuleScript y pulsa **Aura** → **Inspect selected
+script**. La prueba solo confirma acceso de lectura; aún no habilita sesiones
+autónomas ni cambios. Fuentes: [plugins locales](https://create.roblox.com/docs/studio/plugins)
+y [ScriptEditorService](https://create.roblox.com/docs/reference/engine/classes/ScriptEditorService).
+
 ## Verificación
 
 ```powershell
@@ -351,6 +503,9 @@ npm run typecheck
 npm run build
 npm run dev
 ```
+
+La prueba unitaria de identificación Claude se ejecuta con
+`python -m unittest discover -s tests -p test_claude_ui_probe.py -v`.
 
 En desarrollo, la app abre su ventana Electron y aparece en la bandeja. Abre
 Chat, envía un mensaje y verifica el streaming y su persistencia al reiniciar.
@@ -362,3 +517,28 @@ animación de salida.
 Para las pruebas de fase 5, visita **Sistema** y **Clima**. Sistema requiere
 Windows para validar el hardware local; Clima requiere además permiso de
 ubicación e internet para la primera consulta.
+En **Automatizaciones**, revisa una vista previa sin guardarla, crea una rutina
+de prueba, comprueba que aparece en la lista, pausa y reanuda la rutina y la
+cola global, y confirma que la eliminación solicita confirmación nativa.
+
+### Gate manual de release en Windows
+
+Los comandos de build y seguridad no sustituyen la comprobación del instalador
+en una VM limpia. Antes de publicar, registrar el resultado de cada paso:
+
+1. Ejecuta `npm run security:electron`, `npm run typecheck` y
+   `npm run build`; para generar el instalador usa `npm run dist:win`.
+2. Instala `AuraSetup.exe` en un perfil Windows limpio y verifica primer
+   arranque, ventana, bandeja, atajo, chat, voz disponible y cierre completo.
+3. Cambia una preferencia, reinicia Aura y confirma que se conserva; verifica
+   que cerrar la ventana respeta la opción de mantenerla en la bandeja.
+4. Actualiza desde la versión anterior y comprueba que preferencias, historial
+   y base SQLite del usuario se conservan. Interrumpe una actualización de
+   prueba y verifica que Aura vuelve a iniciar o informa claramente cómo
+   recuperarse.
+5. Si se prueban integraciones, usa cuentas autorizadas de prueba y confirma
+   que desconectar la cuenta elimina o invalida sus credenciales locales.
+
+Esta lista aún no se ha ejecutado en una VM limpia. El proyecto tampoco tiene
+una suite E2E automatizada del renderer; los pasos manuales no reemplazan esa
+cobertura.

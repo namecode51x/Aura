@@ -28,5 +28,13 @@
   "required_permissions": [],
   "confirmation_required": false,
   "timeout_seconds": 10,
-  "network_domains": []
+  "network_domains": [],
+  "automation": {
+    "category": "knowledge",
+    "effect": "read",
+    "idempotent": true,
+    "preview_required": false,
+    "undo_supported": false,
+    "unattended_allowed": true
+  }
 }

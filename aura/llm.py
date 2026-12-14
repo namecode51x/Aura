@@ -21,11 +21,56 @@ import json
 import logging
 import os
 import time
+from datetime import datetime
 from dataclasses import dataclass
 from typing import Callable, Iterator
 from urllib.parse import urlsplit
 
 log = logging.getLogger("aura.llm")
+
+_WEEKDAYS_ES = (
+    "lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo",
+)
+_MONTHS_ES = (
+    "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+)
+
+
+def _current_local_datetime_context() -> str:
+    """Create a fresh, unambiguous timestamp from the device's local clock."""
+    now = datetime.now().astimezone()
+    offset = now.strftime("%z") or "+0000"
+    if len(offset) == 5:
+        offset = f"{offset[:3]}:{offset[3:]}"
+    timezone_name = now.tzname() or "zona horaria local"
+    weekday = _WEEKDAYS_ES[now.weekday()]
+    month = _MONTHS_ES[now.month - 1]
+    return (
+        "CONTEXTO TEMPORAL ACTUAL DEL RELOJ LOCAL DEL DISPOSITIVO "
+        "(referencia para ‘ahora’, ‘hoy’ y fechas relativas; no es una "
+        "estimación):\n"
+        f"- Fecha local: {weekday} {now.day} de {month} de {now.year} "
+        f"({now:%Y-%m-%d}).\n"
+        f"- Hora local: {now:%H:%M:%S}.\n"
+        f"- Zona horaria: {timezone_name} (UTC{offset}).\n"
+        f"- Instante ISO 8601: {now.isoformat(timespec='seconds')}.\n"
+        "Usa este contexto como fuente para la fecha y hora actuales."
+    )
+
+
+def _messages_with_current_datetime(messages: list[dict]) -> list[dict]:
+    """Copy request messages and add the current clock without mutating callers."""
+    prepared = [dict(message) for message in messages]
+    context = _current_local_datetime_context()
+    for message in prepared:
+        if message.get("role") == "system" and isinstance(
+                message.get("content"), str):
+            content = message["content"].rstrip()
+            message["content"] = f"{content}\n\n{context}" if content else context
+            return prepared
+    prepared.insert(0, {"role": "system", "content": context})
+    return prepared
 
 MAX_ATTEMPTS_PER_PROVIDER = 2
 BACKOFF_BASE_S = 0.6
@@ -69,8 +114,8 @@ PROVIDERS: dict[str, ProviderConfig] = {
     "groq": ProviderConfig(
         id="groq", name="Groq",
         base_url="https://api.groq.com/openai/v1",
-        # Modelo conversacional con ventana amplia y alta coherencia multi-turno.
-        default_model="llama-3.3-70b-versatile",
+        # Modelo de producción disponible en los planes públicos de Groq.
+        default_model="openai/gpt-oss-120b",
         env_fallback="AURA_GROQ_API_KEY",
         # unico modelo de vision vigente en Groq (oct 2026)
         vision_model="qwen/qwen3.8-27b",
@@ -165,6 +210,8 @@ class LLMClient:
                 # a request to Groq/OpenRouter if the local server is down.
                 return ["local"] if _local_base_url(self._settings) else []
             if preferred in PROVIDERS and preferred in order:
+                if not resolve_key(self._secrets, preferred):
+                    return []
                 order = [preferred] + [pid for pid in order if pid != preferred]
         return [pid for pid in order if resolve_key(self._secrets, pid)]
 
@@ -202,13 +249,16 @@ class LLMClient:
         return False
 
     def _model_for(self, provider_id: str) -> str:
+        has_provider_settings = False
         if self._settings:
             llm_cfg = self._settings.get("llm")
             if isinstance(llm_cfg, dict):
+                has_provider_settings = True
                 provider_key = f"{provider_id}_model"
                 per_provider = str(llm_cfg.get(provider_key) or "").strip()
                 if per_provider:
                     return per_provider
+        if self._settings and not has_provider_settings:
             legacy = str(self._settings.get("llm_model") or "").strip()
             if legacy:
                 return legacy
@@ -346,7 +396,7 @@ class LLMClient:
             raise LLMError("no_key", f"{provider_id} sin clave", provider_id)
         payload = {
             "model": self._model_for(provider_id),
-            "messages": messages,
+            "messages": _messages_with_current_datetime(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
             "tool_choice": "auto",
@@ -440,7 +490,7 @@ class LLMClient:
             raise LLMError("no_key", f"{provider_id} sin clave", provider_id)
         payload = {
             "model": model or self._model_for(provider_id),
-            "messages": messages,
+            "messages": _messages_with_current_datetime(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
@@ -475,7 +525,7 @@ class LLMClient:
             raise LLMError("no_key", f"{provider_id} sin clave", provider_id)
         payload = {
             "model": model or self._model_for(provider_id),
-            "messages": messages,
+            "messages": _messages_with_current_datetime(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,

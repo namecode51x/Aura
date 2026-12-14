@@ -174,8 +174,11 @@ class ChatWithToolsTests(unittest.TestCase):
         self.assertEqual(meta["usage"]["total_tokens"], 15)
         payload = transport.calls[0][1]
         self.assertEqual(payload["tool_choice"], "auto")
-        self.assertEqual(
-            payload["messages"], [{"role": "user", "content": "hola"}])
+        self.assertEqual(payload["messages"][-1],
+                         {"role": "user", "content": "hola"})
+        self.assertEqual(payload["messages"][0]["role"], "system")
+        self.assertIn("CONTEXTO TEMPORAL ACTUAL",
+                      payload["messages"][0]["content"])
 
     def test_malformed_arguments_are_dropped_not_crash(self):
         bad = FakeResponse(200, {"choices": [{"message": {

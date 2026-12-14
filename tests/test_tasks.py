@@ -48,6 +48,13 @@ class TaskStoreTests(unittest.TestCase):
         self.assertEqual(pending[0].title, "Probarwis integración")
         self.assertTrue(pending[0].has_time)
 
+    def test_priority_is_exposed_for_local_planning(self):
+        created = self.store.create_raw("Informe urgente", priority=3)
+        loaded = self.store.list_pending()[0]
+
+        self.assertEqual(created.priority, 3)
+        self.assertEqual(loaded.priority, 3)
+
     def test_similar_deduplicated(self):
         self._create("Probar la integración de Vyncs")
         dup = self.store.similar(norm("Probar la integracion de Vyncs?"))

@@ -41,6 +41,8 @@ class ReminderScheduler:
                  notify: Callable[[str], object],
                  can_speak: Callable[[], bool],
                  remote_owns: Callable[[dict], bool] | None = None,
+                 external_next: Callable[[], float | None] | None = None,
+                 external_dispatch: Callable[[], object] | None = None,
                  clock: Callable[[], float] = time.time,
                  timer_factory=None) -> None:
         self.db = db
@@ -48,6 +50,8 @@ class ReminderScheduler:
         self._notify = notify
         self._can_speak = can_speak
         self._remote_owns = remote_owns or (lambda _row: False)
+        self._external_next = external_next or (lambda: None)
+        self._external_dispatch = external_dispatch or (lambda: None)
         self._clock = clock
         self._timer_factory = timer_factory or threading.Timer
         self._lock = threading.RLock()
@@ -59,10 +63,11 @@ class ReminderScheduler:
     def start(self) -> None:
         """Recover undelivered overdue items and arm the next future event."""
         with self._lock:
-            if self._closed:
+            if self._closed or self._started:
                 return
             self._started = True
         self._deliver_due(force=True)
+        self._dispatch_external()
         self._arm()
 
     def resume(self) -> None:
@@ -72,6 +77,7 @@ class ReminderScheduler:
                 return
             self._started = True
         self._deliver_due(force=True)
+        self._dispatch_external()
         self._arm()
 
     def refresh(self) -> None:
@@ -81,7 +87,14 @@ class ReminderScheduler:
         if not started:
             return
         self._deliver_due(force=False)
+        self._dispatch_external()
         self._arm()
+
+    def _dispatch_external(self) -> None:
+        try:
+            self._external_dispatch()
+        except Exception:
+            log.warning("external reminder event dispatch failed", exc_info=True)
 
     def schedule(self, delay_seconds: int, title: str) -> str:
         delay = int(delay_seconds)
@@ -103,7 +116,7 @@ class ReminderScheduler:
     def cancel(self, reminder_id: str = "", *, kind: str = "timer") -> int:
         now = self._clock()
         if reminder_id:
-            changed = self.db.execute(
+            changed = self.db.execute_count(
                 "UPDATE reminders SET state='cancelled', updated_at=? "
                 "WHERE id=? AND kind=? AND state='pending'",
                 (now, reminder_id, kind))
@@ -111,7 +124,7 @@ class ReminderScheduler:
             row = self.db.query_one(
                 "SELECT id FROM reminders WHERE kind=? AND state='pending' "
                 "ORDER BY created_at DESC, id DESC LIMIT 1", (kind,))
-            changed = 0 if row is None else self.db.execute(
+            changed = 0 if row is None else self.db.execute_count(
                 "UPDATE reminders SET state='cancelled', updated_at=? "
                 "WHERE id=? AND state='pending'", (now, row["id"]))
         self.refresh()
@@ -157,7 +170,7 @@ class ReminderScheduler:
         if due_ts is None:
             return False
         now = self._clock()
-        changed = self.db.execute(
+        changed = self.db.execute_count(
             "UPDATE reminders SET due_utc=?, due_display=?, notified_at=NULL, "
             "retry_after=NULL, retry_count=0, last_error=NULL, "
             "updated_at=? WHERE task_id=? AND kind='task' AND state='pending'",
@@ -167,8 +180,16 @@ class ReminderScheduler:
         return bool(changed)
 
     def complete_task_reminder(self, task_id: int) -> bool:
-        changed = self.db.execute(
+        changed = self.db.execute_count(
             "UPDATE reminders SET state='done', updated_at=? "
+            "WHERE task_id=? AND kind='task' AND state='pending'",
+            (self._clock(), int(task_id)))
+        self.refresh()
+        return bool(changed)
+
+    def cancel_task_reminder(self, task_id: int) -> bool:
+        changed = self.db.execute_count(
+            "UPDATE reminders SET state='cancelled', updated_at=? "
             "WHERE task_id=? AND kind='task' AND state='pending'",
             (self._clock(), int(task_id)))
         self.refresh()
@@ -183,12 +204,22 @@ class ReminderScheduler:
         return [dict(row) for row in rows]
 
     def complete(self, reminder_id: str) -> bool:
-        changed = self.db.execute(
+        changed = self.db.execute_count(
             "UPDATE reminders SET state='done', updated_at=? "
             "WHERE id=? AND kind='task' AND state='pending'",
             (self._clock(), reminder_id))
         self.refresh()
         return bool(changed)
+
+    def complete_latest(self) -> bool:
+        """Complete the newest delivered (or already-due) pending task reminder."""
+        now = self._clock()
+        row = self.db.query_one(
+            "SELECT id FROM reminders WHERE kind='task' AND state='pending' "
+            "AND (notified_at IS NOT NULL OR due_utc<=?) "
+            "ORDER BY COALESCE(notified_at, 0) DESC, due_utc DESC LIMIT 1",
+            (_iso_utc(now),))
+        return False if row is None else self.complete(str(row["id"]))
 
     def cancel_task_number(self, number: int) -> bool:
         items = self.list_pending(kind="task")
@@ -230,7 +261,7 @@ class ReminderScheduler:
         return result
 
     def _set_state(self, reminder_id: str, state: str) -> bool:
-        changed = self.db.execute(
+        changed = self.db.execute_count(
             "UPDATE reminders SET state=?, updated_at=? "
             "WHERE id=? AND kind='task' AND state='pending'",
             (state, self._clock(), reminder_id))
@@ -335,6 +366,15 @@ class ReminderScheduler:
                 if fire_at <= now:
                     fire_at = now + 0.05
                 next_at = fire_at if next_at is None else min(next_at, fire_at)
+            try:
+                external = self._external_next()
+                if external is not None:
+                    external = float(external)
+                    if external <= now:
+                        external = now + 0.05
+                    next_at = external if next_at is None else min(next_at, external)
+            except Exception:
+                log.warning("could not read next external reminder event", exc_info=True)
             if next_at is None:
                 return
             timer = self._timer_factory(max(0.05, next_at - now), self._wake)
@@ -345,8 +385,9 @@ class ReminderScheduler:
     def _wake(self) -> None:
         with self._lock:
             self._timer = None
-            if self._closed:
-                return
+        if self._closed:
+            return
+        self._dispatch_external()
         self._deliver_due(force=False)
         self._arm()
 

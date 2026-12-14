@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from aura import llm as llm_mod
 from aura.llm import LLMClient, LLMError, PROVIDERS
@@ -93,6 +94,62 @@ class TransportRecorder:
         return item
 
 
+class DateTimeContextTests(unittest.TestCase):
+    def test_context_contains_local_iso_date_time_and_timezone(self):
+        context = llm_mod._current_local_datetime_context()
+        self.assertIn("CONTEXTO TEMPORAL ACTUAL", context)
+        self.assertRegex(context, r"\(\d{4}-\d{2}-\d{2}\)")
+        self.assertRegex(context, r"Hora local: \d{2}:\d{2}:\d{2}")
+        self.assertIn("Zona horaria:", context)
+        self.assertRegex(context, r"Instante ISO 8601: .*[-+]\d{2}:\d{2}")
+
+    def test_chat_appends_context_without_mutating_original_messages(self):
+        transport = TransportRecorder([])
+        client, _ = make_client({"groq": "sk"}, transport=transport)
+        messages = [
+            {"role": "system", "content": "Eres Aura."},
+            {"role": "user", "content": "¿Qué hora es?"},
+        ]
+        original = [dict(message) for message in messages]
+
+        with patch.object(llm_mod, "_current_local_datetime_context",
+                          return_value="HORA ACTUAL DE PRUEBA"):
+            client.chat(messages)
+
+        payload_messages = transport.calls[0][2]["messages"]
+        self.assertEqual(
+            payload_messages[0]["content"],
+            "Eres Aura.\n\nHORA ACTUAL DE PRUEBA")
+        self.assertEqual(messages, original)
+
+    def test_each_request_refreshes_the_clock_context(self):
+        transport = TransportRecorder([])
+        client, _ = make_client({"groq": "sk"}, transport=transport)
+        with patch.object(
+                llm_mod, "_current_local_datetime_context",
+                side_effect=["HORA DE PRUEBA 1", "HORA DE PRUEBA 2"]):
+            client.chat([{"role": "user", "content": "hora"}])
+            client.chat([{"role": "user", "content": "hora"}])
+
+        first_system = transport.calls[0][2]["messages"][0]["content"]
+        second_system = transport.calls[1][2]["messages"][0]["content"]
+        self.assertIn("HORA DE PRUEBA 1", first_system)
+        self.assertIn("HORA DE PRUEBA 2", second_system)
+
+    def test_tool_call_request_receives_the_same_current_context(self):
+        transport = TransportRecorder([])
+        client, _ = make_client({"groq": "sk"}, transport=transport)
+        with patch.object(llm_mod, "_current_local_datetime_context",
+                          return_value="HORA ACTUAL PARA HERRAMIENTAS"):
+            client.chat_with_tools(
+                [{"role": "user", "content": "¿Qué fecha es hoy?"}], [])
+
+        payload_messages = transport.calls[0][2]["messages"]
+        self.assertIn(
+            "HORA ACTUAL PARA HERRAMIENTAS",
+            payload_messages[0]["content"])
+
+
 def make_client(keyring_store: dict | None, transport=None,
                 settings=None) -> tuple[LLMClient, TransportRecorder]:
     ring = FakeKeyring(keyring_store or {})
@@ -107,9 +164,57 @@ class ProviderConfigTests(unittest.TestCase):
     def test_urls_and_models(self):
         self.assertEqual(PROVIDERS["groq"].base_url,
                          "https://api.groq.com/openai/v1")
-        self.assertTrue(PROVIDERS["groq"].default_model)
+        self.assertEqual(PROVIDERS["groq"].default_model,
+                         "openai/gpt-oss-120b")
         self.assertTrue(PROVIDERS["openrouter"].env_fallback.startswith("AURA_"))
         self.assertFalse(PROVIDERS["local"].requires_key)
+
+    def test_modern_provider_settings_ignore_stale_legacy_model(self):
+        client, _ = make_client(
+            {},
+            settings={
+                "llm_model": "retired-groq-model",
+                "llm": {"provider": "groq"},
+            },
+        )
+        self.assertEqual(client.active_model("groq"),
+                         PROVIDERS["groq"].default_model)
+
+    def test_selected_cloud_model_id_is_used(self):
+        client, _ = make_client(
+            {"groq": "groq-key"},
+            settings={"llm": {
+                "provider": "groq",
+                "groq_model": "openai/gpt-oss-20b",
+            }})
+
+        self.assertEqual(client.active_model("groq"), "openai/gpt-oss-20b")
+
+    def test_explicit_cloud_provider_does_not_silently_use_other_key(self):
+        client, _ = make_client(
+            {"groq": "groq-key"},
+            settings={"llm": {"provider": "openrouter"}})
+
+        self.assertEqual(client.configured_providers(), [])
+
+    def test_provider_selection_is_read_again_after_settings_change(self):
+        secrets = SecretStore(
+            service="AURA",
+            backend=FakeKeyring({
+                "groq": "groq-key",
+                "openrouter": "openrouter-key",
+            }))
+        settings = FakeSettings({"llm": {"provider": "groq"}})
+        transport = TransportRecorder([])
+        client = LLMClient(secrets, settings=settings, transport=transport)
+        messages = [{"role": "user", "content": "hola"}]
+
+        client.chat(messages)
+        settings.values["llm"]["provider"] = "openrouter"
+        client.chat(messages)
+
+        self.assertIn("api.groq.com", transport.calls[0][0])
+        self.assertIn("openrouter.ai", transport.calls[1][0])
 
 
 class ResolveKeyTests(unittest.TestCase):
@@ -283,7 +388,9 @@ class ChatImageTests(unittest.TestCase):
         self.assertIn("/chat/completions", url)
         self.assertEqual(payload["model"],
                          PROVIDERS["groq"].vision_model)
-        content = payload["messages"][0]["content"]
+        self.assertIn("CONTEXTO TEMPORAL ACTUAL",
+                      payload["messages"][0]["content"])
+        content = payload["messages"][1]["content"]
         self.assertEqual(content[0]["type"], "text")
         self.assertEqual(content[1]["type"], "image_url")
         self.assertEqual(content[1]["image_url"]["url"],
@@ -356,6 +463,8 @@ class BrowserSearchTests(unittest.TestCase):
         payload = transport.payloads[0]
         self.assertEqual(payload["tools"], [{"type": "browser_search"}])
         self.assertEqual(payload["tool_choice"], "required")
+        self.assertIn("CONTEXTO TEMPORAL ACTUAL",
+                      payload["messages"][0]["content"])
 
     def test_search_refuses_openrouter_and_without_flag_skips_tool(self):
         from tests.support import without_env_keys

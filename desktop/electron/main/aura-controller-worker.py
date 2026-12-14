@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import re
+import sqlite3
 import sys
 import threading
+import uuid
 from pathlib import Path
-import sys
 
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
     repository = Path(sys._MEIPASS)
@@ -18,7 +20,12 @@ sys.path.insert(0, str(repository))
 sys.stdout = sys.stderr
 
 from aura import brain as brain_module  # noqa: E402
-from aura.integrations import integration_task_sources  # noqa: E402
+from aura.automation_api import dispatch_routine_action  # noqa: E402
+from aura.integrations import (  # noqa: E402
+    integration_task_sources,
+    list_ticktick_projects,
+)
+from aura.hydration import validate_config as validate_hydration_config  # noqa: E402
 from aura import singleinstance  # noqa: E402
 from aura.app import AuraApp  # noqa: E402
 
@@ -26,6 +33,8 @@ output = sys.__stdout__
 if output is not None:
     output.reconfigure(encoding="utf-8")
 output_lock = threading.Lock()
+alarm_sound_lock = threading.Lock()
+alarm_sound_events: dict[str, threading.Event] = {}
 
 
 def emit(event: dict[str, object]) -> None:
@@ -40,6 +49,8 @@ class ElectronWindowBridge:
     def __init__(self, _controller: AuraApp) -> None:
         self._actions: queue.Queue[object] = queue.Queue()
         self._stopped = threading.Event()
+        self._notification_lock = threading.Lock()
+        self._pending_notifications: dict[str, tuple[threading.Event, dict[str, bool]]] = {}
         self._dispatcher = threading.Thread(
             target=self._dispatch, name="aura-electron-events", daemon=True)
         self._dispatcher.start()
@@ -51,6 +62,51 @@ class ElectronWindowBridge:
         normalized_role = "assistant" if role == "aura" else (
             "system" if role in {"system", "error"} else "user")
         emit({"type": "message", "role": normalized_role, "text": text})
+        if normalized_role in {"assistant", "system"}:
+            emit({"type": "state", "state": "idle"})
+
+    def notify(self, text: str) -> bool:
+        emit({"type": "hydration-notification", "text": text[:240]})
+        return True
+
+    def notify_reminder(self, text: str) -> bool:
+        request_id = uuid.uuid4().hex
+        acknowledged = threading.Event()
+        result = {"delivered": False}
+        with self._notification_lock:
+            self._pending_notifications[request_id] = (acknowledged, result)
+        emit({"type": "reminder-notification", "requestId": request_id,
+              "text": text[:240]})
+        if not acknowledged.wait(8.5):
+            with self._notification_lock:
+                self._pending_notifications.pop(request_id, None)
+            return False
+        with self._notification_lock:
+            self._pending_notifications.pop(request_id, None)
+        return result["delivered"]
+
+    def notify_alarm(self, alarm: dict, short_tone: bool = False) -> bool:
+        alarm_id = str(alarm.get("id") or "")
+        stop_alarm_tone(alarm_id)
+        stop_event = threading.Event()
+        with alarm_sound_lock:
+            alarm_sound_events[alarm_id] = stop_event
+        threading.Thread(
+            target=play_alarm_tone,
+            args=(alarm, short_tone, stop_event),
+            name="aura-alarm-tone", daemon=True).start()
+        emit({"type": "alarm-notification", "alarm": alarm,
+              "shortTone": bool(short_tone)})
+        return True
+
+    def resolve_notification(self, request_id: str, delivered: bool) -> None:
+        with self._notification_lock:
+            pending = self._pending_notifications.get(request_id)
+            if pending is None:
+                return
+            event, result = pending
+            result["delivered"] = delivered is True
+            event.set()
 
     def speaking(self, speaking: bool) -> None:
         emit({"type": "state", "state": "speaking" if speaking else "idle"})
@@ -71,6 +127,12 @@ class ElectronWindowBridge:
 
     def stop(self) -> None:
         self._stopped.set()
+        with self._notification_lock:
+            pending = list(self._pending_notifications.values())
+            self._pending_notifications.clear()
+        for event, result in pending:
+            result["delivered"] = False
+            event.set()
         self._actions.put(None)
         self._dispatcher.join(timeout=1)
 
@@ -125,7 +187,9 @@ def stream_spoken_sentences(original):
 def integration_statuses(controller) -> dict[str, dict[str, bool]]:
     config = controller.settings.get("integrations", {}) or {}
     statuses = {}
-    for service in ("notion", "ticktick", "gmail", "google_calendar"):
+    for service in (
+            "notion", "ticktick", "gmail", "google_calendar",
+            "microsoft_calendar"):
         statuses[service] = {
             "connected": bool(controller.secrets.get_integration_secret(service)),
             "configured": bool(config.get(service)),
@@ -175,6 +239,32 @@ def integration_task_snapshot(controller) -> dict[str, object]:
     }
 
 
+def ticktick_lists_snapshot(controller, selected: str | None = None) -> dict[str, object]:
+    """Snapshot de tareas + listas de TickTick para el selector de Ajustes."""
+    snapshot = integration_task_snapshot(controller)
+    lists: list[dict[str, str]] = []
+    error = ""
+    token = controller.secrets.get_integration_secret("ticktick")
+    if token:
+        try:
+            for option in list_ticktick_projects(token):
+                if option.get("kind") != "TASK":
+                    continue
+                lists.append({
+                    "id": str(option.get("id") or ""),
+                    "name": str(option.get("name") or "(sin nombre)"),
+                })
+        except Exception as exc:
+            error = str(exc)[:300]
+    config = controller.settings.get("integrations", {}) or {}
+    snapshot["tickTickLists"] = lists
+    snapshot["tickTickSelected"] = (
+        selected if selected is not None
+        else str(config.get("ticktick_project_id") or ""))
+    snapshot["tickTickListsError"] = error
+    return snapshot
+
+
 def handle_integration_tasks_action(controller, request: dict) -> None:
     request_id = request.get("requestId")
     action = request.get("action")
@@ -185,6 +275,7 @@ def handle_integration_tasks_action(controller, request: dict) -> None:
               "error": "Solicitud de tareas inválida."})
         return
     error = ""
+    snapshot: dict[str, object] | None = None
     try:
         if action == "sync":
             if not controller._sync_integrations(False):
@@ -207,6 +298,35 @@ def handle_integration_tasks_action(controller, request: dict) -> None:
                 raise RuntimeError("La tarea no quedó marcada como completada.")
             if controller.integration_sync.configured_adapters():
                 controller.integration_sync.sync()
+        elif action == "ticktick-lists":
+            snapshot = ticktick_lists_snapshot(controller)
+            if snapshot.get("tickTickListsError"):
+                error = str(snapshot["tickTickListsError"])
+        elif action == "ticktick-select":
+            list_id = request.get("listId")
+            if (not isinstance(list_id, str) or len(list_id) > 128
+                    or any(char in list_id for char in "\r\n\0")):
+                raise ValueError("La lista de TickTick no es válida.")
+            token = controller.secrets.get_integration_secret("ticktick")
+            if not token:
+                raise RuntimeError("TickTick no está conectado.")
+            if list_id:
+                valid = {
+                    str(option.get("id"))
+                    for option in list_ticktick_projects(token)
+                    if option.get("kind") == "TASK"
+                }
+                if list_id not in valid:
+                    raise ValueError(
+                        "Esa lista de TickTick ya no existe o no es accesible.")
+            config = dict(controller.settings.get("integrations", {}) or {})
+            config["ticktick_project_id"] = list_id
+            config["ticktick"] = True
+            controller.settings.set("integrations", config)
+            controller.db.audit(
+                "integration_target",
+                "service=ticktick list=" + (list_id or "all"))
+            snapshot = ticktick_lists_snapshot(controller, list_id)
         elif action != "snapshot":
             raise ValueError("Acción de tareas inválida.")
     except Exception as exc:
@@ -216,7 +336,214 @@ def handle_integration_tasks_action(controller, request: dict) -> None:
     emit({
         "type": "integration-tasks-result",
         "requestId": request_id,
-        "snapshot": integration_task_snapshot(controller),
+        "snapshot": snapshot or integration_task_snapshot(controller),
+        "error": error,
+    })
+
+
+def handle_hydration_action(controller, request: dict) -> None:
+    request_id = request.get("requestId")
+    action = request.get("action")
+    error = ""
+    try:
+        if not isinstance(request_id, str) or len(request_id) != 32:
+            raise ValueError("Solicitud de hidratación inválida.")
+        if action == "snapshot":
+            pass
+        elif action == "configure":
+            config = validate_hydration_config(request.get("config"))
+            controller.settings.set("hydration", config)
+            controller._reminder_scheduler().refresh()
+            controller.db.audit(
+                "hydration_settings",
+                "enabled=" + str(config["enabled"]).lower())
+        elif action == "intake":
+            controller.hydration_coach.record_intake()
+            controller._reminder_scheduler().refresh()
+            controller.db.audit("hydration_intake", "source=settings")
+        elif action == "pause":
+            controller.hydration_coach.pause_for_two_hours()
+            controller._reminder_scheduler().refresh()
+            controller.db.audit("hydration_pause", "minutes=120 source=settings")
+        else:
+            raise ValueError("Acción de hidratación no válida.")
+        snapshot = controller.hydration_coach.snapshot()
+    except Exception as exc:
+        logging.getLogger("aura.electron").exception(
+            "Hydration action failed")
+        error = str(exc)[:400]
+        try:
+            snapshot = controller.hydration_coach.snapshot()
+        except Exception:
+            logging.getLogger("aura.electron").warning(
+                "Could not read hydration state after request failure",
+                exc_info=True)
+            snapshot = {}
+    emit({
+        "type": "hydration-result",
+        "requestId": str(request_id or ""),
+        "snapshot": snapshot,
+        "error": error,
+    })
+
+
+def handle_alarm_ui_action(controller, request: dict) -> None:
+    request_id = request.get("requestId")
+    action = request.get("action")
+    payload = request.get("payload", {})
+    error = ""
+    try:
+        if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+            raise ValueError("La solicitud de alarma no tiene un identificador válido.")
+        if not isinstance(payload, dict):
+            raise ValueError("Los datos de la alarma no son válidos.")
+        service = controller._alarm_service()
+        if action == "snapshot":
+            pass
+        elif action in {"create", "update"}:
+            draft = payload.get("draft")
+            if not isinstance(draft, dict):
+                raise ValueError("Los datos de la alarma no son válidos.")
+            args = {
+                "name": draft.get("name"),
+                "due_at": draft.get("dueAt"),
+                "days": draft.get("days", []),
+                "tone": draft.get("tone", "local"),
+                "snooze_minutes": draft.get("snoozeMinutes", 5),
+            }
+            if action == "create":
+                service.create(**args)
+                controller.db.audit("alarm_create", str(args["name"])[:120])
+            else:
+                alarm_id = payload.get("alarmId")
+                service.update(alarm_id, **args)
+                controller.db.audit("alarm_update", str(alarm_id))
+        elif action == "enable":
+            service.set_enabled(payload.get("alarmId"), payload.get("enabled"))
+            controller.db.audit("alarm_enable", str(payload.get("alarmId")))
+        elif action == "delete":
+            if not service.delete(payload.get("alarmId")):
+                raise ValueError("No encontré esa alarma.")
+            stop_alarm_tone(str(payload.get("alarmId")))
+            controller.db.audit("alarm_delete", str(payload.get("alarmId")))
+        elif action in {"stop", "snooze"}:
+            alarm_id = payload.get("alarmId")
+            stop_alarm_tone(str(alarm_id))
+            alarm = service.stop(alarm_id) if action == "stop" else service.snooze(alarm_id)
+            controller.db.audit("alarm_" + action, str(alarm_id))
+            controller._chat_message(
+                "aura",
+                ("Apagué " if action == "stop" else "Pospuse ")
+                + f"«{alarm['name']}».",
+                speak=False,
+            )
+        else:
+            raise ValueError("Acción de alarma no válida.")
+        controller._reminder_scheduler().refresh()
+        snapshot = {"alarms": service.list_all()}
+    except Exception as exc:
+        logging.getLogger("aura.electron").warning(
+            "Alarm UI action failed: %s", exc)
+        error = str(exc)[:400]
+        try:
+            snapshot = {"alarms": controller._alarm_service().list_all()}
+        except Exception:
+            snapshot = {"alarms": []}
+    emit({
+        "type": "alarm-ui-result",
+        "requestId": str(request_id or ""),
+        "snapshot": snapshot,
+        "error": error,
+    })
+
+
+def stop_alarm_tone(alarm_id: str) -> None:
+    with alarm_sound_lock:
+        event = alarm_sound_events.pop(alarm_id, None)
+    if event is not None:
+        event.set()
+
+
+def play_alarm_tone(alarm: dict, short_tone: bool,
+                    stop_event: threading.Event) -> None:
+    # winsound is bundled with Python on Windows and imported only when needed.
+    try:
+        import winsound
+        frequency, length = {
+            "gentle": (560, 300), "bright": (880, 220),
+        }.get(str(alarm.get("tone") or "local"), (700, 250))
+        deadline = time.monotonic() + (2.0 if short_tone else 300.0)
+        while not stop_event.is_set() and time.monotonic() < deadline:
+            winsound.Beep(frequency, length)
+            if short_tone or stop_event.wait(0.8):
+                break
+    except (ImportError, RuntimeError, OSError):
+        logging.getLogger("aura.electron").warning(
+            "Local alarm tone is unavailable")
+    finally:
+        with alarm_sound_lock:
+            for alarm_id, event in list(alarm_sound_events.items()):
+                if event is stop_event:
+                    alarm_sound_events.pop(alarm_id, None)
+
+
+def handle_alarm_action(controller, request: dict) -> None:
+    alarm_id = request.get("alarmId")
+    action = request.get("action")
+    if (not isinstance(alarm_id, str) or len(alarm_id) != 32
+            or any(char not in "0123456789abcdef" for char in alarm_id)
+            or action not in {"stop", "snooze"}):
+        emit({"type": "error", "text": "La acción de alarma no es válida."})
+        return
+    stop_alarm_tone(alarm_id)
+    try:
+        if action == "snooze":
+            alarm = controller._alarm_service().snooze(alarm_id)
+            message = f"Pospuse «{alarm['name']}»."
+        else:
+            alarm = controller._alarm_service().stop(alarm_id)
+            message = f"Apagué «{alarm['name']}»."
+        controller._reminder_scheduler().refresh()
+        controller._chat_message("aura", message, speak=False)
+    except Exception as exc:
+        logging.getLogger("aura.electron").warning(
+            "Alarm action failed: %s", exc)
+
+
+def handle_automation_action(controller, request: dict) -> None:
+    request_id = request.get("requestId")
+    action = request.get("action")
+    if not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+        emit({"type": "automation-result", "requestId": "",
+              "error": "La solicitud de automatización no tiene un identificador válido."})
+        return
+    result: dict[str, object] = {}
+    error = ""
+    try:
+        result = dispatch_routine_action(
+            controller.autonomous_work_queue,
+            action,
+            request.get("payload", {}),
+        )
+        snapshot = result.get("snapshot")
+        if isinstance(snapshot, dict):
+            presence = getattr(controller, "presence_controller", None)
+            settings = controller.settings.get("autonomous_work") or {}
+            snapshot["presence_mode"] = (
+                presence.state.mode.value if presence is not None else "disabled")
+            snapshot["enabled"] = settings.get("enabled", True) is not False
+    except (ValueError, TypeError, RuntimeError, sqlite3.Error) as exc:
+        error = str(exc)[:300]
+    except Exception:
+        logging.getLogger("aura.electron").exception(
+            "Automation request failed")
+        error = "No se pudo completar la operación de automatización."
+    emit({
+        "type": "automation-result",
+        "requestId": request_id,
+        "action": action,
+        "snapshot": result.get("snapshot"),
+        "preview": result.get("preview"),
         "error": error,
     })
 
@@ -285,13 +612,18 @@ def handle_integration_action(controller, request: dict) -> None:
     service = request.get("service")
     action = request.get("action")
     if (not isinstance(request_id, str) or len(request_id) != 32
-            or service not in {"notion", "ticktick", "gmail", "google_calendar"}
+            or service not in {
+                "notion", "ticktick", "gmail", "google_calendar",
+                "microsoft_calendar"}
             or action not in {"connect-notion", "connect-ticktick",
-                              "connect-google", "disconnect"}
+                              "connect-google", "connect-microsoft",
+                              "disconnect"}
             or (service == "notion" and action != "connect-notion" and action != "disconnect")
             or (service == "ticktick" and action != "connect-ticktick" and action != "disconnect")
             or (service in {"gmail", "google_calendar"}
-                and action not in {"connect-google", "disconnect"})):
+                and action not in {"connect-google", "disconnect"})
+            or (service == "microsoft_calendar"
+                and action not in {"connect-microsoft", "disconnect"})):
         emit({"type": "error", "text": "La solicitud de integración no es válida."})
         return
 
@@ -323,6 +655,9 @@ def handle_integration_action(controller, request: dict) -> None:
                 "ticktick", client_id, client_secret)
             controller.secrets.set_integration_oauth_tokens(
                 "ticktick", access_token, refresh_token, expires_in)
+            config = dict(controller.settings.get("integrations", {}) or {})
+            config["ticktick"] = True
+            controller.settings.set("integrations", config)
             controller.after_integration_oauth("ticktick")
         elif action == "connect-google":
             client_id = request.get("clientId")
@@ -352,7 +687,41 @@ def handle_integration_action(controller, request: dict) -> None:
             controller._chat_message(
                 "system", f"{controller._integration_display(service)} quedó conectado en modo de solo lectura.",
                 speak=False)
+        elif action == "connect-microsoft":
+            client_id = request.get("clientId")
+            access_token = request.get("accessToken")
+            refresh_token = request.get("refreshToken", "")
+            expires_in = request.get("expiresIn")
+            if (not isinstance(client_id, str)
+                    or not 8 <= len(client_id) <= 256
+                    or any(char in client_id for char in "\r\n\0")
+                    or not isinstance(access_token, str)
+                    or len(access_token.strip()) < 8
+                    or not isinstance(refresh_token, str)
+                    or (expires_in is not None
+                        and (type(expires_in) is not int or expires_in < 0))):
+                raise ValueError(
+                    "Las credenciales devueltas por Microsoft no son válidas.")
+            controller.secrets.set_integration_oauth_client(
+                service, client_id, "")
+            controller.secrets.set_integration_oauth_tokens(
+                service, access_token, refresh_token, expires_in)
+            controller.secrets.delete_integration_state(
+                service, "calendar_delta_state")
+            config = dict(controller.settings.get("integrations", {}) or {})
+            config[service] = True
+            controller.settings.set("integrations", config)
+            controller.db.audit(
+                "integration_oauth", "service=microsoft_calendar connected=true")
+            controller._start_microsoft_calendar_monitor()
+            controller._chat_message(
+                "system",
+                "Microsoft Calendar conectado con permiso Calendars.Read. "
+                "Aura revisará cambios cada 5 minutos desde este equipo.",
+                speak=False)
         else:
+            if service == "microsoft_calendar":
+                controller._stop_microsoft_calendar_monitor()
             controller.secrets.delete_integration_secret(service)
             controller.secrets.delete_integration_oauth_client(service)
             config = dict(controller.settings.get("integrations", {}) or {})
@@ -376,7 +745,10 @@ def handle_integration_action(controller, request: dict) -> None:
             else ("No se pudo completar la conexión con TickTick. Comprueba sus "
                   "credenciales y vuelve a autorizarla."
                   if service == "ticktick" else
-                  f"No se pudo completar la conexión con {service}. Revisa la app OAuth de Google y vuelve a autorizarla.")
+                  ("No se pudo completar la conexión con Microsoft Calendar. "
+                   "Revisa la configuración OAuth de la aplicación y vuelve a autorizarla."
+                   if service == "microsoft_calendar" else
+                   f"No se pudo completar la conexión con {service}. Revisa la app OAuth de Google y vuelve a autorizarla."))
         )
 
     statuses = integration_statuses(controller)
@@ -414,8 +786,14 @@ def main() -> int:
         speech_rate = preferences.get("speechRate")
         speech_volume = preferences.get("speechVolume")
         ai_provider = preferences.get("aiProvider")
+        groq_model = preferences.get("groqModel")
+        openrouter_model = preferences.get("openrouterModel")
         local_model_url = preferences.get("localModelUrl")
         local_model = preferences.get("localModel")
+        reminder_notifier = preferences.get(
+            "reminderNotifier", controller.settings.get("reminder_notifier", "existing"))
+        if reminder_notifier not in {"existing", "aura", "ticktick"}:
+            raise ValueError("El notificador de recordatorios no es válido.")
         if personality not in {"casual", "formal", "playful"}:
             raise ValueError("Personalidad de Aura no válida.")
         if not isinstance(system_prompt, str) or len(system_prompt) > 4000:
@@ -430,12 +808,16 @@ def main() -> int:
             raise ValueError("Velocidad o volumen de voz no válidos.")
         if ai_provider not in {"groq", "openrouter", "local"}:
             raise ValueError("El proveedor de IA no es válido.")
-        if (not isinstance(local_model_url, str) or len(local_model_url) > 256
+        if (not isinstance(groq_model, str) or len(groq_model) > 120
+                or not isinstance(openrouter_model, str) or len(openrouter_model) > 120
+                or not isinstance(local_model_url, str) or len(local_model_url) > 256
                 or not isinstance(local_model, str) or len(local_model) > 120):
-            raise ValueError("La configuración del modelo local no es válida.")
+            raise ValueError("La configuración del modelo de IA no es válida.")
         llm_settings = dict(controller.settings.get("llm", {}) or {})
         llm_settings.update({
             "provider": ai_provider,
+            "groq_model": groq_model.strip(),
+            "openrouter_model": openrouter_model.strip(),
             "local_base_url": local_model_url.strip(),
             "local_model": local_model.strip(),
         })
@@ -474,6 +856,13 @@ def main() -> int:
         controller.stt.language = "" if speech_language == "auto" else speech_language
         controller.settings.set("stt_language", controller.stt.language)
         controller.settings.set("llm", llm_settings)
+        previous_notifier = str(controller.settings.get(
+            "reminder_notifier", "existing"))
+        controller.settings.set("reminder_notifier", reminder_notifier)
+        if reminder_notifier != previous_notifier:
+            # La preferencia explícita debe retirar o activar los triggers
+            # remotos; el valor heredado no altera el comportamiento anterior.
+            controller._schedule_task_sync(services=("ticktick",))
 
     original_handle_user_text = controller.handle_user_text
 
@@ -514,17 +903,67 @@ def main() -> int:
             "Streaming credential status could not be loaded")
         emit({"type": "streaming-credential-status-error",
               "message": "No se pudo leer el estado de credenciales de streaming."})
-    for line in sys.stdin:
+
+    def start_background_services() -> None:
         try:
-            request = json.loads(line)
-        except json.JSONDecodeError:
+            controller._repair_integration_state()
+        except Exception:
+            logging.getLogger("aura.electron").exception(
+                "Integration state repair failed")
+        controller._start_microsoft_calendar_monitor()
+        controller._late(15000, controller._integrations_periodic)
+        controller.hydration_coach.start()
+        controller._late(250, controller._reminder_scheduler)
+        if controller.presence_controller is not None:
+            controller.presence_controller.start()
+            controller._apply_presence_state(controller.presence_controller.state)
+
+    threading.Thread(
+        target=start_background_services,
+        name="aura-electron-background-start",
+        daemon=True,
+    ).start()
+    incoming: queue.Queue[tuple[str, object]] = queue.Queue()
+
+    def read_requests() -> None:
+        for line in sys.stdin:
+            try:
+                request = json.loads(line)
+            except json.JSONDecodeError:
+                incoming.put(("invalid-json", None))
+                continue
+            if (isinstance(request, dict)
+                    and request.get("type") == "notification-ack"):
+                request_id = request.get("requestId")
+                if (isinstance(request_id, str)
+                        and len(request_id) == 32
+                        and all(char in "0123456789abcdef" for char in request_id)):
+                    controller.window.resolve_notification(
+                        request_id, request.get("delivered") is True)
+                continue
+            incoming.put(("request", request))
+        incoming.put(("eof", None))
+
+    threading.Thread(target=read_requests, name="aura-electron-stdin",
+                      daemon=True).start()
+    while True:
+        kind, raw_request = incoming.get()
+        if kind == "eof":
+            break
+        if kind == "invalid-json":
             emit({"type": "error", "text": "No pude leer el mensaje recibido."})
             continue
+        request = raw_request
         if not isinstance(request, dict):
             emit({"type": "error", "text": "El mensaje recibido no es válido."})
             continue
         if request.get("type") == "stop":
             break
+        if request.get("type") == "resume":
+            threading.Thread(
+                target=lambda: controller._reminder_scheduler().resume(),
+                name="aura-reminders-resume", daemon=True).start()
+            continue
         if request.get("type") == "speak":
             text = request.get("text")
             if not isinstance(text, str) or not text.strip() or len(text) > 500:
@@ -566,6 +1005,18 @@ def main() -> int:
         if request.get("type") == "integration-tasks-action":
             handle_integration_tasks_action(controller, request)
             continue
+        if request.get("type") == "hydration-action":
+            handle_hydration_action(controller, request)
+            continue
+        if request.get("type") == "alarm-action":
+            handle_alarm_action(controller, request)
+            continue
+        if request.get("type") == "alarm-ui-action":
+            handle_alarm_ui_action(controller, request)
+            continue
+        if request.get("type") == "automation-action":
+            handle_automation_action(controller, request)
+            continue
         if request.get("type") == "streaming-credential-action":
             handle_streaming_credential_action(controller, request)
             continue
@@ -599,6 +1050,7 @@ def main() -> int:
                 "text": "No pude procesar ese mensaje; inténtalo de nuevo.",
             })
     controller._shutdown()
+    controller.window.stop()
     return 0
 
 

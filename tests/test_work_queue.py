@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from aura.db import Database
 from aura.skill_registry import SkillExecution, SkillRegistry, SkillResult
-from aura.work_queue import AutonomousWorkQueue
+from aura.work_queue import AutonomousWorkQueue, SAFE_AUTONOMOUS_SKILLS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,6 +149,109 @@ class AutonomousWorkQueueTests(unittest.TestCase):
         self.assertEqual(updated.status, "queued")
         self.assertEqual(updated.repeat_seconds, 3600)
         self.assertGreater(updated.next_run_at, time.time())
+
+    def test_global_pause_persists_and_resume_still_respects_presence(self):
+        job = self.queue.enqueue("system_info", {})
+        self.queue.set_away(True)
+        self.assertTrue(self.queue.pause_all())
+        self.assertTrue(self.queue.is_paused())
+        time.sleep(0.05)
+        self.assertEqual(self.executor.calls, [])
+
+        self.assertTrue(self.queue.resume_all())
+        self.assertFalse(self.queue.is_paused())
+        self.assertTrue(self.wait_for(
+            lambda: self.queue.get_job(job.job_id).status == "completed"))
+        self.assertEqual(len(self.executor.calls), 1)
+
+    def test_routine_snapshot_exposes_only_approved_skills_and_recent_runs(self):
+        routine = self.queue.create_routine(
+            "revisa equipo", "system_info", {}, 3600)
+        snapshot = self.queue.routine_snapshot()
+        skill_ids = {item["skill_id"] for item in snapshot["skills"]}
+
+        self.assertIn("system_info", skill_ids)
+        self.assertNotIn("open_installed_app", skill_ids)
+        self.assertEqual(snapshot["routines"][0]["job_id"], routine.job_id)
+        self.assertEqual(snapshot["routines"][0]["runs"], [])
+
+    def test_unattended_metadata_matches_the_hardcoded_execution_allowlist(self):
+        declared = {
+            item["skill"] for item in self.executor.registry.automation_catalog(
+                unattended_only=True)
+        }
+        self.assertEqual(declared, set(SAFE_AUTONOMOUS_SKILLS))
+
+    def test_routine_preview_is_read_only_and_rejects_non_allowlisted_skills(self):
+        before = self.db.query_one(
+            "SELECT COUNT(*) AS count FROM autonomous_jobs")["count"]
+        preview = self.queue.preview_routine(
+            "revisa equipo", "system_info", {}, 86400)
+        self.assertEqual(preview.name, "revisa equipo")
+        self.assertEqual(preview.skill_name, "Información del sistema")
+        self.assertEqual(preview.repeat_seconds, 86400)
+        self.assertEqual(preview.network_domains, ())
+        self.assertEqual(self.db.query_one(
+            "SELECT COUNT(*) AS count FROM autonomous_jobs")["count"], before)
+        with self.assertRaisesRegex(ValueError, "no está aprobada"):
+            self.queue.preview_routine(
+                "abre editor", "open_installed_app", {"app_name": "notepad"},
+                86400)
+
+    def test_routine_creation_waits_for_interval_and_supports_controls(self):
+        now = time.time()
+        job = self.queue.create_routine(
+            "revisa equipo", "system_info", {}, 3600)
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.routine_name, "revisa equipo")
+        self.assertGreaterEqual(job.next_run_at, now + 3599)
+        self.assertEqual([item.job_id for item in self.queue.list_routines()],
+                         [job.job_id])
+        self.queue.set_away(True)
+        time.sleep(0.05)
+        self.assertEqual(self.executor.calls, [])
+
+        paused = self.queue.pause_routine(job.job_id)
+        self.assertEqual(paused.status, "paused")
+        self.assertIn("1 rutinas pausadas", self.queue.status_summary())
+        resumed = self.queue.resume_routine(job.job_id)
+        self.assertEqual(resumed.status, "queued")
+        deleted = self.queue.delete_routine(job.job_id)
+        self.assertEqual(deleted.status, "cancelled")
+        self.assertEqual(deleted.routine_name, "")
+        self.assertEqual(deleted.repeat_seconds, None)
+        self.assertEqual(self.queue.list_routines(), [])
+        self.assertEqual(self.executor.calls, [])
+
+    def test_routine_names_are_unique_and_sensitive_arguments_are_rejected(self):
+        self.queue.create_routine("Daily check", "system_info", {}, 3600)
+        with self.assertRaisesRegex(ValueError, "ese nombre"):
+            self.queue.create_routine("daily CHECK", "system_info", {}, 7200)
+        with self.assertRaisesRegex(ValueError, "claves"):
+            self.queue.preview_routine(
+                "search", "knowledge_search",
+                {"query": "token gsk_12345678ABCDEFG"}, 3600)
+
+    def test_deleting_running_routine_prevents_future_repeats(self):
+        self.queue.shutdown()
+        self.executor = FakeExecutor(block=True)
+        self.queue = AutonomousWorkQueue(
+            self.db, self.executor, settings=Settings())
+        job = self.queue.create_routine(
+            "revisa equipo", "system_info", {}, 3600)
+        self.db.execute(
+            "UPDATE autonomous_jobs SET next_run_at=? WHERE id=?",
+            (time.time() - 1, job.job_id))
+        self.queue.set_away(True)
+        self.assertTrue(self.executor.started.wait(1))
+
+        deleted = self.queue.delete_routine(job.job_id)
+
+        self.assertEqual(deleted.routine_name, "")
+        self.assertTrue(self.wait_for(
+            lambda: self.queue.get_job(job.job_id).status == "cancelled"))
+        self.assertEqual(self.queue.get_job(job.job_id).repeat_seconds, None)
+        self.assertEqual(len(self.executor.calls), 1)
 
     def test_global_hourly_cap_prevents_starting_another_job(self):
         now = time.time()

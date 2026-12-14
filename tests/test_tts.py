@@ -154,6 +154,29 @@ class SpeechWorkerTests(unittest.TestCase):
         self.assertEqual(engine.props["rate"], tts.DEFAULT_RATE)
         self.assertIn(True, statuses)
 
+    def test_playback_status_starts_after_engine_accepts_text(self):
+        events = []
+
+        class TracedEngine(FakeEngine):
+            def say(self, text):
+                events.append("accepted")
+                super().say(text)
+
+            def runAndWait(self):
+                events.append("playing")
+
+        worker = SpeechWorker(
+            self.settings,
+            engine_factory=TracedEngine,
+            on_playback=lambda active: events.append(
+                "playback-on" if active else "playback-off"),
+        )
+        worker._speak_one("Hola")
+
+        self.assertEqual(events, [
+            "accepted", "playback-on", "playing", "playback-off",
+        ])
+
     def test_unexpected_engine_failure_is_reported_and_uses_windows_fallback(self):
         engine = self.make_engine()
         engine.say = mock.Mock(side_effect=RuntimeError("audio device unavailable"))

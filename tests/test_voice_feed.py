@@ -159,7 +159,7 @@ class SpeechWorkerOverlayTests(unittest.TestCase):
 
         def run_test(pub):
             worker = self._worker(FakeEngine())
-            worker.on_status = lambda on: status.append(bool(on))
+            worker.on_playback = lambda on: status.append(bool(on))
             worker._speak_one("hola")
             result = list(pub.events)
 
@@ -167,7 +167,7 @@ class SpeechWorkerOverlayTests(unittest.TestCase):
         self.assertEqual(pub, pub)          # identidad: sin doble instancia
         self.assertEqual(pub.events[0], ("speaking", True))
         self.assertEqual(pub.events[-1], ("speaking", False))
-        self.assertEqual(status[-1], False)
+        self.assertEqual(status, [True, False])
 
     def test_overlay_off_after_failing_engine(self):
         class BoomEngine:
@@ -179,11 +179,11 @@ class SpeechWorkerOverlayTests(unittest.TestCase):
 
         def run_test(pub):
             worker = self._worker(BoomEngine())
-            worker._speak_one("hola")       # no debe explotar el finally
+            with mock.patch.object(worker, "_speak_sapi_once"):
+                worker._speak_one("hola")
 
         pub = with_recorded_publisher(run_test)
-        self.assertEqual(pub.events[0], ("speaking", True))
-        self.assertEqual(pub.events[-1], ("speaking", False))
+        self.assertEqual(pub.events, [])
 
     def test_warm_up_does_not_signal_overlay(self):
         class FakeEngine:

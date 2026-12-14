@@ -1,0 +1,85 @@
+/* Aura HUD v2: vistas interiores, widgets y ventanas pequenas. */
+
+/* Widget de musica en el inicio y flotante */
+.app-shell .media-card { border-radius: var(--v2-radius); }
+.app-shell .media-card-title b, .app-shell .media-track-details > b { font-size: 13px; }
+.app-shell .media-track-details > span { font-size: 12px; }
+.app-shell .media-card-title small, .app-shell .media-times, .app-shell .media-card-window-actions button, .app-shell .media-action-error { font-size: 11px; }
+.app-shell .media-controls button { min-width: 34px; min-height: 34px; border-radius: 10px; }
+.media-card.media-card--compact { border-color: color-mix(in srgb, var(--cyan, #62e8ff) 38%, transparent); }
+
+/* Mapa */
+.app-shell .location-accuracy small, .app-shell .location-places-heading small, .app-shell .location-tile-error { font-size: 11px; }
+.app-shell .location-accuracy b, .app-shell .location-places-heading b { font-size: 13px; }
+.app-shell .location-map-frame { border-radius: 14px; overflow: hidden; }
+.app-shell .location-places-panel { border: 1px solid var(--v2-line); border-radius: 14px; }
+
+/* Pantalla de bloqueo */
+.aura-lock-backdrop .aura-lock-panel { border: 1px solid color-mix(in srgb, var(--cyan, #62e8ff) 35%, transparent); border-radius: 16px; }
+.aura-lock-backdrop .aura-lock-panel p, .aura-lock-backdrop .aura-lock-field span { font-size: 13px; }
+.aura-lock-backdrop .aura-lock-panel small, .aura-lock-backdrop .aura-lock-panel .eyebrow { font-size: 11px; }
+.aura-lock-backdrop .aura-lock-field input, .aura-lock-backdrop .settings-action { min-height: 40px; border-radius: 10px; font-size: 13px; }
+.app-shell .hud-panel { border: 1px solid var(--v2-line); border-radius: var(--v2-radius); background: linear-gradient(160deg, var(--v2-surface-2), var(--v2-surface)); }
+.app-shell .panel-heading, .app-shell .panel-heading i { font-size: 12px; }
+.app-shell .hud-action, .app-shell .tasks-sync, .app-shell .settings-action, .app-shell .screen-primary, .app-shell .screen-secondary, .app-shell .screen-danger { min-height: 38px; border-radius: 10px; font-size: 12px; }
+
+/* Chat */
+.app-shell .chat-toolbar, .app-shell .chat-phase { font-size: 11px; }
+.app-shell .chat-empty h2 { font-size: 22px; }
+.app-shell .chat-empty p { font-size: 14px; color: var(--v2-muted); }
+.app-shell .chat-bubble { border-radius: 14px; }
+.app-shell .chat-speaker { font-size: 11px; }
+.app-shell .markdown-copy { font-size: 14px; line-height: 1.65; }
+.app-shell .chat-composer textarea { font-size: 14px; }
+.app-shell .chat-composer button { min-width: 40px; min-height: 40px; border-radius: 12px; }
+.app-shell .composer-shortcut { font-size: 11px; }
+
+/* Tareas */
+.app-shell .tasks-search input { font-size: 13px; }
+.app-shell .tasks-filters button { min-height: 32px; padding: 0 14px; border-radius: 999px; font-size: 11px; }
+.app-shell .tasks-filters button.is-active { border-color: color-mix(in srgb, var(--v2-accent) 45%, transparent); background: color-mix(in srgb, var(--v2-accent) 15%, transparent); color: var(--v2-text); }
+.app-shell .tasks-status, .app-shell .tasks-status small { font-size: 11px; }
+.app-shell .tasks-error { font-size: 12px; }
+.app-shell .task-row { border-radius: 12px; }
+.app-shell .task-copy b, .app-shell .tasks-empty b { font-size: 14px; }
+.app-shell .task-copy p, .app-shell .tasks-empty small { font-size: 12px; line-height: 1.5; }
+.app-shell .task-meta span, .app-shell .task-error, .app-shell .task-open { font-size: 11px; }
+
+/* Sistema */
+.app-shell .system-card-grid { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+.app-shell .system-card-top span, .app-shell .system-card-top i { font-size: 11px; }
+.app-shell .system-card p, .app-shell .system-empty p { font-size: 13px; }
+.app-shell .system-card footer, .app-shell .system-network, .app-shell .system-network small, .app-shell .system-error { font-size: 11px; }
+.app-shell .metric-bar { height: 6px; border-radius: 6px; overflow: hidden; }
+
+/* Clima */
+.app-shell .weather-current .eyebrow, .app-shell .weather-connection, .app-shell .weather-details small, .app-shell .weather-updated { font-size: 11px; }
+.app-shell .weather-condition b { font-size: 17px; }
+.app-shell .weather-condition span, .app-shell .weather-empty p, .app-shell .forecast-hour span, .app-shell .forecast-day span { font-size: 13px; }
+.app-shell .forecast-hour small, .app-shell .forecast-day small { font-size: 11px; }
+.app-shell .forecast-hour b, .app-shell .forecast-day b { font-size: 15px; }
+
+/* Pantalla en vivo */
+.app-shell .screen-toolbar h2 { font-size: 20px; }
+.app-shell .screen-subtitle, .app-shell .screen-empty small, .app-shell .screen-privacy { font-size: 12px; }
+.app-shell .screen-empty b { font-size: 14px; }
+.app-shell .screen-live-badge, .app-shell .screen-overlay, .app-shell .screen-source-select span { font-size: 11px; }
+.app-shell .screen-source-select select { min-height: 38px; font-size: 13px; }
+.app-shell .screen-stage { border-radius: 14px; overflow: hidden; }
+
+/* Ajustes y mapa */
+.app-shell .settings-card label > span, .app-shell .settings-card label b { font-size: 13px; }
+.app-shell .settings-card small { font-size: 12px; line-height: 1.5; }
+.app-shell .settings-card select, .app-shell .settings-card input:not([type="checkbox"]):not([type="range"]):not([type="color"]), .app-shell .settings-card textarea { min-height: 38px; border-radius: 10px; font-size: 13px; }
+.app-shell .settings-external-link { font-size: 12px; }
+.app-shell .map-zoom-controls button { width: 36px; height: 36px; }
+
+/* Barra rapida: solo color y texto, la ventana tiene tamano fijo */
+.quickbar-shell .quickbar-meta { font-size: 11px; }
+.quickbar-shell .quickbar-pill { border-color: color-mix(in srgb, var(--cyan, #62e8ff) 40%, transparent); }
+.quickbar-shell .quickbar-pill input { font-size: 15px; }
+
+/* Widget de voz: ventana fija de 430 x 176 */
+.speaking-overlay .speaking-overlay-card { border-color: color-mix(in srgb, var(--cyan, #62e8ff) 38%, transparent); }
+.speaking-overlay .speaking-overlay-brand small, .speaking-overlay .speaking-overlay-footer > span { display: none; }
+.speaking-overlay .speaking-overlay-caption { display: -webkit-box; overflow: hidden; font-size: 13px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }

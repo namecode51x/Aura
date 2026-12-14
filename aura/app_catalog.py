@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 from aura.launcher import normalize
+from aura.windows_broker import LaunchTarget, WindowsControlBroker
 
 _START_APPS_SCRIPT = (
     "$ErrorActionPreference='Stop'; "
@@ -23,6 +24,7 @@ _STEAM_APP = re.compile(r'"appid"\s+"(?P<id>\d+)"')
 _STEAM_NAME = re.compile(r'"name"\s+"(?P<name>[^"]+)"')
 _REFRESH_SECONDS = 900
 _AMBIGUITY_MARGIN = 0.15
+_MIN_CONFIDENT_MATCH = 0.78
 _LOG = logging.getLogger("aura.app_catalog")
 
 
@@ -42,6 +44,8 @@ class InstalledAppCatalog:
         self._runner = runner
         self._startfile = startfile or os.startfile
         self._clock = clock
+        self._broker = WindowsControlBroker(startfile=self._startfile,
+                                            runner=self._runner)
         self._lock = threading.Lock()
         self._apps: list[InstalledApp] = []
         self._refreshed_at = 0.0
@@ -82,17 +86,7 @@ class InstalledAppCatalog:
         return scored[:max(1, min(int(limit), 10))]
 
     def launch(self, app: InstalledApp) -> None:
-        if app.kind in {"shortcut", "steam"}:
-            self._startfile(app.target)
-            return
-        if app.kind == "store":
-            completed = self._runner(
-                ["explorer.exe", "shell:AppsFolder\\" + app.target],
-                capture_output=True, text=True, timeout=15, shell=False)
-            if getattr(completed, "returncode", 1) != 0:
-                raise OSError("Windows no pudo abrir la aplicación de la Tienda.")
-            return
-        raise ValueError("Tipo de aplicación desconocido.")
+        self._broker.launch(LaunchTarget(app.name, app.target, app.kind))
 
     @staticmethod
     def _start_menu_links() -> list[Path]:

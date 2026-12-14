@@ -307,12 +307,12 @@ VOICE_STYLE_PROMPT = (
 # cerebro así sabe que SÍ tiene micrófono y no responde «no te puedo oír»
 # cuando el usuario pregunta por qué no contesta al hablarle en voz alta.
 WAKE_LISTENING_NOTE = (
-    "\n\nOÍDO DEL USUARIO: puedes escuchar al usuario por micrófono. Su turno "
-    "llega cuando la frase empieza con «Aura» (también vale «oye Aura»), y "
-    "tras tu respuesta sigues escuchando unos segundos, así que puede "
-    "continuar hablándote sin repetir «Aura». Si pregunta si lo puedes oír "
-    "o por qué no respondes al hablarle, la respuesta es que SÍ lo "
-    "escuchas: pídele que empiece la frase con «Aura» si no oye nada."
+    "\n\nOÍDO DEL USUARIO: esta instrucción aplica solo a turnos hablados. "
+    "Puedes escuchar por micrófono; un turno de voz llega cuando la frase "
+    "empieza con «Aura» (también vale «oye Aura»), y tras tu respuesta sigues "
+    "escuchando unos segundos. Si pregunta por qué no respondes al hablarle, "
+    "pídele que empiece la frase con «Aura». El chat escrito no requiere "
+    "palabra de activación: responde normalmente a cualquier mensaje escrito."
 )
 
 

@@ -1,12 +1,13 @@
 {
   "name": "aura-x1200",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "private": true,
   "description": "Aura Windows desktop assistant",
   "main": "out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
-    "build": "npm run typecheck && electron-vite build",
+    "build": "npm run security:electron && npm run typecheck && electron-vite build",
+    "security:electron": "node ../scripts/verify-electron-security.mjs",
     "preview": "electron-vite preview",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.electron.json",
     "package:python": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\package-python.ps1",

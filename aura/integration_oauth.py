@@ -20,6 +20,8 @@ SPOTIFY_AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 YOUTUBE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 YOUTUBE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+MICROSOFT_TOKEN_URL = (
+    "https://login.microsoftonline.com/common/oauth2/v2.0/token")
 # Lo justo para que AURA toque TU biblioteca: buscar en el catalogo,
 # guardar/quitar cosas de tus favoritos y leer tus playlists privadas.
 # (El control del REPRODUCTOR por API exige Premium: eso lo hace AURA
@@ -199,6 +201,11 @@ def refresh_access_token(service: str, client_id: str, client_secret: str,
         response = _post_token(
             YOUTUBE_TOKEN_URL, service, client_id, client_secret,
             data=payload)
+    elif service == "microsoft_calendar":
+        payload["scope"] = "offline_access Calendars.Read"
+        response = _post_token(
+            MICROSOFT_TOKEN_URL, service, client_id, "",
+            data=payload)
     else:
         raise ValueError("integracion desconocida")
     return _validate_tokens(response, service)
@@ -238,6 +245,12 @@ def _post_token(url: str, service: str, client_id: str, client_secret: str,
             data["client_id"] = client_id
             if client_secret:
                 data["client_secret"] = client_secret
+            response = requests.post(
+                url, data=data, timeout=REQUEST_TIMEOUT, **kwargs)
+        elif service == "microsoft_calendar":
+            data = dict(kwargs.pop("data", {}) or {})
+            data["client_id"] = client_id
+            data.setdefault("scope", "offline_access Calendars.Read")
             response = requests.post(
                 url, data=data, timeout=REQUEST_TIMEOUT, **kwargs)
         else:
@@ -282,5 +295,5 @@ def _validate_tokens(data: dict[str, Any], service: str) -> dict[str, Any]:
 def _service_name(service: str) -> str:
     return {"notion": "Notion", "ticktick": "TickTick",
             "spotify": "Spotify", "youtube": "YouTube",
-            "gmail": "Gmail", "google_calendar": "Google Calendar"}.get(
-                service, service)
+            "gmail": "Gmail", "google_calendar": "Google Calendar",
+            "microsoft_calendar": "Microsoft Calendar"}.get(service, service)

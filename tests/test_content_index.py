@@ -190,12 +190,13 @@ class TickTickIndexTests(unittest.TestCase):
         ]
         adapter.list_tasks.return_value = TICKTICK_TASKS
         entries = integ.ticktick_index_entries("tt-token")
-        self.assertEqual(len(entries), 4)   # 2 tareas x 2 listas
+        self.assertEqual(len(entries), 6)   # 2 tareas x (Bandeja + 2 listas)
         self.assertEqual(entries[0]["remote_id"], "tt-1")
-        self.assertIn("Personal", entries[0]["content"])
+        self.assertIn("Bandeja", entries[0]["content"])
+        self.assertIn("Personal", entries[2]["content"])
         self.assertIn("Gym", entries[0]["title"])
-        # se pidio una instancia por lista
-        self.assertEqual(adapter_cls.call_count, 3)
+        # se pidio una instancia por lista, incluida la Bandeja
+        self.assertEqual(adapter_cls.call_count, 4)
 
     @patch.object(integ, "TickTickAdapter")
     def test_unreadable_list_is_skipped(self, adapter_cls):
@@ -230,8 +231,6 @@ class RouterServiceTests(unittest.TestCase):
     def test_ticktick_lookup_phrases(self):
         cases = {
             "busca en mi ticktick gym": ("content_lookup", "gym"),
-            "que tengo en mi ticktick para manana":
-                ("content_lookup", "para manana"),
             "gym en mi ticktick": ("content_lookup", "gym"),
         }
         for text, (intent, arg) in cases.items():
@@ -240,6 +239,12 @@ class RouterServiceTests(unittest.TestCase):
                 self.assertIsNotNone(cmd)
                 self.assertEqual(cmd.intent, intent)
                 self.assertEqual(cmd.arg, arg)
+
+    def test_ticktick_due_query_is_not_a_text_search(self):
+        cmd = router.route("que tengo en mi ticktick para manana")
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd.intent, "list_tasks")
+        self.assertEqual(cmd.slots, {"day": "tomorrow", "service": "ticktick"})
 
     def test_reindex_and_status_commands(self):
         for text, (intent, arg) in {

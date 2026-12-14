@@ -22,6 +22,7 @@ import time
 from typing import Any, Callable, Optional
 
 from aura.kokoro_engine import KokoroEngine, KokoroUnavailable
+from aura.tts_provider import SpeechContinuationError
 
 log = logging.getLogger("aura.tts")
 
@@ -95,11 +96,14 @@ class SpeechWorker:
                  engine_factory: Optional[Callable[[], Any]] = None,
                  on_status: Optional[Callable[[bool], None]] = None,
                  idle_release_seconds: Optional[float] = None,
-                 on_fallback: Optional[Callable[[str], None]] = None) -> None:
+                 on_fallback: Optional[Callable[[str], None]] = None,
+                 on_playback: Optional[Callable[[bool], None]] = None) -> None:
         self.settings = settings
         self._engine_factory = engine_factory or self._default_engine
         self.on_status = on_status or (lambda speaking: None)
         self.on_fallback = on_fallback or (lambda message: None)
+        self.on_playback = on_playback or (lambda speaking: None)
+        self._playback_active = False
         self.idle_release_seconds = float(
             idle_release_seconds
             if idle_release_seconds is not None
@@ -320,8 +324,6 @@ class SpeechWorker:
 
     def _speak_one(self, text: str, warm: bool = False,
                    volume: float | None = None) -> None:
-        if not warm:
-            self._overlay_speaking(True)   # la animacion despierta SIEMPRE
         restore: tuple[Any, Any, Any] | None = None
         try:
             engine = self._engine
@@ -344,10 +346,11 @@ class SpeechWorker:
                     except Exception:          # pragma: no cover - engine quirk
                         restore = None
             engine.say(text)
+            self._set_playback_active(True)
             engine.runAndWait()
             self._last_fallback_at = 0.0   # la voz volvio: proximo corte avisa
             return
-        except KokoroUnavailable as exc:
+        except (KokoroUnavailable, SpeechContinuationError) as exc:
             # Honest fallback: tell the app once and speak with SAPI so the
             # user is never left in silence. El aviso nombra el motor REAL
             # que falló (antes siempre decía Kokoro y con edge mentía).
@@ -355,7 +358,11 @@ class SpeechWorker:
                         exc)
             self._engine = None
             self._note_fallback(_unavailable_copy(self.settings, exc))
-            self._speak_sapi_once(text)
+            fallback_text = (exc.remaining_text
+                             if isinstance(exc, SpeechContinuationError)
+                             else text)
+            if fallback_text.strip():
+                self._speak_sapi_once(fallback_text)
         except Exception:
             if warm:
                 # quedarse sin motor calentado es solo un debug, no un aviso
@@ -378,8 +385,15 @@ class SpeechWorker:
                 except Exception:              # pragma: no cover
                     log.debug("tts volume restore failed", exc_info=True)
             if not warm:
-                self._overlay_speaking(False)  # la animacion duerme
+                self._set_playback_active(False)
                 self.on_status(False)          # halo/status se apagan al fin
+
+    def _set_playback_active(self, active: bool) -> None:
+        if self._playback_active == active:
+            return
+        self._playback_active = active
+        self._overlay_speaking(active)
+        self.on_playback(active)
 
     def _overlay_speaking(self, on: bool) -> None:
         """Eventos UDP para el overlay de la aura (SAPI no tiene PCM, pero
@@ -425,15 +439,21 @@ class SpeechWorker:
 
     def _speak_sapi_once(self, text: str) -> None:
         """Throwaway SAPI speak used when Kokoro can't right now."""
+        playback_started = False
         try:
             import pyttsx3
 
             engine = pyttsx3.init()
             self._configure(engine)
             engine.say(text)
+            self._set_playback_active(True)
+            playback_started = True
             engine.runAndWait()
         except Exception:                      # pragma: no cover
             log.warning("sapi fallback failed", exc_info=True)
+        finally:
+            if playback_started:
+                self._set_playback_active(False)
 
     FALLBACK_NOTICE_COOLDOWN_S = 120.0   # un aviso por corte, no por frase
 

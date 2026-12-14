@@ -22,6 +22,8 @@ BUILTIN_TASK_RULE = (
 
 KINDS = ("preference", "project", "task_rule", "summary", "decision",
          "followup")
+SCOPES = ("profile", "conversation", "task", "capture", "discord", "project")
+SENSITIVITIES = ("public", "private", "sensitive")
 MAX_MEMORY_CHARS = 500
 _STOP_WORDS = {
     "a", "al", "algo", "algun", "alguna", "algunos", "algunas", "como",
@@ -270,6 +272,12 @@ class MemoryItem:
     created_at: float
     updated_at: float
     source: str = ""
+    scope: str = "profile"
+    confidence: float = 1.0
+    sensitivity: str = "private"
+    expires_at: float | None = None
+    version: int = 1
+    source_ref: str = ""
 
 
 @dataclass
@@ -282,8 +290,17 @@ class MemoryAction:
 
 
 class MemoryStore:
-    def __init__(self, db) -> None:
+    def __init__(self, db, *, scope: str = "profile",
+                 temporary: bool = False) -> None:
+        if scope not in SCOPES:
+            raise ValueError(f"scope invalido: {scope}")
         self.db = db
+        self.scope = scope
+        self.temporary = bool(temporary)
+
+    def _ensure_writable(self) -> None:
+        if self.temporary:
+            raise ValueError("El modo temporal no permite guardar memoria.")
 
     # -- builtin seeds ---------------------------------------------------------
     def seed_builtin_rules(self) -> None:
@@ -299,14 +316,25 @@ class MemoryStore:
 
     # -- CRUD ------------------------------------------------------------------
     def add(self, kind: str, content: str, approved: bool = True,
-            source: str = "") -> int:
+            source: str = "", *, scope: str | None = None,
+            confidence: float = 1.0, sensitivity: str = "private",
+            expires_at: float | None = None, source_ref: str = "") -> int:
+        self._ensure_writable()
         if kind not in KINDS:
             raise ValueError(f"kind invalido: {kind}")
+        memory_scope = scope or self.scope
+        if memory_scope not in SCOPES:
+            raise ValueError(f"scope invalido: {memory_scope}")
+        if sensitivity not in SENSITIVITIES:
+            raise ValueError(f"sensibilidad invalida: {sensitivity}")
+        if not 0 <= float(confidence) <= 1:
+            raise ValueError("confidence debe estar entre 0 y 1")
         content = self._validate_content(content)
         now = time.time()
         fact_key = self._fact_key(kind, content)
         if fact_key:
-            for item in self.items(kind=kind, active_only=True):
+            for item in self.items(kind=kind, active_only=True,
+                                   scope=memory_scope):
                 if self._fact_key(item.kind, item.content) != fact_key:
                     continue
                 if self._normalized_content(item.content) == \
@@ -318,9 +346,12 @@ class MemoryStore:
                     (now, item.id))
         return self.db.execute(
             "INSERT INTO preferences (kind, content, status, active, "
-            "created_at, updated_at, source) VALUES (?, ?, ?, 1, ?, ?, ?)",
+            "created_at, updated_at, source, scope, source_ref, confidence, "
+            "sensitivity, expires_at, version) VALUES (?, ?, ?, 1, ?, ?, ?, "
+            "?, ?, ?, ?, ?, 1)",
             (kind, content, "approved" if approved else "inferred", now, now,
-             (source or "").strip()[:80]))
+             (source or "").strip()[:80], memory_scope, source_ref[:160],
+             float(confidence), sensitivity, expires_at))
 
     @staticmethod
     def _fact_key(kind: str, content: str) -> str:
@@ -407,14 +438,23 @@ class MemoryStore:
 
     def wipe(self) -> int:
         """Borra TODO lo aprendido (hechos aprobados e inferidos + acciones)."""
+        self._ensure_writable()
         rows = self.db.query(
-            "SELECT COUNT(*) AS n FROM preferences WHERE kind!='task_rule'")
+            "SELECT COUNT(*) AS n FROM preferences "
+            "WHERE kind!='task_rule' AND scope=?", (self.scope,))
         total = rows[0]["n"] if rows else 0
-        self.db.execute("DELETE FROM preferences")
-        self.db.execute("DELETE FROM memory_actions")
-        self.db.execute("DELETE FROM memory_history")
+        self.db.execute("DELETE FROM preferences WHERE scope=?", (self.scope,))
+        self.db.execute("DELETE FROM memory_actions WHERE scope=?", (self.scope,))
+        self.db.execute(
+            "DELETE FROM memory_history WHERE memory_id NOT IN "
+            "(SELECT id FROM preferences)")
         self.seed_builtin_rules()
         return total
+
+    def forget_source(self, source_ref: str) -> dict[str, int]:
+        """Erase a source and every local derivative in one database transaction."""
+        self._ensure_writable()
+        return self.db.erase_source(source_ref)
 
     def remember(self, content: str) -> tuple[int, bool]:
         """Persist an explicitly approved memory; return (item id, created)."""
@@ -467,6 +507,8 @@ class MemoryStore:
         return selected
 
     def recent_summaries(self, limit: int = 2) -> list:
+        if self.temporary:
+            return []
         return self.db.recent_conversation_summaries(limit=limit)
 
     def relevant_items(self, query: str, limit: int = 4,
@@ -560,7 +602,8 @@ class MemoryStore:
         for item_id in matches:
             self.delete(item_id)
         action_rows = self.db.query(
-            "SELECT id, subject, summary FROM memory_actions"
+            "SELECT id, subject, summary FROM memory_actions WHERE scope=?",
+            (self.scope,)
         )
         action_ids = [
             row["id"] for row in action_rows
@@ -576,6 +619,7 @@ class MemoryStore:
     def record_action(self, action: str, subject: str, summary: str, *,
                       verified: bool = False) -> int:
         """Record a verified local change, without retaining chat transcripts."""
+        self._ensure_writable()
         if verified is not True:
             raise ValueError("Solo se pueden registrar cambios verificados.")
         if not re.fullmatch(r"[a-z][a-z0-9_]{1,63}", action or ""):
@@ -583,9 +627,9 @@ class MemoryStore:
         subject = self._validate_content(subject)
         summary = self._validate_content(summary)
         action_id = self.db.execute(
-            "INSERT INTO memory_actions (ts, action, subject, summary) "
-            "VALUES (?, ?, ?, ?)",
-            (time.time(), action, subject, summary),
+            "INSERT INTO memory_actions (ts, action, subject, summary, scope) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (time.time(), action, subject, summary, self.scope),
         )
         self.db.execute(
             "DELETE FROM memory_actions WHERE id IN ("
@@ -600,11 +644,12 @@ class MemoryStore:
         if since is None:
             rows = self.db.query(
                 "SELECT id, ts, action, subject, summary FROM memory_actions "
-                "ORDER BY id DESC LIMIT ?", (limit,))
+                "WHERE scope=? ORDER BY id DESC LIMIT ?", (self.scope, limit))
         else:
             rows = self.db.query(
                 "SELECT id, ts, action, subject, summary FROM memory_actions "
-                "WHERE ts >= ? ORDER BY id DESC LIMIT ?", (since, limit))
+                "WHERE scope=? AND ts >= ? ORDER BY id DESC LIMIT ?",
+                (self.scope, since, limit))
         return [MemoryAction(
             row["id"], row["ts"], row["action"], row["subject"], row["summary"]
         ) for row in rows]
@@ -618,7 +663,7 @@ class MemoryStore:
             return []
         rows = self.db.query(
             "SELECT id, ts, action, subject, summary FROM memory_actions "
-            "ORDER BY id DESC LIMIT 1000"
+            "WHERE scope=? ORDER BY id DESC LIMIT 1000", (self.scope,)
         )
         candidates: list[tuple[int, float, MemoryAction]] = []
         for row in rows:
@@ -634,7 +679,9 @@ class MemoryStore:
         return [item for _score, _ts, item in candidates[:limit]]
 
     def items(self, kind: Optional[str] = None,
-              active_only: bool = True) -> list[MemoryItem]:
+              active_only: bool = True, *, scope: str | None = None) -> list[MemoryItem]:
+        if self.temporary:
+            return []
         sql = "SELECT * FROM preferences"
         params: list = []
         clauses = []
@@ -643,13 +690,28 @@ class MemoryStore:
             params.append(kind)
         if active_only:
             clauses.append("active=1")
+            clauses.append("(expires_at IS NULL OR expires_at > ?)")
+            params.append(time.time())
+        memory_scope = self.scope if scope is None else scope
+        if memory_scope not in SCOPES:
+            raise ValueError(f"scope invalido: {memory_scope}")
+        clauses.append("scope=?")
+        params.append(memory_scope)
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY updated_at DESC"
         return [MemoryItem(r["id"], r["kind"], r["content"],
                            r["status"] == "approved", bool(r["active"]),
                            r["created_at"], r["updated_at"],
-                           r["source"] if "source" in r.keys() else "")
+                           r["source"] if "source" in r.keys() else "",
+                           r["scope"] if "scope" in r.keys() else "profile",
+                           float(r["confidence"] if "confidence" in r.keys()
+                                 else 1.0),
+                           r["sensitivity"] if "sensitivity" in r.keys()
+                           else "private",
+                           r["expires_at"] if "expires_at" in r.keys() else None,
+                           int(r["version"] if "version" in r.keys() else 1),
+                           r["source_ref"] if "source_ref" in r.keys() else "")
                 for r in self.db.query(sql, tuple(params))]
 
     @staticmethod
@@ -676,10 +738,11 @@ class MemoryStore:
 
     def edit(self, item_id: int, content: str, *,
              source: str = "user") -> bool:
+        self._ensure_writable()
         content = self._validate_content(content)
         cur = self.db.query_one(
-            "SELECT id, kind, content, source FROM preferences WHERE id=?",
-            (item_id,))
+            "SELECT id, kind, content, source FROM preferences "
+            "WHERE id=? AND scope=?", (item_id, self.scope))
         if cur is None:
             return False
         now = time.time()
@@ -692,27 +755,32 @@ class MemoryStore:
                     continue
                 self._archive(item.id, item.content, item.source, item_id, now)
                 self.db.execute(
-                    "UPDATE preferences SET active=0, updated_at=? WHERE id=?",
-                    (now, item.id))
+                    "UPDATE preferences SET active=0, updated_at=? "
+                    "WHERE id=? AND scope=?", (now, item.id, self.scope))
         self.db.execute(
             "UPDATE preferences SET content=?, status='approved', active=1, "
-            "source=?, updated_at=? WHERE id=?",
-            (content, source[:80], now, item_id))
+            "source=?, updated_at=? WHERE id=? AND scope=?",
+            (content, source[:80], now, item_id, self.scope))
         return True
 
     def approve(self, item_id: int, approved: bool) -> bool:
-        if self.db.query_one("SELECT id FROM preferences WHERE id=?", (item_id,)) is None:
+        self._ensure_writable()
+        if self.db.query_one("SELECT id FROM preferences WHERE id=? AND scope=?",
+                             (item_id, self.scope)) is None:
             return False
         self.db.execute("UPDATE preferences SET status=?, updated_at=? "
-                        "WHERE id=?",
+                        "WHERE id=? AND scope=?",
                         ("approved" if approved else "inferred",
-                         time.time(), item_id))
+                         time.time(), item_id, self.scope))
         return True
 
     def delete(self, item_id: int) -> bool:
-        if self.db.query_one("SELECT id FROM preferences WHERE id=?", (item_id,)) is None:
+        self._ensure_writable()
+        if self.db.query_one("SELECT id FROM preferences WHERE id=? AND scope=?",
+                             (item_id, self.scope)) is None:
             return False
-        self.db.execute("DELETE FROM preferences WHERE id=?", (item_id,))
+        self.db.execute("DELETE FROM preferences WHERE id=? AND scope=?",
+                        (item_id, self.scope))
         self.db.execute(
             "DELETE FROM memory_history WHERE memory_id=?", (item_id,))
         return True

@@ -7,6 +7,8 @@ sus topes. Las citas se verifican contra las páginas realmente leídas.
 
 from __future__ import annotations
 
+import re
+
 from aura.research import DeepResearcher, ResearchCaps, RESEARCH_SKILLS
 from aura.skill_registry import (
     SkillContext,
@@ -14,6 +16,28 @@ from aura.skill_registry import (
     SkillRegistry,
     SkillResult,
 )
+
+
+_YOUTUBE_CONTENT = re.compile(
+    r"(?:https?://(?:www\.)?(?:youtube\.com|youtu\.be)/|"
+    r"\btranscripci[oó]n\b|\bsubt[ií]tulos\b|"
+    r"\b(?:investig\w*|busc\w*|consult\w*|resum\w*|analiz\w*|"
+    r"research|search|summariz\w*|analyz\w*)\b.{0,40}\byoutube\b|"
+    r"\byoutube\b.{0,30}\b(?:video|vídeo|videos|vídeos)\b|"
+    r"\b(?:video|vídeo)\b.{0,35}\b(?:dice|habla|explica|comenta|"
+    r"afirma|contenido|resumen|resume|resumir|says|talks|explains|"
+    r"claims|summary|summarize)\b|"
+    r"\b(?:dice|habla|explica|comenta|afirma|contenido|resumen|"
+    r"resume|resumir|says|talks|explains|claims|summary|summarize)\b"
+    r".{0,35}\b(?:video|vídeo)\b|"
+    r"\b(?:este|ese|el|ultimo|último|this|that|the|latest)\s+"
+    r"(?:video|vídeo)\b)",
+    re.IGNORECASE,
+)
+
+
+def _requires_youtube(question: str) -> bool:
+    return bool(_YOUTUBE_CONTENT.search(question or ""))
 
 
 def _client(context: SkillContext):
@@ -91,7 +115,8 @@ def execute(arguments: dict, context: SkillContext) -> SkillResult:
     researcher = DeepResearcher(registry, _executor(context, registry), client,
                                 caps=caps)
     run = researcher.run(question, cancel_event=context.cancel_event,
-                         context_data=context.data)
+                         context_data=context.data,
+                         require_youtube=_requires_youtube(question))
 
     if run.status == "cancelled":
         return SkillResult(False, [], "Investigación cancelada.", "cancelled")

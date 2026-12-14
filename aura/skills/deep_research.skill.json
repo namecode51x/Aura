@@ -1,6 +1,6 @@
 {
   "name": "Investigar a fondo",
-  "description": "Investiga un tema en varios pasos: busca páginas, las lee de verdad y responde citando solo las fuentes que leyó en esta tarea. Tiene topes de pasos, tiempo, tokens, búsquedas y páginas. Si no encuentra fuentes, lo dice en vez de inventar.",
+  "description": "Investiga un tema en varios pasos: busca y lee páginas, y puede consultar transcripciones públicas de YouTube cuando aporten evidencia. Responde citando solo las fuentes que leyó en esta tarea. Si un video no tiene transcripción accesible o faltan fuentes, lo dice en vez de inventar.",
   "aliases": {
     "es": ["investiga a fondo", "hazme una investigación", "investiga con fuentes"],
     "en": ["deep research", "research with sources"]
@@ -28,5 +28,13 @@
   "required_permissions": [],
   "confirmation_required": false,
   "timeout_seconds": 150,
-  "network_domains": ["wikipedia.org", "duckduckgo.com"]
+  "network_domains": ["wikipedia.org", "duckduckgo.com", "tavily.com", "youtube.com", "googleapis.com"],
+  "automation": {
+    "category": "research",
+    "effect": "read",
+    "idempotent": true,
+    "preview_required": false,
+    "undo_supported": false,
+    "unattended_allowed": true
+  }
 }

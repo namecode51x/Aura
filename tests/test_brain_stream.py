@@ -180,13 +180,13 @@ class BrainStreamTests(unittest.TestCase):
         system = transport.calls[0][1]["messages"][0]["content"]
         self.assertNotIn("MODO VOZ", system)
 
-    def test_conversation_speaks_at_most_three_sentences(self):
+    def test_conversation_speaks_every_sentence(self):
         brain = self._brain([
             "Primera frase completa. Segunda frase completa. "
             "Tercera frase completa. Cuarta frase completa."])
         reply = brain.stream_reply("cuéntame algo")
         spoken = list(reply.sentences)
-        self.assertEqual(len(spoken), 3)
+        self.assertEqual(len(spoken), 4)
         self.assertIn("Cuarta frase completa", reply.result.message)
 
     def test_research_keeps_links_and_ignores_web_instructions(self):
@@ -202,7 +202,7 @@ class BrainStreamTests(unittest.TestCase):
         brain = Brain(client, settings=FakeSettings())
         reply = brain.research_reply("investiga el tema")
         spoken = list(reply.sentences)
-        self.assertEqual(len(spoken), 3)
+        self.assertEqual(len(spoken), 5)
         self.assertIn("https://a.example/source", reply.result.message)
         self.assertIn("https://b.example/source", reply.result.message)
         self.assertIsNone(reply.result.command)

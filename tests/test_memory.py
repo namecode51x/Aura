@@ -199,6 +199,31 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(cmd.action, "forget")
         self.assertEqual(cmd.content, "me gusta el cafe")
 
+    def test_memory_scopes_and_temporary_mode_are_isolated(self):
+        profile = memory.MemoryStore(self.db, scope="profile")
+        project = memory.MemoryStore(self.db, scope="project")
+        profile_id = profile.add("preference", "Prefiero respuestas cortas")
+        project.add("project", "Proyecto secreto", source_ref="project:alpha")
+        self.assertEqual([item.id for item in profile.items()], [profile_id])
+        self.assertEqual([item.content for item in project.items()],
+                         ["Proyecto secreto"])
+        self.assertFalse(project.delete(profile_id))
+        temporary = memory.MemoryStore(self.db, scope="project", temporary=True)
+        self.assertEqual(temporary.items(), [])
+        with self.assertRaises(ValueError):
+            temporary.add("project", "no persistir")
+
+    def test_expired_memory_is_not_read_and_source_erase_removes_derivatives(self):
+        expired = self.mem.add("summary", "dato vencido", expires_at=1)
+        self.assertNotIn(expired, [item.id for item in self.mem.items()])
+        self.mem.add("project", "dato de proyecto", source_ref="capture:1")
+        self.db.add_message("user", "captura privada", source_ref="capture:1")
+        self.db.save_message_embedding(1, "[0.1, 0.2]")
+        removed = self.mem.forget_source("capture:1")
+        self.assertEqual(removed["preferences"], 1)
+        self.assertEqual(self.db.search_messages(["captura"]), [])
+        self.assertIsNone(self.db.message_embedding(1))
+
 
 if __name__ == "__main__":
     unittest.main()

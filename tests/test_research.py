@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from aura import websearch
 from aura.research import DeepResearcher, ResearchCaps, Source
-from aura.skill_registry import SkillExecutor, SkillRegistry
+from aura.skill_registry import SkillExecutor, SkillRegistry, SkillResult
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "aura" / "skills"
@@ -63,8 +63,10 @@ class FakeClient:
         for match in re.finditer(
                 r"\[(https?://[^\]]+)\].*?\n--- INICIO DE TEXTO WEB NO CONFIABLE ---\n"
                 r"(.*?)\n--- FIN DE TEXTO WEB ---", material, re.S):
-            quote = next((line.strip() for line in match.group(2).splitlines()
-                          if line.strip()), "")
+            quote = next((
+                line.strip() for line in match.group(2).splitlines()
+                if line.strip()
+                and not line.strip().startswith(("Título:", "Fecha:"))), "")
             if quote:
                 pages.append({"url": match.group(1), "quote": quote[:120]})
         claim = {"id": "c1", "text": "La información está en las páginas leídas.",
@@ -140,6 +142,18 @@ class _SpyExecutor:
 
 
 class ResearchHonestyTests(_Base):
+    def test_only_video_content_requests_require_youtube_transcripts(self):
+        from aura.skills.deep_research import _requires_youtube
+
+        for question in (
+                "¿Qué dice este video?",
+                "What is in this video?",
+                "Investiga en YouTube sobre energía solar",
+                "Me gustaría que investigues en YouTube sobre energía solar"):
+            with self.subTest(question=question):
+                self.assertTrue(_requires_youtube(question))
+        self.assertFalse(_requires_youtube("¿Cómo se fundó YouTube?"))
+
     def test_cites_only_pages_it_actually_read(self):
         script = [
             call("web_search", {"query": "tema"}),
@@ -156,6 +170,96 @@ class ResearchHonestyTests(_Base):
         self.assertEqual(run.unverified_citations, [])
         self.assertNotIn("inventada.example", run.answer)
         self.assertIn("Fuentes", run.answer)
+
+    def test_youtube_transcript_is_a_timestamped_citable_source(self):
+        from types import SimpleNamespace
+
+        video_url = "https://www.youtube.com/watch?v=abcDEF_1234"
+        channel_id = "UC" + "a" * 22
+        excerpt = "[01:23] La transcripción contiene evidencia literal."
+        result = SkillResult(
+            True,
+            [json.dumps({
+                "type": "youtube_transcript",
+                "url": video_url,
+                "title": "Video con subtítulos",
+                "channel": "Canal de prueba",
+                "channel_id": channel_id,
+                "date": "2025-03-01",
+                "excerpt": excerpt,
+            })],
+            "Leí una transcripción pública.",
+            verified=True)
+        client = FakeClient([
+            call("youtube_research", {"query": video_url}),
+            reply("transcripción leída"),
+        ])
+        researcher = DeepResearcher(
+            self.registry, self.executor, client, caps=ResearchCaps())
+
+        module = SimpleNamespace(execute=lambda _arguments, _context: result)
+        with patch.object(self.registry, "load_implementation",
+                          return_value=module):
+            run = researcher.run("¿Qué dice este video?", require_youtube=True)
+
+        self.assertEqual(run.status, "completed")
+        self.assertTrue(run.verified)
+        self.assertEqual([source.url for source in run.sources], [video_url])
+        self.assertIn("[01:23]", run.answer)
+        self.assertIn(video_url + "&t=83s", run.answer)
+
+    def test_video_questions_cannot_fall_back_to_web_pages(self):
+        script = [
+            call("web_search", {"query": "contenido del video"}),
+            call("web_fetch", {"url": PAGE_ONE}),
+            reply("Una página dice que el video trata sobre ciencia."),
+        ]
+        researcher, _client = self.researcher(script)
+
+        run = researcher.run("¿Qué dice este video?", require_youtube=True)
+
+        self.assertEqual(run.status, "failed")
+        self.assertEqual(run.sources, [])
+        self.assertIn("No pude leer una transcripción pública", run.error)
+        self.assertNotIn("ciencia", run.answer)
+
+    def test_youtube_videos_from_distinct_channels_are_independent(self):
+        citations = [
+            {"source": Source(
+                "https://www.youtube.com/watch?v=video123",
+                excerpt="transcripción uno",
+                independence_key="youtube-channel:UC" + "a" * 22),
+             "quote": "transcripción uno"},
+            {"source": Source(
+                "https://www.youtube.com/watch?v=video456",
+                excerpt="transcripción dos",
+                independence_key="youtube-channel:UC" + "b" * 22),
+             "quote": "transcripción dos"},
+        ]
+
+        self.assertEqual(len(DeepResearcher._independent(citations)), 2)
+
+    def test_youtube_citation_requires_its_timestamp_marker(self):
+        source = Source(
+            "https://www.youtube.com/watch?v=abcDEF_1234",
+            excerpt="[00:12] El fragmento literal explica el concepto.",
+            independence_key="youtube-channel:UC" + "a" * 22)
+        draft = json.dumps({
+            "claims": [{
+                "id": "c1",
+                "text": "El video explica el concepto.",
+                "citations": [{
+                    "url": source.url,
+                    "quote": "El fragmento literal explica el concepto.",
+                }],
+            }],
+        })
+
+        accepted, invalid = DeepResearcher._candidate_claims(
+            draft, [source])
+
+        self.assertEqual(accepted, [])
+        self.assertTrue(invalid)
 
     def test_fully_read_citations_are_verified(self):
         script = [
@@ -409,7 +513,8 @@ class DeepResearchSkillTests(_Base):
             def __init__(self, _registry, _executor, _client, *, caps):
                 observed.append(caps)
 
-            def run(self, _question, *, cancel_event=None, context_data=None):
+            def run(self, _question, *, cancel_event=None, context_data=None,
+                    require_youtube=False):
                 return SimpleNamespace(
                     status="complete", sources=[Source(PAGE_ONE, "Fuente")],
                     verified=True, answer="Respuesta verificada.",

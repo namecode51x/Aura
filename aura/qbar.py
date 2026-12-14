@@ -538,7 +538,7 @@ SETTINGS_ITEMS: tuple[dict, ...] = (
      "option_labels": ("Groq", "OpenRouter", "Modelo local (sin nube)")},
     {"key": "llm", "sub": "groq_model",
      "label": "Modelo Groq (vacío = predeterminado)", "type": "text",
-     "placeholder": "llama-3.3-70b-versatile"},
+     "placeholder": "openai/gpt-oss-120b"},
     {"key": "llm", "sub": "openrouter_model",
      "label": "Modelo OpenRouter (vacío = predeterminado)", "type": "text",
      "placeholder": "meta-llama/llama-3.3-70b-instruct"},

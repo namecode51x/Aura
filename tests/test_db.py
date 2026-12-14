@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,6 +43,36 @@ class DbTests(unittest.TestCase):
         self.assertLessEqual({"messages", "audit_log", "preferences",
                               "task_mapping", "sync_state",
                               "memory_actions"}, names)
+
+    def test_existing_autonomous_jobs_get_routine_name_column(self):
+        legacy_path = Path(self.tmp.name) / "legacy.db"
+        connection = sqlite3.connect(legacy_path)
+        connection.execute(
+            "CREATE TABLE autonomous_jobs ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, skill_id TEXT NOT NULL, "
+            "arguments_json TEXT NOT NULL, action_summary TEXT NOT NULL, "
+            "risk_level INTEGER NOT NULL, priority INTEGER NOT NULL DEFAULT 0, "
+            "status TEXT NOT NULL, budget_json TEXT NOT NULL, "
+            "repeat_seconds INTEGER, next_run_at REAL NOT NULL, "
+            "attempts INTEGER NOT NULL DEFAULT 0, "
+            "run_count INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, "
+            "updated_at REAL NOT NULL, started_at REAL, completed_at REAL, "
+            "last_error TEXT NOT NULL DEFAULT '', "
+            "result_summary TEXT NOT NULL DEFAULT '')")
+        connection.commit()
+        connection.close()
+
+        legacy_db = Database(legacy_path)
+        try:
+            columns = {row[1] for row in legacy_db._conn.execute(
+                "PRAGMA table_info(autonomous_jobs)")}
+            self.assertIn("routine_name", columns)
+            index = legacy_db.query_one(
+                "SELECT name FROM sqlite_master WHERE type='index' "
+                "AND name='idx_autonomous_jobs_routine'")
+            self.assertIsNotNone(index)
+        finally:
+            legacy_db.close()
 
     # -- memoria permanente (FTS5) -------------------------------------------
     def test_messages_are_indexed_and_searchable(self):

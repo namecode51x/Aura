@@ -35,3 +35,8 @@ aura_data/
 logs/
 # capturas de verificacion E2E
 shots/
+__aura_*.png
+
+# artefactos locales de herramientas/agente
+.manus/
+.manus-*.tmp

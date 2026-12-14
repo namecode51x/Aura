@@ -137,6 +137,31 @@ class OAuthTests(unittest.TestCase):
         self.assertEqual(post.call_args.kwargs["data"]["grant_type"], "refresh_token")
         self.assertNotIn("client_secret", post.call_args.kwargs["data"])
 
+    def test_microsoft_calendar_refresh_uses_public_client_form_without_secret(self):
+        response = mock.Mock(ok=True)
+        response.json.return_value = {
+            "access_token": "fresh-access", "refresh_token": "rotated-refresh",
+            "expires_in": 3600,
+        }
+        with mock.patch.object(
+                integration_oauth.requests, "post",
+                return_value=response) as post:
+            tokens = integration_oauth.refresh_access_token(
+                "microsoft_calendar", "public-client-id", "", "refresh")
+
+        self.assertEqual(tokens["access_token"], "fresh-access")
+        self.assertEqual(tokens["refresh_token"], "rotated-refresh")
+        self.assertEqual(post.call_args.args[0],
+                         integration_oauth.MICROSOFT_TOKEN_URL)
+        self.assertEqual(post.call_args.kwargs["data"]["client_id"],
+                         "public-client-id")
+        self.assertEqual(
+            post.call_args.kwargs["data"]["scope"],
+            "offline_access Calendars.Read")
+        self.assertNotIn("auth", post.call_args.kwargs)
+        self.assertNotIn(
+            "client_secret", post.call_args.kwargs["data"])
+
 
 if __name__ == "__main__":
     unittest.main()

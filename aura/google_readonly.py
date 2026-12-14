@@ -19,6 +19,7 @@ from aura.integrations import IntegrationError
 GOOGLE_API = "https://www.googleapis.com"
 REQUEST_TIMEOUT = 12
 MAX_EVENTS = 8
+MAX_PLANNER_EVENTS = 100
 MAX_EMAILS = 8
 
 
@@ -108,32 +109,49 @@ class GoogleReadOnlyClient:
 
     def upcoming_events(self, *, start: datetime, end: datetime,
                         limit: int = MAX_EVENTS) -> list[dict[str, str]]:
-        limit = max(1, min(int(limit), MAX_EVENTS))
-        data = _api_json(
-            self.session, "Google Calendar",
-            f"{GOOGLE_API}/calendar/v3/calendars/primary/events",
-            params={
-                "timeMin": start.astimezone(timezone.utc).isoformat(),
-                "timeMax": end.astimezone(timezone.utc).isoformat(),
-                "singleEvents": "true", "orderBy": "startTime",
-                "maxResults": limit,
-                # Explicit allowlist excludes descriptions, guests and links.
-                "fields": "items(summary,start,end,status)"})
-        items = data.get("items")
+        limit = max(1, min(int(limit), MAX_PLANNER_EVENTS))
+        paginated = limit > MAX_EVENTS
+        params = {
+            "timeMin": start.astimezone(timezone.utc).isoformat(),
+            "timeMax": end.astimezone(timezone.utc).isoformat(),
+            "singleEvents": "true", "orderBy": "startTime",
+            "maxResults": limit,
+            # Explicit allowlist excludes descriptions, guests and links.
+            "fields": ("nextPageToken,items(summary,start,end,status)"
+                       if paginated else "items(summary,start,end,status)"),
+        }
         result: list[dict[str, str]] = []
-        for item in items if isinstance(items, list) else []:
-            if not isinstance(item, dict) or item.get("status") == "cancelled":
-                continue
-            event_start = item.get("start")
-            event_end = item.get("end")
-            if not isinstance(event_start, dict) or not isinstance(event_end, dict):
-                continue
-            result.append({
-                "title": str(item.get("summary") or "Evento sin título")[:240],
-                "start": str(event_start.get("dateTime") or event_start.get("date") or ""),
-                "end": str(event_end.get("dateTime") or event_end.get("date") or ""),
-            })
-        return result
+        seen_tokens: set[str] = set()
+        while len(result) < limit:
+            data = _api_json(
+                self.session, "Google Calendar",
+                f"{GOOGLE_API}/calendar/v3/calendars/primary/events",
+                params=params)
+            items = data.get("items")
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict) or item.get("status") == "cancelled":
+                    continue
+                event_start = item.get("start")
+                event_end = item.get("end")
+                if not isinstance(event_start, dict) \
+                        or not isinstance(event_end, dict):
+                    continue
+                result.append({
+                    "title": str(item.get("summary") or "Evento sin título")[:240],
+                    "start": str(event_start.get("dateTime")
+                                 or event_start.get("date") or ""),
+                    "end": str(event_end.get("dateTime")
+                               or event_end.get("date") or ""),
+                })
+                if len(result) >= limit:
+                    break
+            token = data.get("nextPageToken") if paginated else None
+            if not isinstance(token, str) or not token \
+                    or token in seen_tokens or len(result) >= limit:
+                break
+            seen_tokens.add(token)
+            params["pageToken"] = token
+        return result[:limit]
 
 
 def fetch_personal_briefing(secret_store, integration_settings: dict[str, Any],
@@ -168,3 +186,30 @@ def fetch_personal_briefing(secret_store, integration_settings: dict[str, Any],
             result["errors"].append(str(exc) if isinstance(exc, IntegrationError)
                                    else "Gmail: vuelve a conectar la cuenta.")
     return result
+
+
+def fetch_calendar_events(secret_store, *, now: datetime | None = None,
+                          timezone_name: str = "America/Santiago"
+                          ) -> list[dict[str, str]]:
+    """Fetch only Calendar titles/times for the planner's target workday."""
+    from aura.day_planner import target_date
+    from aura.integration_oauth import refresh_if_expiring
+
+    zone = get_zone(timezone_name)
+    local_now = now or datetime.now(zone)
+    if local_now.tzinfo is None:
+        local_now = local_now.replace(tzinfo=zone)
+    else:
+        local_now = local_now.astimezone(zone)
+    target_day = target_date(local_now, timezone_name)
+    day_start = datetime.combine(target_day, datetime.min.time(), tzinfo=zone)
+    day_end = day_start + timedelta(days=1)
+    start = max(local_now, day_start) if target_day == local_now.date() \
+        else day_start
+
+    token = refresh_if_expiring("google_calendar", secret_store)
+    if not token:
+        raise IntegrationError(
+            "Google Calendar: falta una autorización de solo lectura.")
+    return GoogleReadOnlyClient(token).upcoming_events(
+        start=start, end=day_end, limit=MAX_PLANNER_EVENTS)

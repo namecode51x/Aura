@@ -9,11 +9,13 @@ máquina, se dice explícitamente.
 
 ## 1. Qué es Aura
 
-Aura es un asistente de escritorio para Windows, en español, que vive en una
-barra flotante (PySide6/Qt), un icono de bandeja y un atajo de teclado. Habla
-por voz (edge-tts / SAPI / Piper), escucha por micrófono (Groq Whisper o
-reconocimiento local), guarda tareas y memoria en SQLite y usa un modelo de
-lenguaje (Groq u OpenRouter) como cerebro.
+Aura es un asistente de escritorio para Windows, en español. La interfaz activa
+de escritorio es Electron/React/TypeScript, con ventana, bandeja y atajo global;
+Electron inicia `desktop/electron/main/aura-controller-worker.py`, que reutiliza
+el controlador Python y los módulos de dominio. El repositorio también conserva
+una ruta Python/Qt para ejecución heredada y pruebas. Aura habla por voz
+(edge-tts / SAPI / Piper), escucha por micrófono (Groq Whisper o reconocimiento
+local), y guarda tareas y memoria en SQLite.
 
 Aura es **un solo sistema**. No hay un segundo framework de agentes, ni un
 registro paralelo de herramientas, ni una extensión Rust. Las ideas que se
@@ -24,33 +26,37 @@ tomaron de OpenJarvis se reimplementaron como módulos y skills propios.
 ## 2. Arquitectura
 
 ```
-run_aura.py
-└── aura/app.py            controlador: arranque, voz, atajos, bandeja, comandos
-    ├── aura/qbar.py       barra flotante nativa (Qt), foco y guard de clic
-    ├── aura/window.py     puente UI no web para el controlador
-    ├── aura/brain.py      prompt, personalidad, memoria de conversación
-    ├── aura/llm.py        cliente Groq/OpenRouter (chat, streaming, tools)
-    ├── aura/secrets.py    claves en el Credential Manager de Windows
-    ├── aura/router.py     comandos rápidos deterministas (apps, tareas, música...)
-    ├── aura/agent.py      bucle de agente acotado (function calling)
-    ├── aura/skill_registry.py  manifiestos, esquemas, riesgos, executor
-    ├── aura/skills/       skills nativas (una carpeta, manifiesto + código)
-    ├── aura/research.py   investigación profunda con citas verificadas
-    ├── aura/websearch.py  HTTP con SSRF, búsqueda y lectura de páginas
-    ├── aura/knowledge.py  índice local SQLite FTS5 de carpetas aprobadas
-    ├── aura/context_snapshot.py sensores locales inyectables y filtro privado
-    ├── aura/skill_runtime.py  puente a tareas/notas/Notion reales
-    ├── aura/integrations.py  Notion, TickTick y sincronización
-    ├── aura/tasks.py / memory.py / db.py  datos locales y presencia persistente
-    ├── aura/presence.py  estados ACTIVA/ATENTA/DESCANSO/AUSENTE-TRABAJANDO
-    ├── aura/narration.py / events.py / proactive.py  narración y proactividad
-    ├── aura/work_queue.py  cola SQLite acotada para trabajo en ausencia
-    └── aura/tts.py / stt.py / audio.py  voz
+desktop/electron/main/index.ts   ventana Electron, preferencias, bandeja y procesos
+└── desktop/electron/main/aura-controller-worker.py
+    └── aura/app.py              controlador: tareas, voz, eventos y comandos
+        ├── aura/router.py       comandos rápidos deterministas
+        ├── aura/reminders.py    recordatorios SQLite y un solo timer
+        ├── aura/window.py       contrato de ventana reutilizado por el worker
+        ├── aura/brain.py        prompt, personalidad y memoria de conversación
+        ├── aura/llm.py          cliente Groq/OpenRouter
+        ├── aura/secrets.py      secretos en Credential Manager
+        ├── aura/agent.py        bucle acotado de skills registradas
+        ├── aura/skill_registry.py manifiestos, esquemas, riesgos y executor
+        ├── aura/skills/         skills nativas
+        ├── aura/research.py     investigación con citas verificadas
+        ├── aura/websearch.py    búsqueda/lectura con controles SSRF
+        ├── aura/knowledge.py    índice local SQLite FTS5
+        ├── aura/context_snapshot.py contexto local y filtro privado
+        ├── aura/integrations.py Notion, TickTick y sincronización
+        ├── aura/tasks.py / memory.py / db.py  datos SQLite
+        ├── aura/presence.py     estados de presencia
+        ├── aura/narration.py / events.py / proactive.py
+        ├── aura/work_queue.py   cola SQLite de trabajo explícito
+        └── aura/tts.py / stt.py / audio.py  voz
 ```
 
-Todo lo pesado (Qt, micrófono, red, integraciones) se importa de forma
-perezosa. El arranque en reposo no abre el índice de conocimiento, ni el
-cliente HTTP, ni las integraciones.
+`run_aura.py` y `aura/qbar.py` permanecen como ruta Python/Qt heredada; no son
+la interfaz de escritorio Electron descrita en `desktop/README.md`.
+
+El worker activo no levanta el servidor web de la ruta heredada. El controlador
+reutiliza los módulos de dominio, y los recordatorios usan un único temporizador
+para el siguiente evento; las pruebas de la fase se ejecutan con bases SQLite
+temporales, no con la base de usuario.
 
 ---
 
@@ -84,6 +90,11 @@ principio de la frase. El **modo Jarvis** (persona formal de mayordomo,
 | `aprueba trabajo <número>` | inicia la confirmación normal, solo por escrito |
 | `cancela trabajo <número>` / `para todo` | cancela un trabajo o activa el freno global persistente |
 | `reanuda cola` | quita el freno mientras Aura sigue ausente |
+| `recuérdame <algo> a las <hora>` | crea un recordatorio persistente, independiente de proactividad |
+| `mis recordatorios` / `pospón 10 minutos` / `hecho` | lista, pospone o atiende un recordatorio |
+| `cancela el recordatorio <número>` | cancela el recordatorio numerado |
+| `zona horaria` | muestra la zona de Windows y la configurada en Aura |
+| `cambia la zona horaria de Aura a <zona IANA>` | prepara el cambio, que requiere confirmación escrita |
 | `ayuda` | lista de comandos |
 
 Las acciones que conceden permisos o tocan el índice exigen una **frase escrita
@@ -112,29 +123,17 @@ bloqueo o inactividad. Al regresar se informa el historial real de la cola
 Verificación focalizada: `test_presence.py` + `test_tts.py`, **23 passed y 5
 subtests**; `test_mediasess.py` + `test_media.py`, **35 passed**; `test_qbar.py`,
 **53 passed**. Las pruebas nuevas confirman que importar la app no carga WinRT
-y renderizar la sombra no importa NumPy. La suite completa dio **1405 passed,
-1 skipped y 184 subtests**. La corrida registró cuatro warnings no fatales:
-uno de hilo en una prueba MCP, dos deprecaciones de Python y el aviso del
-caché pytest.
+y renderizar la sombra no importa NumPy. Los totales globales vigentes se dan en
+la sección 10 y reemplazan los de corridas anteriores.
 
-Medición aislada en Windows, con muestras de 15 s después de 10 s de
-calentamiento (overlay, voz en espera y proactividad desactivados; ACTIVA y
-DESCANSO se midieron con 35 s de calentamiento para incluir el recorte de
-working set):
-ACTIVA **85.4 MB RSS / 52.4 MB privada / 0.1 % CPU**; DESCANSO
-**85.6 MB / 51.5 MB / 0 %**. WinRT multimedia ahora se importa al primer uso:
-en una medición de proceso aislado, importar `aura.app` pasó de
-**50.5/42.4 MB RSS/privada** a **36.4/29.9 MB**, sin cargar `winsdk`.
-El render de la sombra usa Pillow en vez de NumPy; no carga ni mapea OpenBLAS.
-Las dos optimizaciones bajaron DESCANSO **26.0 MB RSS / 23.4 MB privada**
-frente a la medición de 111.6/74.9 MB. Aun así, el objetivo histórico de
-**≈42 MB** no se alcanza: DESCANSO permanece **43.6 MB RSS por encima**.
-
-Con `-SpeakBeforeRest`, SAPI se liberó realmente: **112.5 MB RSS / 64.8 MB
-privada** con el motor, y **100.5 / 63.7 MB** después de DESCANSO (caída RSS de
-**12.0 MB**). Los tests focalizados verifican también el descarte de un
-motor/modelo falso de 4 MB. Kokoro, wake word y una ejecución real de trabajo autónomo no se verificaron
-en vivo.
+Medición final aislada para esta entrega: el script `scripts\measure_idle.ps1`
+se ejecutó con `-ExpectedState DESCANSO`, `-Seconds 15` y
+`-WarmupSeconds 15`, con proactividad y overlay desactivados y almacenamiento
+SQLite temporal. Una muestra de 15,1 s dio
+**117,3 MB RSS / 72,6 MB privados / 0 % CPU**. El medidor ejecuta el controlador
+Python bajo su harness, no el worker de la interfaz Electron. No había medición
+base disponible, no se repitió y no se hace una comparación. La métrica tampoco
+verifica notificaciones nativas.
 
 ### 3.2 Contexto local y privacidad de pantalla — Fase 2
 
@@ -170,11 +169,11 @@ llamada y sin micrófono en uso; SMTC no reportó sesión de música. El título
 se imprimió ni guardó. No se verificó aquí el envío de una captura a un
 proveedor real ni la precisión del sensor de micrófono durante una llamada.
 
-La suite completa no terminó: dos corridas se cerraron con una excepción
+Historial de pruebas: dos corridas anteriores se cerraron con una excepción
 nativa de Windows (`access violation`) en `mediasess._grab`, durante el test
-existente `test_spotify_connect`. Excluyendo ese módulo, la suite dio **1378
-passed, 1 skipped y 179 subtests**. Por tanto, la suite completa no se declara
-en verde en esta etapa.
+existente `test_spotify_connect`. Excluyendo ese módulo, esas corridas dieron
+**1378 passed, 1 skipped y 179 subtests**. Este resultado quedó superado por la
+suite completa vigente de la sección 10: **1711 passed, 2 skipped y 287 subtests**.
 
 ### 3.3 Proactividad segura — Fase 3
 
@@ -274,8 +273,8 @@ límites, veracidad, estado real y ausencia de TTS fuera de presencia; no se
 probó voz física ni notificaciones de Windows en vivo. En la verificación de
 Fase 4, los tests focalizados dieron **84 passed y 9 subtests**; la suite
 completa dio **1438 passed, 1 skipped y 184 subtests**, con dos avisos de
-deprecación (`aifc`, `audioop`). La última suite está reportada en la sección
-3.5.
+deprecación (`aifc`, `audioop`). La suite global vigente está reportada en la
+sección 10.
 
 La medición de reposo de 10 s (tras 10 s de calentamiento; overlay, voz en
 espera y proactividad apagados) dio:
@@ -377,11 +376,13 @@ hostil como dato no confiable, límite de voz, corte por timestamp de ausencia,
 prioridad de confirmaciones y el paso ATENTA → DESCANSO: **50 passed y 13
 subtests**.
 
-La suite completa terminó con **1462 passed, 1 skipped, 1 failed y 192
-subtests**, por lo que no queda declarada verde: falló el test preexistente
+En una corrida histórica completa de esta etapa hubo **1462 passed, 1 skipped,
+1 failed y 192 subtests**: falló el test preexistente
 `tests/test_piper_provider.py::SanitizeConfigTests::test_old_enum_string_gets_fixed_with_backup`,
 que no pertenece a esta fase ni fue modificado. Hubo un warning de
 deprecación (`aifc`) y dos warnings del caché de pytest en uso concurrente.
+Este resultado histórico quedó superado por la suite global vigente de la
+sección 10: **1711 passed, 2 skipped y 287 subtests**.
 
 Medición aislada con `scripts\measure_idle.ps1` (35 s de calentamiento,
 15 s de muestra; cola sin trabajos activos):
@@ -619,7 +620,10 @@ carpetas.
   **En esta máquina no hay ninguna cuenta conectada**, así que ese camino solo
   está probado con dobles. Cuando no hay conexión, la skill lo dice: «solo en
   Aura».
-- **Gmail**: no implementado (F7 pendiente).
+- **Gmail**: lectura de metadatos implementada con OAuth (`gmail.metadata`),
+  sin cuerpos de correo; requiere credenciales y una cuenta autorizada. El
+  flujo está cubierto con pruebas simuladas, pero no se validó con una cuenta
+  real en esta máquina.
 - **Spotify**: apertura y control por URI/UI Automation, opcional.
 
 ---
@@ -640,8 +644,9 @@ carpetas.
 
 Probado de verdad:
 
-- Suite completa de tests (ver README para el número exacto de la última
-  corrida), con y sin claves en el entorno.
+- Suite completa: `python -m pytest tests -q` — **1711 passed, 2 skipped y 287
+  subtests** en Python 3.15; una advertencia deprecada de `aifc` en
+  `speech_recognition`.
 - Bucle de agente con topes y parada honesta; formato de function calling con
   Groq.
 - `deep_research` con fuentes leídas y citas verificadas; página con
@@ -655,21 +660,53 @@ No probado en esta máquina (requiere tu cuenta o tu interfaz):
 
 - Notion y TickTick reales (no hay cuentas conectadas).
 - La app con ventana visible y bandeja (los tests de Qt corren offscreen).
-- Gmail.
+- Gmail con una cuenta real (la implementación de metadatos está probada con
+  dobles, pero no hay una cuenta conectada en esta máquina).
 - Instalación desde cero con el instalador.
+
+### Entrega de Fase 1: recordatorios explícitos y zona horaria
+
+Los recordatorios con hora solicitados por el usuario se persisten en SQLite y
+no están subordinados a `proactive.enabled`, a la presencia, a las cuotas o a
+`calla`. Los comandos `mis recordatorios`, `pospón 10 minutos`, `hecho` y
+`cancela el recordatorio N` se enrutan por el mismo controlador para texto y voz.
+Fullscreen, llamadas, micrófono activo, sesión bloqueada, horas silenciosas o voz
+silenciada desvían la entrega a una notificación de Windows configurada sin
+sonido; la confirmación positiva solo se registra cuando Electron informa que la
+notificación se mostró. Fallos conservan el registro pendiente. El scheduler
+recupera vencidos al arrancar y al volver de suspensión, sin duplicar los ya
+confirmados.
+
+**Quién avisa los recordatorios** en Ajustes ofrece el comportamiento heredado,
+Aura o TickTick. La zona de Windows se muestra junto a la de Aura y un cambio
+requiere frase escrita exacta; la zona de Aura y las fechas existentes no cambian
+antes de aprobarlo. Después se conserva cada instante UTC, se recalcula la
+representación local de tareas y recordatorios y no se envían cambios de
+vencimiento a TickTick.
+
+La prueba de cambio de zona usa una DB temporal; las migraciones se prueban en
+DB temporal y no se abrió la aplicación modificada contra la base real. Las
+pruebas de mocks y el build no verifican la notificación nativa en Windows, la
+ausencia real de sonido, una suspensión física ni una cuenta TickTick conectada.
+Las pruebas focalizadas registraron **57 passed y 2 subtests** en recordatorios
+e integraciones, y **135 passed y 120 subtests** en router/controlador. El build
+de Electron completó los gates de seguridad, TypeScript y Vite. La medición
+final descrita en la sección 3.1 es del harness Python aislado, no de Electron.
 
 ---
 
 ## 11. Cómo ejecutar
 
 ```powershell
-# Dependencias (Python 3.12)
-python -m pip install -r requirements.txt
+# Interfaz activa (desde desktop/; requiere dependencias ya preparadas)
+cd desktop
+npm run dev
 
-# Arrancar
+# Ruta Python/Qt heredada (desde la raíz; no es el panel Electron)
+cd ..
 python run_aura.py
 
-# Tests
+# Tests (desde la raíz del repositorio)
 python -m pytest tests -q
 ```
 
@@ -679,5 +716,5 @@ en el repositorio.
 
 ---
 
-*Documento actualizado el 31 de octubre de 2026. Describe el estado real del
+*Documento actualizado el 10 de diciembre de 2026. Describe el estado real del
 código; si una función no está listada como probada, no lo está.*

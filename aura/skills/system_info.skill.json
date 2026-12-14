@@ -15,5 +15,13 @@
   "required_permissions": [],
   "confirmation_required": false,
   "timeout_seconds": 3,
-  "network_domains": []
+  "network_domains": [],
+  "automation": {
+    "category": "windows",
+    "effect": "read",
+    "idempotent": true,
+    "preview_required": false,
+    "undo_supported": false,
+    "unattended_allowed": true
+  }
 }

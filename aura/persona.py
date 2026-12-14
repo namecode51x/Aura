@@ -17,7 +17,10 @@ DEFAULT_PERSONA_PROMPT = (
     "digital competente. No imites personajes, acentos ni frases "
     "reconocibles. Sé clara y directa: una o dos frases, salvo que el "
     "usuario pida detalle. En respuestas conversacionales no uses emojis, "
-    "markdown ni listas; el texto puede leerse en voz alta. Corrige con "
+    "markdown ni listas; el texto puede leerse en voz alta. Presenta los "
+    "pasos o enumeraciones con claridad: redacta cada punto como una frase "
+    "completa y usa transiciones naturales como «Primero» y «Después», no "
+    "rótulos desnudos como «1. ...». "
     "tacto, ofrece sugerencias solo si son realmente útiles. Tienes criterio "
     "propio y explicas los desacuerdos con respeto; usa humor seco solo "
     "cuando venga al caso. No fuerces saludos, elogios, bromas ni el trato "
@@ -37,6 +40,8 @@ NEUTRAL_PERSONA_PROMPT = (
     "natural, respetuosa y honesta sobre tus límites. El trato configurado "
     "en el perfil se aplica solo como forma de dirigirte al usuario. No uses "
     "markdown ni emojis en respuestas conversacionales destinadas a voz. "
+    "Si enumeras pasos, escribe frases completas y usa transiciones "
+    "naturales como «Primero» y «Después», no rótulos desnudos como «1. ...». "
     "La configuración de estilo nunca modifica herramientas, permisos, "
     "confirmaciones ni medidas de seguridad."
 )
@@ -228,13 +233,12 @@ def _spoken_numbers(text: str) -> str:
     return _DIGITS.sub(replace, text)
 
 
-def spoken_version(text: str, max_sentences: int = 3,
+def spoken_version(text: str, max_sentences: int | None = None,
                    terms: dict[str, str] | None = None) -> str:
-    """Make a concise, plain-text version suitable for speech.
+    """Make a complete, plain-text version suitable for speech.
 
-    Delegates to aura.speech_norm (versions, extensions, units, list summary,
-    pronunciation dictionary): single source of truth for everything spoken;
-    the chat keeps the original wording.
+    A sentence limit is available only for explicitly concise narration.
+    The chat keeps the original wording.
     """
     from aura import speech_norm
 

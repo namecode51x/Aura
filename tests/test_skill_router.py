@@ -1,6 +1,11 @@
 import unittest
 
-from aura.skill_router import match_stream_status, match_twitch_live_status, should_route_to_agent
+from aura.skill_router import (
+    match_stream_status,
+    match_twitch_live_status,
+    should_auto_research,
+    should_route_to_agent,
+)
 
 
 class SkillRouterTests(unittest.TestCase):
@@ -18,6 +23,42 @@ class SkillRouterTests(unittest.TestCase):
                      "Aura, cuéntame algo interesante"):
             with self.subTest(text=text):
                 self.assertFalse(should_route_to_agent(text))
+
+    def test_factual_questions_are_selected_for_evidence_research(self):
+        for text in (
+                "¿Qué es SQLite?",
+                "Explícame qué es SQLite",
+                "¿Cómo funciona la fotosíntesis?",
+                "¿Qué dice este video?",
+                "Investiga en YouTube sobre energía solar",
+                "Me gustaría que investigues en YouTube sobre energía solar",
+                "Resume este video"):
+            with self.subTest(text=text):
+                self.assertTrue(should_auto_research(text))
+
+    def test_explicit_internet_research_uses_the_evidence_path(self):
+        for text in (
+                "Investiga por internet sobre energía solar",
+                "¿Me puedes buscar en la web información sobre energía solar?",
+                "Busca en Google información sobre energía solar",
+                "Could you research this online?"):
+            with self.subTest(text=text):
+                self.assertTrue(should_auto_research(text))
+
+    def test_non_online_research_wording_does_not_trigger_web_lookup(self):
+        self.assertFalse(should_auto_research(
+            "Investiga la línea principal de este argumento"))
+
+    def test_personal_local_and_opinion_questions_stay_in_chat(self):
+        for text in (
+                "¿Cómo estás?",
+                "YouTube está instalado en mi PC.",
+                "¿Qué opinas de SQLite?",
+                "¿Qué tareas tengo mañana?",
+                "¿Qué recuerdas de mi proyecto?",
+                "¿Me ayudas a pensar ideas?"):
+            with self.subTest(text=text):
+                self.assertFalse(should_auto_research(text))
 
     def test_twitch_live_status_and_monitor_requests_route_to_skills(self):
         for text in (

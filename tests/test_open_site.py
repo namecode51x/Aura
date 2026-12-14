@@ -82,6 +82,18 @@ def test_router_sends_phraased_sites_to_open_site():
     assert command.intent == "open_site"
 
 
+def test_router_recognizes_common_named_page_phrasings():
+    cases = (
+        ("ábreme la página de wikipedia", "wikipedia"),
+        ("abre la página wikipedia", "wikipedia"),
+        ("abre wikipedia página", "wikipedia"),
+    )
+    for phrase, name in cases:
+        command = router.route(phrase)
+        assert command is not None, phrase
+        assert (command.intent, command.arg) == ("open_site", name)
+
+
 def test_router_sends_typed_domains_to_open_site():
     command = router.route("abre youtube.com")
     assert command.intent == "open_site"

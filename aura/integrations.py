@@ -7,6 +7,7 @@ import logging
 import re
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -15,7 +16,7 @@ from urllib.parse import quote
 import requests
 
 from aura.dates_es import get_zone
-from aura.tasks import norm
+from aura.tasks import Task, norm
 
 log = logging.getLogger("aura.integrations")
 
@@ -73,6 +74,7 @@ def notion_page_id_from_url(value: str) -> str | None:
 def notion_note_title(text: str, limit: int = 80) -> str:
     """Titulo corto y legible para una nota rapida (primera linea)."""
     first = (text or "").strip().splitlines()[0].strip() if text.strip() else ""
+    first = re.sub(r"^#{1,3}\s+", "", first)
     first = " ".join(first.split())
     if len(first) <= limit:
         return first
@@ -98,6 +100,63 @@ def _notion_text_chunks(text: str, size: int = 1800) -> list[str]:
     return [chunk for chunk in chunks if chunk]
 
 
+def _notion_note_blocks(text: str) -> list[dict[str, Any]]:
+    blocks: list[dict[str, Any]] = []
+    paragraph: list[str] = []
+
+    def add_block(block_type: str, value: str, **extra: Any) -> None:
+        content = {
+            "rich_text": [
+                {"type": "text", "text": {"content": chunk}}
+                for chunk in _notion_text_chunks(value)
+            ],
+            **extra,
+        }
+        blocks.append({
+            "object": "block",
+            "type": block_type,
+            block_type: content,
+        })
+
+    def flush_paragraph() -> None:
+        if paragraph:
+            add_block("paragraph", " ".join(paragraph))
+            paragraph.clear()
+
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            flush_paragraph()
+            continue
+        heading = re.match(r"^(#{1,3})\s+(.+)$", line)
+        if heading:
+            flush_paragraph()
+            add_block(f"heading_{len(heading.group(1))}", heading.group(2))
+            continue
+        checkbox = re.match(r"^[-*]\s+\[([ xX])\]\s+(.+)$", line)
+        if checkbox:
+            flush_paragraph()
+            add_block("to_do", checkbox.group(2),
+                      checked=checkbox.group(1).strip().lower() == "x")
+            continue
+        bullet = re.match(r"^[-*•]\s+(.+)$", line)
+        if bullet:
+            flush_paragraph()
+            add_block("bulleted_list_item", bullet.group(1))
+            continue
+        numbered = re.match(r"^\d+[.)]\s+(.+)$", line)
+        if numbered:
+            flush_paragraph()
+            add_block("numbered_list_item", numbered.group(1))
+            continue
+        paragraph.append(line)
+    flush_paragraph()
+    if len(blocks) > 100:
+        raise IntegrationError(
+            "Notion: la nota contiene demasiados bloques para crearla de una vez.")
+    return blocks
+
+
 @dataclass
 class RemoteTask:
     id: str
@@ -108,6 +167,21 @@ class RemoteTask:
     url: str = ""
     list_id: str = ""
     has_time: bool | None = None
+
+
+@dataclass(frozen=True)
+class NotionNoteCategory:
+    id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class NotionNotesDatabase:
+    data_source_id: str
+    title_property: str
+    category_property: str = ""
+    category_property_type: str = ""
+    categories: tuple[NotionNoteCategory, ...] = ()
 
 
 def _task_due(value: Any, timezone_name: str = "America/Santiago",
@@ -129,31 +203,54 @@ def _task_due(value: Any, timezone_name: str = "America/Santiago",
 
 
 def _request(session: requests.Session, service: str, method: str, url: str,
-             **kwargs: Any) -> dict[str, Any]:
-    try:
-        response = session.request(method, url, timeout=REQUEST_TIMEOUT,
-                                   **kwargs)
-    except requests.RequestException as exc:
-        raise IntegrationError(
-            f"{service}: fallo de red; revisa la conexion e intenta de nuevo."
-        ) from exc
-    if not response.ok:
-        if response.status_code in (401, 403):
+             *, retryable: bool = False, allow_list: bool = False,
+             **kwargs: Any) -> Any:
+    response = None
+    for attempt in range(4):
+        try:
+            response = session.request(
+                method, url, timeout=REQUEST_TIMEOUT, **kwargs)
+        except requests.RequestException as exc:
+            if retryable and attempt < 3:
+                time.sleep(min(0.5 * (2 ** attempt), 4.0))
+                continue
+            raise IntegrationError(
+                f"{service}: fallo de red; revisa la conexion e intenta de nuevo."
+            ) from exc
+        if response.ok:
+            break
+        status = response.status_code
+        if retryable and attempt < 3 and (
+                status == 429 or 500 <= status <= 599):
+            retry_after = getattr(response, "headers", {}).get("Retry-After")
+            try:
+                delay = float(retry_after) if retry_after is not None \
+                    else 0.5 * (2 ** attempt)
+            except (TypeError, ValueError):
+                delay = 0.5 * (2 ** attempt)
+            time.sleep(max(0.2, min(delay, 8.0)))
+            continue
+        if status in (401, 403):
             message = "credencial invalida o sin permisos."
-        elif response.status_code == 404:
+        elif status == 404:
             message = "recurso no encontrado o no compartido con la integracion."
-        elif response.status_code == 429:
+        elif status == 429:
             message = "limite de solicitudes; intenta mas tarde."
         else:
-            message = f"respuesta HTTP {response.status_code}."
+            message = f"respuesta HTTP {status}."
         raise IntegrationError(f"{service}: {message}")
+    if response is None:
+        raise IntegrationError(f"{service}: fallo de red; intenta de nuevo.")
+    if response.status_code == 204:
+        return {}
     try:
         data = response.json()
     except ValueError as exc:
         raise IntegrationError(
             f"{service}: respuesta inesperada del servicio."
         ) from exc
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) and not (
+            allow_list and isinstance(data, list)):
         raise IntegrationError(f"{service}: respuesta inesperada del servicio.")
     return data
 
@@ -173,8 +270,11 @@ class NotionAdapter:
         self.properties: dict[str, dict[str, Any]] = {}
 
     def _call(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        retryable = (
+            method in {"GET", "PATCH"}
+            or (method == "POST" and path.endswith("/query")))
         return _request(self.session, "Notion", method, NOTION_API + path,
-                        **kwargs)
+                        retryable=retryable, **kwargs)
 
     def validate(self) -> None:
         encoded_id = quote(self.data_source_id, safe="")
@@ -208,11 +308,11 @@ class NotionAdapter:
             for item in self.properties[status_name].get(status_type, {}).get(
                 "options", [])
         }
-        if not options.intersection({
-                "done", "complete", "completed", "hecho", "hecha",
-                "completada", "completado"}) or not options.intersection({
-                    "to-do", "todo", "pending", "not started",
-                    "in progress", "pendiente", "en progreso"}):
+        complete_options = options.intersection({
+            "done", "complete", "completed", "finished", "hecho", "hecha",
+            "completada", "completado", "closed", "cerrada", "cerrado",
+        })
+        if not complete_options or len(options) == len(complete_options):
             raise IntegrationError(
                 "Notion: Status debe tener una opcion pendiente y otra completada."
             )
@@ -263,6 +363,227 @@ class NotionAdapter:
             raise IntegrationError("Notion: no pude verificar la pagina actualizada.")
         return updated
 
+    def find_notes_database(self, root_page_id: str) -> NotionNotesDatabase:
+        page_id = notion_page_id_from_url(root_page_id)
+        if not page_id:
+            raise IntegrationError("Notion: la pagina de notas no es valida.")
+
+        pending = [(page_id, 0)]
+        visited: set[str] = set()
+        database_ids: list[str] = []
+        scanned = 0
+        while pending and scanned < 1000:
+            block_id, depth = pending.pop()
+            if block_id in visited or depth > 4:
+                continue
+            visited.add(block_id)
+            cursor = None
+            while scanned < 1000:
+                params: dict[str, Any] = {"page_size": 100}
+                if cursor:
+                    params["start_cursor"] = cursor
+                data = self._call(
+                    "GET",
+                    f"/blocks/{quote(block_id, safe='')}/children",
+                    params=params)
+                for block in data.get("results") or []:
+                    if not isinstance(block, dict):
+                        continue
+                    scanned += 1
+                    block_type = str(block.get("type") or "")
+                    child_id = str(block.get("id") or "")
+                    if block_type == "child_database" and child_id:
+                        database_ids.append(child_id)
+                    elif (child_id and block.get("has_children")
+                          and depth < 4):
+                        pending.append((child_id, depth + 1))
+                if not data.get("has_more"):
+                    break
+                cursor = data.get("next_cursor")
+                if not cursor:
+                    raise IntegrationError(
+                        "Notion: cursor invalido al buscar la base de notas.")
+
+        candidates: list[tuple[str, str, dict[str, Any], str, str]] = []
+        for database_id in dict.fromkeys(database_ids):
+            database = self._call(
+                "GET", f"/databases/{quote(database_id, safe='')}")
+            sources = database.get("data_sources") or []
+            if not sources:
+                continue
+            for source in sources:
+                source_id = str(source.get("id") or "")
+                if not source_id:
+                    continue
+                source_data = self._call(
+                    "GET", f"/data_sources/{quote(source_id, safe='')}")
+                properties = source_data.get("properties") or {}
+                title_property = next(
+                    (name for name, prop in properties.items()
+                     if isinstance(prop, dict) and prop.get("type") == "title"),
+                    "")
+                category_property = next(
+                    ((name, prop) for name, prop in properties.items()
+                     if isinstance(prop, dict)
+                     and prop.get("type") in {
+                         "relation", "select", "multi_select"}
+                     and ("categor" in _notion_name_key(name)
+                          or "category" in _notion_name_key(name))),
+                    ("", {}),
+                )
+                if title_property:
+                    candidates.append((
+                        source_id,
+                        _notion_plain_text(source_data.get("title")),
+                        properties,
+                        title_property,
+                        category_property[0],
+                    ))
+
+        named = [candidate for candidate in candidates
+                 if _notion_name_key(candidate[1]) in {"notas", "notes"}]
+        if len(named) == 1:
+            selected = named[0]
+        elif len(named) > 1:
+            raise IntegrationError(
+                "Notion: encontre varias bases llamadas Notas; "
+                "deja una sola en la pagina configurada.")
+        elif len(candidates) == 1:
+            selected = candidates[0]
+        elif not candidates:
+            raise IntegrationError(
+                "Notion: no encontre una base de notas con propiedad "
+                "de titulo dentro de la pagina configurada.")
+        else:
+            raise IntegrationError(
+                "Notion: encontre varias bases de notas; deja una sola en "
+                "la pagina configurada.")
+
+        source_id, _name, properties, title_property, category_property = selected
+        category_schema = properties.get(category_property) or {}
+        category_type = str(category_schema.get("type") or "")
+        categories: list[NotionNoteCategory] = []
+        if category_type == "relation":
+            relation = category_schema.get("relation") or {}
+            category_source_id = str(relation.get("data_source_id") or "")
+            if not category_source_id and relation.get("database_id"):
+                category_database = self._call(
+                    "GET",
+                    f"/databases/{quote(str(relation['database_id']), safe='')}")
+                sources = category_database.get("data_sources") or []
+                if len(sources) == 1:
+                    category_source_id = str(sources[0].get("id") or "")
+            if not category_source_id:
+                raise IntegrationError(
+                    "Notion: no pude identificar la base de datos de categorias.")
+            category_data = self._call(
+                "GET",
+                f"/data_sources/{quote(category_source_id, safe='')}")
+            category_title = next(
+                (name for name, prop in
+                 (category_data.get("properties") or {}).items()
+                 if isinstance(prop, dict) and prop.get("type") == "title"),
+                "")
+            if not category_title:
+                raise IntegrationError(
+                    "Notion: la base de categorias no tiene una propiedad de titulo.")
+            cursor = None
+            while True:
+                payload: dict[str, Any] = {"page_size": 100}
+                if cursor:
+                    payload["start_cursor"] = cursor
+                page = self._call(
+                    "POST",
+                    f"/data_sources/{quote(category_source_id, safe='')}/query",
+                    json=payload)
+                for item in page.get("results") or []:
+                    if (not isinstance(item, dict) or item.get("archived")
+                            or item.get("in_trash")):
+                        continue
+                    category_id = str(item.get("id") or "")
+                    title = (item.get("properties") or {}).get(
+                        category_title) or {}
+                    name = _notion_plain_text(title.get("title"))
+                    if category_id and name:
+                        categories.append(NotionNoteCategory(category_id, name))
+                if not page.get("has_more"):
+                    break
+                cursor = page.get("next_cursor")
+                if not cursor:
+                    raise IntegrationError(
+                        "Notion: cursor invalido al leer las categorias.")
+        elif category_type in {"select", "multi_select"}:
+            options = category_schema.get(category_type, {}).get("options", [])
+            categories = [
+                NotionNoteCategory(
+                    str(option.get("id") or ""),
+                    str(option.get("name") or "").strip())
+                for option in options
+                if isinstance(option, dict) and option.get("name")
+            ]
+        elif category_type:
+            raise IntegrationError(
+                "Notion: la propiedad Categoria debe ser relacion o seleccion.")
+
+        return NotionNotesDatabase(
+            data_source_id=source_id,
+            title_property=title_property,
+            category_property=category_property,
+            category_property_type=category_type,
+            categories=tuple(categories),
+        )
+
+    def create_database_note(
+        self,
+        database: NotionNotesDatabase,
+        text: str,
+        category: NotionNoteCategory | None = None,
+    ) -> dict[str, str]:
+        if category is not None and category not in database.categories:
+            raise IntegrationError(
+                "Notion: la categoria elegida no pertenece a la base de notas.")
+        body = (text or "").strip()
+        title = notion_note_title(body)
+        if not title:
+            raise IntegrationError("Notion: la nota esta vacia.")
+        lines = body.splitlines()
+        remaining = "\n".join(lines[1:]).strip() if lines else ""
+        payload: dict[str, Any] = {
+            "parent": {"data_source_id": database.data_source_id},
+            "properties": {
+                database.title_property: {
+                    "title": [{
+                        "type": "text",
+                        "text": {"content": title[:2000]},
+                    }]
+                },
+            },
+        }
+        if category is not None:
+            if not database.category_property:
+                raise IntegrationError(
+                    "Notion: la base no admite categorias para esta nota.")
+            if database.category_property_type == "relation":
+                category_value = {"relation": [{"id": category.id}]}
+            elif database.category_property_type == "select":
+                category_value = {"select": {"name": category.name}}
+            elif database.category_property_type == "multi_select":
+                category_value = {
+                    "multi_select": [{"name": category.name}],
+                }
+            else:
+                raise IntegrationError(
+                    "Notion: tipo de categoria no compatible.")
+            payload["properties"][database.category_property] = category_value
+        children = _notion_note_blocks(remaining)
+        if children:
+            payload["children"] = children
+        data = self._call("POST", "/pages", json=payload)
+        page_id = str(data.get("id") or "")
+        if notion_page_id_from_url(page_id) is None:
+            raise IntegrationError("Notion: no pude verificar la nota creada.")
+        return {"id": page_id, "url": str(data.get("url") or "")}
+
     def create_note(self, parent_page_id: str, text: str) -> dict[str, str]:
         """Crea una pagina-nota hija de una pagina compartida.
 
@@ -279,19 +600,9 @@ class NotionAdapter:
         title = notion_note_title(body)
         if not title:
             raise IntegrationError("Notion: la nota esta vacia.")
-        children = []
-        remaining = body
-        if body.startswith(title.rstrip("…")):
-            remaining = body[len(title.rstrip("…")):].strip()
-        for chunk in _notion_text_chunks(remaining):
-            children.append({
-                "object": "block",
-                "type": "paragraph",
-                "paragraph": {
-                    "rich_text": [{"type": "text",
-                                    "text": {"content": chunk}}]
-                },
-            })
+        lines = body.splitlines()
+        remaining = "\n".join(lines[1:]).strip() if lines else ""
+        children = _notion_note_blocks(remaining)
         payload: dict[str, Any] = {
             "parent": {"type": "page_id", "page_id": parent},
             "properties": {
@@ -349,18 +660,12 @@ class NotionAdapter:
             status_value = ((status_prop.get("status")
                              or status_prop.get("select") or {}).get("name")
                             or "")
-        complete = status_value.casefold() in {
+        complete = status_value.strip().casefold() in {
             "done", "complete", "completed", "finished", "hecha", "hecho",
-            "completada", "completado",
+            "completada", "completado", "closed", "cerrada", "cerrado",
         }
-        pending = status_value.casefold() in {
-            "to-do", "todo", "pending", "not started", "in progress",
-            "pendiente", "en progreso",
-        }
-        if not complete and not pending:
-            raise IntegrationError(
-                "Notion: una tarea no tiene un estado pendiente/completado "
-                "reconocido.")
+        # Aura only stores pending/completed; custom workflow states stay open
+        # unless Notion explicitly marks them as complete.
         return RemoteTask(
             id=str(page.get("id") or ""),
             title=title,
@@ -391,16 +696,47 @@ class NotionAdapter:
                 name for name, prop in self.properties.items()
                 if name.casefold() in ("status", "estado")
                 and prop.get("type") == status_type)
-            options = self.properties[status_name].get(status_type, {}).get(
-                "options", [])
-            aliases = ({"done", "completed", "complete", "hecho", "hecha"}
-                       if task.status == "completed"
-                       else {"to-do", "todo", "pending", "not started",
-                             "in progress",
-                             "pendiente", "en progreso"})
-            option = next((item.get("name") for item in options
-                           if str(item.get("name", "")).casefold() in aliases),
-                          None)
+            status_schema = self.properties[status_name].get(status_type, {})
+            options = status_schema.get("options", [])
+            aliases = (
+                {"done", "completed", "complete", "hecho", "hecha",
+                 "completada", "completado", "closed", "cerrado",
+                 "finished"}
+                if task.status == "completed"
+                else {"to-do", "todo", "pending", "not started",
+                      "in progress", "pendiente", "en progreso",
+                      "blocked", "waiting", "on hold", "paused", "active",
+                      "open", "backlog"})
+            option = next(
+                (item.get("name") for item in options
+                 if str(item.get("name", "")).casefold() in aliases), None)
+            if option is None and status_type == "status":
+                groups = status_schema.get("groups", [])
+                desired_group_terms = (
+                    {"complete", "completed", "done"}
+                    if task.status == "completed"
+                    else {"to-do", "todo", "in progress"})
+                group_option_ids = {
+                    str(option_id)
+                    for group in groups
+                    if str(group.get("name", "")).casefold()
+                    in desired_group_terms
+                    for option_id in group.get("option_ids", [])
+                }
+                option = next(
+                    (item.get("name") for item in options
+                     if str(item.get("id", "")) in group_option_ids), None)
+            if option is None and task.status != "completed":
+                completed_aliases = {
+                    "done", "completed", "complete", "hecho", "hecha",
+                    "completada", "completado", "closed", "cerrado",
+                    "finished", "cancelled", "canceled", "archived"}
+                remaining = [
+                    item.get("name") for item in options
+                    if str(item.get("name", "")).casefold()
+                    not in completed_aliases]
+                if len(remaining) == 1:
+                    option = remaining[0]
             if option:
                 props[status_name] = {status_type: {"name": option}}
             else:
@@ -434,9 +770,15 @@ class NotionAdapter:
 class TickTickAdapter:
     def __init__(self, token: str, project_id: str = "",
                  session: requests.Session | None = None,
-                 timezone_name: str = "America/Santiago") -> None:
+                 timezone_name: str = "America/Santiago",
+                 reminder_notifier: str = "existing") -> None:
         self.project_id = project_id.strip()
         self.timezone_name = timezone_name
+        self.reminder_notifier = (
+            reminder_notifier if reminder_notifier in {
+                "existing", "aura", "ticktick"} else "existing")
+        self.inaccessible_project_ids: set[str] = set()
+        self.list_warnings: list[str] = []
         self.session = session or requests.Session()
         self.session.headers.update({
             "Authorization": f"Bearer {token}",
@@ -444,27 +786,16 @@ class TickTickAdapter:
         })
 
     def _call(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        retryable = (
+            method == "GET"
+            or (method == "POST" and path.startswith("/task/")))
         return _request(self.session, "TickTick", method,
-                        TICKTICK_API + path, **kwargs)
+                        TICKTICK_API + path, retryable=retryable, **kwargs)
 
     def projects(self) -> list[dict[str, Any]]:
-        try:
-            response = self.session.get(
-                TICKTICK_API + "/project", timeout=REQUEST_TIMEOUT)
-        except requests.RequestException as exc:
-            raise IntegrationError(
-                "TickTick: fallo de red; revisa la conexion e intenta de nuevo."
-            ) from exc
-        if not response.ok:
-            if response.status_code in (401, 403):
-                raise IntegrationError("TickTick: credencial invalida o sin permisos.")
-            raise IntegrationError(f"TickTick: respuesta HTTP {response.status_code}.")
-        try:
-            projects = response.json()
-        except ValueError as exc:
-            raise IntegrationError(
-                "TickTick: respuesta inesperada del servicio."
-            ) from exc
+        projects = _request(
+            self.session, "TickTick", "GET", TICKTICK_API + "/project",
+            retryable=True, allow_list=True)
         if not isinstance(projects, list):
             raise IntegrationError("TickTick: respuesta inesperada del servicio.")
         return projects
@@ -481,23 +812,46 @@ class TickTickAdapter:
         self.project_id = str(project["id"])
         return self.project_id
 
+    def _task_project_ids(self) -> list[str]:
+        """Todas las listas de tareas, empezando por la Bandeja (Inbox).
+
+        TickTick expone la Bandeja como el proyecto literal ``inbox`` y no
+        la incluye en ``/project``. Si el servicio no la expone, se omite
+        sin romper la sincronizacion del resto de listas.
+        """
+        ids: list[str] = ["inbox"]
+        for project in self.projects():
+            if not isinstance(project, dict) or not project.get("id"):
+                continue
+            if str(project.get("kind") or "TASK").upper() != "TASK":
+                continue
+            project_id = str(project["id"])
+            if project_id not in ids:
+                ids.append(project_id)
+        return ids
+
     def validate(self) -> None:
         projects = self.projects()
-        if self.project_id and not any(
-                str(project.get("id")) == self.project_id
-                for project in projects):
+        if self.project_id:
+            if not any(str(project.get("id")) == self.project_id
+                       for project in projects):
+                raise IntegrationError(
+                    "TickTick: la lista configurada no existe o no es accesible."
+                )
+            return
+        if any(project.get("kind") == "TASK" for project in projects):
+            return
+        try:
+            self._project_tasks("inbox")
+        except IntegrationError as exc:
             raise IntegrationError(
-                "TickTick: la lista configurada no existe o no es accesible."
-            )
-        if not self.project_id and not projects:
-            raise IntegrationError("TickTick: la cuenta no tiene listas accesibles.")
+                "TickTick: la cuenta no tiene listas accesibles.") from exc
 
-    def list_tasks(self) -> list[RemoteTask]:
-        project_id = self.selected_project()
+    def _project_tasks(self, project_id: str) -> list[RemoteTask]:
         data = self._call(
             "GET", f"/project/{quote(project_id, safe='')}/data")
         tasks: list[RemoteTask] = []
-        for item in data.get("tasks", []):
+        for item in data.get("tasks", []) or []:
             title = str(item.get("title") or "").strip()
             task_id = str(item.get("id") or "")
             if not title or not task_id:
@@ -518,23 +872,63 @@ class TickTickAdapter:
             ))
         return tasks
 
+    def list_tasks(self) -> list[RemoteTask]:
+        """Tareas de la lista elegida o de TODAS las listas si no hay una.
+
+        Sin lista configurada se recorre la Bandeja y cada lista de tareas:
+        es lo que espera quien conecta su cuenta completa. Elegir una sola
+        lista sigue disponible como filtro opcional en Ajustes.
+        """
+        self.inaccessible_project_ids.clear()
+        self.list_warnings.clear()
+        if self.project_id:
+            return self._project_tasks(self.project_id)
+        tasks: list[RemoteTask] = []
+        seen: set[str] = set()
+        project_ids = self._task_project_ids()
+        if not project_ids:
+            raise IntegrationError("TickTick: no encontré listas para consultar.")
+        for project_id in project_ids:
+            try:
+                batch = self._project_tasks(project_id)
+            except IntegrationError as exc:
+                log.info("ticktick: lista %s no legible: %s", project_id, exc)
+                self.inaccessible_project_ids.add(project_id)
+                continue
+            for task in batch:
+                if task.id in seen:
+                    continue
+                seen.add(task.id)
+                tasks.append(task)
+        if self.inaccessible_project_ids:
+            if len(self.inaccessible_project_ids) == len(project_ids):
+                raise IntegrationError(
+                    "TickTick: no pude leer ninguna lista; revisa la conexión "
+                    "y vuelve a intentarlo.")
+            self.list_warnings.append(
+                "TickTick: sincronización parcial; no pude leer "
+                f"{len(self.inaccessible_project_ids)} de "
+                f"{len(project_ids)} listas. Las tareas de esas listas se "
+                "conservaron en Aura.")
+        return tasks
+
     def _payload(self, task: RemoteTask, project_id: str,
                  include_id: bool = False) -> dict[str, Any]:
         """Cuerpo de tarea TickTick con recordatorio a la hora exacta.
 
         TickTick exige dueDate local con offset y acepta `reminders` como
-        triggers. Si la tarea tiene hora, se pide TRIGGER:PT0S (a su hora);
-        las de todo el dia no llevan recordatorio para no despertar a nadie
-        a medianoche.
+        triggers. El valor por defecto conserva su comportamiento previo; si
+        Aura es elegida, se envía una lista vacía para retirar triggers remotos.
         """
         payload: dict[str, Any] = {
             "title": task.title,
             "content": task.description,
-            "projectId": project_id,
             "isAllDay": task.has_time is False,
             "status": 2 if task.status == "completed" else 0,
             "timeZone": self.timezone_name,
         }
+        if project_id:
+            payload["projectId"] = project_id
         if include_id:
             payload["id"] = task.id
         due = task.due_utc
@@ -549,14 +943,20 @@ class TickTickAdapter:
             except ValueError as exc:
                 raise IntegrationError(
                     "TickTick: la fecha de la tarea no es valida.") from exc
-            if task.has_time is not False:
+            if task.has_time is not False and self.reminder_notifier != "aura":
                 payload["reminders"] = ["TRIGGER:PT0S"]
+            elif self.reminder_notifier == "aura":
+                payload["reminders"] = []
         else:
             payload["dueDate"] = None
+            if self.reminder_notifier == "aura":
+                payload["reminders"] = []
         return payload
 
     def create_task(self, task: RemoteTask) -> RemoteTask:
-        project_id = self.selected_project()
+        # Sin lista configurada, omitir projectId deja la tarea en la
+        # Bandeja del usuario, en vez de forzar una lista arbitraria.
+        project_id = self.project_id
         data = self._call("POST", "/task",
                           json=self._payload(task, project_id))
         created = self._decode_task(data)
@@ -565,14 +965,50 @@ class TickTickAdapter:
         return created
 
     def update_task(self, task: RemoteTask) -> RemoteTask:
-        project_id = task.list_id or self.selected_project()
-        data = self._call("POST", "/task",
-                          json=self._payload(task, project_id,
-                                             include_id=True))
+        # La API oficial actualiza en POST /task/{taskId}; enviar solo
+        # POST /task con el id en el cuerpo crea duplicados o falla.
+        project_id = task.list_id or self.project_id
+        if not project_id:
+            # Mapeos antiguos sin lista: usar la primera lista de tareas
+            # sin fijarla en el adaptador (asi el sync sigue leyendo todas).
+            project_id = next(
+                (str(p["id"]) for p in self.projects()
+                 if p.get("kind") == "TASK" and p.get("id")), "")
+        data = self._call(
+            "POST", f"/task/{quote(task.id, safe='')}",
+            json=self._payload(task, project_id, include_id=True))
         updated = self._decode_task(data)
         if updated is None:
             raise IntegrationError("TickTick: no pude verificar la tarea actualizada.")
         return updated
+
+    def delete_task(self, project_id: str, task_id: str) -> None:
+        if (not project_id or len(project_id) > 128
+                or not task_id or len(task_id) > 128):
+            raise IntegrationError(
+                "TickTick: falta un identificador válido de lista o tarea.")
+        try:
+            response = self.session.request(
+                "DELETE",
+                TICKTICK_API + "/project/"
+                + quote(project_id, safe="") + "/task/"
+                + quote(task_id, safe=""),
+                timeout=REQUEST_TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            raise IntegrationError(
+                "TickTick: fallo de red; revisa la conexion e intenta de nuevo."
+            ) from exc
+        if not response.ok:
+            if response.status_code in (401, 403):
+                message = "credencial invalida o sin permisos."
+            elif response.status_code == 404:
+                message = "la tarea ya no existe o no es accesible."
+            elif response.status_code == 429:
+                message = "limite de solicitudes; intenta mas tarde."
+            else:
+                message = f"respuesta HTTP {response.status_code}."
+            raise IntegrationError(f"TickTick: {message}")
 
     def _decode_task(self, item: dict[str, Any]) -> RemoteTask | None:
         task_id = str(item.get("id") or "")
@@ -624,7 +1060,9 @@ class IntegrationSync:
                 TickTickAdapter(
                     ticktick_token,
                     str(integration_settings.get("ticktick_project_id") or ""),
-                    timezone_name=timezone_name)))
+                    timezone_name=timezone_name,
+                    reminder_notifier=str(self.settings.get(
+                        "reminder_notifier", "existing")))))
         return adapters
 
     def push_task(self, local_id: int,
@@ -665,24 +1103,72 @@ class IntegrationSync:
                 pushed[service] = remote.url or remote.id
             return pushed
 
-    def sync(self) -> str:
+    def delete_task(self, local_id: int, service: str = "ticktick") -> None:
+        if service != "ticktick":
+            raise ValueError("Solo se pueden eliminar tareas de TickTick.")
         with self._sync_lock:
-            return self._sync_locked()
+            row = self.db.query_one(
+                "SELECT * FROM tasks WHERE id=?", (local_id,))
+            if row is None:
+                raise IntegrationError("La tarea local ya no existe.")
+            mapping = self.db.query_one(
+                "SELECT * FROM task_mapping WHERE local_task_id=?",
+                (local_id,))
+            if mapping is None or not mapping["ticktick_task_id"]:
+                raise IntegrationError("La tarea no está vinculada a TickTick.")
+            if mapping["notion_page_id"]:
+                raise IntegrationError(
+                    "La tarea también está vinculada a Notion; no la borraré "
+                    "de TickTick para evitar que vuelva a crearse en la sincronización.")
+            adapters = dict(self.configured_adapters())
+            adapter = adapters.get("ticktick")
+            if adapter is None:
+                raise IntegrationError("TickTick no está conectado.")
+            self._refresh_adapter_token("ticktick", adapter)
+            project_id = str(mapping["ticktick_list_id"] or "")
+            if not project_id:
+                raise IntegrationError(
+                    "No pude verificar en qué lista está la tarea; no la borré.")
+            adapter.delete_task(
+                project_id, str(mapping["ticktick_task_id"]))
+            if not self.task_store.delete(local_id):
+                raise IntegrationError(
+                    "TickTick eliminó la tarea, pero Aura no pudo limpiar su copia local.")
 
-    def _sync_locked(self) -> str:
+    def sync(self, services: tuple[str, ...] | None = None) -> str:
+        with self._sync_lock:
+            return self._sync_locked(services)
+
+    def _sync_locked(self, services: tuple[str, ...] | None = None) -> str:
         adapters = self.configured_adapters()
+        if services is not None:
+            requested = set(services)
+            if not requested or requested - {"notion", "ticktick"}:
+                raise ValueError("Servicio de sincronización no válido.")
+            adapters = [(name, adapter) for name, adapter in adapters
+                        if name in requested]
         if not adapters:
+            if services == ("ticktick",):
+                raise IntegrationError("TickTick no está conectado.")
             raise IntegrationError(
                 "No hay integraciones activas. Configura Notion o TickTick en /settings."
             )
+        sync_key = services[0] if services and len(services) == 1 else "all"
         imported = 0
         created = 0
         updated = 0
         errors: list[str] = []
+        warnings: list[str] = []
+        successful_services: set[str] = set()
+        missing_remote_links: dict[str, int] = {}
         for service, adapter in adapters:
             try:
                 self._refresh_adapter_token(service, adapter)
                 remote_tasks = adapter.list_tasks()
+                successful_services.add(service)
+                adapter_warnings = getattr(adapter, "list_warnings", [])
+                if isinstance(adapter_warnings, (list, tuple)):
+                    warnings.extend(adapter_warnings)
                 mappings = self.db.query(
                     "SELECT * FROM task_mapping WHERE "
                     + ("notion_page_id IS NOT NULL" if service == "notion"
@@ -704,7 +1190,7 @@ class IntegrationSync:
                             if title_matches:
                                 blocked_local_ids.update(
                                     row["id"] for row in title_matches)
-                                errors.append(
+                                warnings.append(
                                     f"{service}: «{remote.title[:80]}» "
                                     "coincide por titulo pero difiere en sus "
                                     "datos; no vincule ni sobrescribi tareas.")
@@ -728,7 +1214,7 @@ class IntegrationSync:
                         local_row = self.db.query_one(
                             "SELECT * FROM tasks WHERE id=?", (local_id,))
                         if local_row is None:
-                            errors.append(
+                            warnings.append(
                                 f"{service}: no existe la tarea local vinculada.")
                             continue
                         try:
@@ -740,9 +1226,12 @@ class IntegrationSync:
                         remote_now = self._remote_snapshot(remote, adapter)
                         if baseline is None:
                             if local_now != remote_now:
-                                errors.append(
+                                message = (
                                     f"{service}: conflicto inicial en "
                                     f"«{remote.title[:80]}»; no hice cambios.")
+                                self._record_mapping_issue(
+                                    local_id, message, retry=False)
+                                warnings.append(message)
                                 continue
                             self._save_mapping(
                                 local_id, service, remote, adapter)
@@ -751,9 +1240,12 @@ class IntegrationSync:
                         remote_changed = remote_now != baseline.get("remote")
                         if (local_changed and remote_changed
                                 and local_now != remote_now):
-                            errors.append(
+                            message = (
                                 f"{service}: «{remote.title[:80]}» cambió "
                                 "en AURA y en el servicio; no sobrescribí nada.")
+                            self._record_mapping_issue(
+                                local_id, message, retry=False)
+                            warnings.append(message)
                             continue
                         if remote_changed and not local_changed:
                             self._apply_remote(local_id, remote, adapter)
@@ -763,7 +1255,20 @@ class IntegrationSync:
                                 "SELECT * FROM tasks WHERE id=?", (local_id,))
                             outgoing = self._local_remote_task(
                                 local_row, remote.id, adapter, remote)
-                            remote = adapter.update_task(outgoing)
+                            try:
+                                remote = adapter.update_task(outgoing)
+                            except (IntegrationError, AttributeError, KeyError,
+                                    TypeError, ValueError) as exc:
+                                detail = (
+                                    str(exc) if isinstance(exc, IntegrationError)
+                                    else "respuesta del servicio invalida.")
+                                message = (
+                                    f"{service}: no pude actualizar "
+                                    f"«{remote.title[:80]}»: {detail}")
+                                self._record_mapping_issue(
+                                    local_id, message, retry=True)
+                                warnings.append(message)
+                                continue
                             updated += 1
                         self._save_mapping(local_id, service, remote, adapter)
                 for row in self.db.query("SELECT * FROM tasks"):
@@ -777,9 +1282,34 @@ class IntegrationSync:
                         continue
                     if remote_id:
                         if str(remote_id) not in remote_by_id:
-                            errors.append(
-                                f"{service}: falta la tarea remota vinculada "
-                                f"a «{row['title'][:80]}»; no la recreé.")
+                            inaccessible = getattr(
+                                adapter, "inaccessible_project_ids", set())
+                            if (isinstance(
+                                    inaccessible, (set, list, tuple))
+                                    and inaccessible):
+                                continue
+                            if self._ticktick_completion_is_archived(
+                                    service, row, mapping):
+                                continue
+                            selected_project = getattr(
+                                adapter, "project_id", "")
+                            mapped_project = (
+                                str(mapping["ticktick_list_id"] or "")
+                                if service == "ticktick" and mapping else "")
+                            if (service == "ticktick"
+                                    and isinstance(selected_project, str)
+                                    and selected_project
+                                    and mapped_project != selected_project):
+                                continue
+                            missing_remote_links[service] = (
+                                missing_remote_links.get(service, 0) + 1)
+                            self._record_mapping_issue(
+                                row["id"],
+                                f"{service}: la tarea remota vinculada no "
+                                "apareció en la consulta; se conserva en Aura.",
+                                retry=False)
+                        continue
+                    if services is not None:
                         continue
                     try:
                         outgoing = self._local_remote_task(
@@ -787,22 +1317,68 @@ class IntegrationSync:
                         result = adapter.create_task(outgoing)
                         self._save_mapping(row["id"], service, result, adapter)
                         created += 1
-                    except IntegrationError as exc:
-                        errors.append(f"{service}: tarea {row['id']}: {exc}")
+                    except (IntegrationError, AttributeError, KeyError,
+                            TypeError, ValueError) as exc:
+                        detail = (
+                            str(exc) if isinstance(exc, IntegrationError)
+                            else "respuesta del servicio invalida.")
+                        message = f"{service}: tarea {row['id']}: {detail}"
+                        self._record_mapping_issue(
+                            row["id"], message, retry=True)
+                        warnings.append(message)
             except IntegrationError as exc:
                 errors.append(str(exc))
-            except (KeyError, TypeError, ValueError) as exc:
+            except (AttributeError, KeyError, TypeError, ValueError):
                 log.exception("%s sync response could not be parsed", service)
                 errors.append(f"{service}: respuesta del servicio invalida.")
-        if errors:
-            self._record_sync_state("all", error="; ".join(errors)[:1000])
+        if not successful_services and errors:
+            error_message = "; ".join(errors)[:1000]
+            self._record_sync_state(sync_key, error=error_message)
             raise IntegrationError(
                 f"Sincronizacion incompleta ({imported} importadas, "
                 f"{created} creadas, {updated} actualizadas). "
                 + " ".join(errors[:3]))
-        self._record_sync_state("all", success=True)
-        return (f"Sincronizacion lista: {imported} importadas, "
-                f"{created} creadas y {updated} actualizadas.")
+
+        missing_count = sum(missing_remote_links.values())
+        issue_count = len(warnings) + len(errors) + missing_count
+        issue_details = warnings[:3] + errors[:2]
+        if missing_remote_links:
+            services_missing = ", ".join(
+                f"{service}: {count}"
+                for service, count in sorted(missing_remote_links.items()))
+            issue_details.append(
+                f"{missing_count} vínculo(s) remoto(s) no visibles "
+                f"({services_missing}); se conservaron en Aura y no se "
+                "recrearon.")
+        if not successful_services and not errors:
+            raise IntegrationError(
+                "La sincronización no pudo consultar ningún servicio.")
+        warning = ""
+        if issue_count:
+            warning = (
+                f"Aviso: sincronización parcial con {issue_count} incidencia(s). "
+                + " ".join(issue_details))
+            warning = warning[:1000]
+        self._record_sync_state(sync_key, success=True, warning=warning)
+        result = (f"Sincronizacion lista: {imported} importadas, "
+                  f"{created} creadas y {updated} actualizadas.")
+        if issue_count:
+            result = (f"Sincronizacion parcial: {imported} importadas, "
+                      f"{created} creadas y {updated} actualizadas.")
+        return f"{result} {warning}" if warning else result
+
+    def local_tasks(self, service: str) -> list[Task]:
+        if service not in {"notion", "ticktick"}:
+            raise ValueError("Servicio de tareas no válido.")
+        remote_id_column = (
+            "notion_page_id" if service == "notion" else "ticktick_task_id")
+        rows = self.db.query(
+            "SELECT t.* FROM tasks t JOIN task_mapping m "
+            "ON m.local_task_id=t.id WHERE t.status='pending' AND m."
+            + remote_id_column
+            + " IS NOT NULL ORDER BY (t.due_utc IS NULL), t.due_utc, "
+              "t.created_at")
+        return [Task.from_row(row) for row in rows]
 
     def validate(self, service: str) -> None:
         for name, adapter in self.configured_adapters():
@@ -825,7 +1401,9 @@ class IntegrationSync:
         notion_url = previous.url if previous else ""
         list_id = (previous.list_id if previous else "")
         if isinstance(adapter, TickTickAdapter) and not list_id:
-            list_id = adapter.selected_project()
+            # Sin filtro de lista, dejar vacio: al crear, TickTick usa la
+            # Bandeja; al actualizar, list_id ya viene del mapeo remoto.
+            list_id = adapter.project_id
         return RemoteTask(
             id=remote_id, title=row["title"], description=row["description"],
             due_utc=row["due_utc"], status=row["status"], url=notion_url,
@@ -915,6 +1493,21 @@ class IntegrationSync:
             return task.has_time
         return bool(task.due_utc and "T" in task.due_utc)
 
+    def _record_mapping_issue(self, local_id: int, message: str,
+                              retry: bool) -> None:
+        mapping = self.db.query_one(
+            "SELECT id FROM task_mapping WHERE local_task_id=?",
+            (local_id,))
+        if mapping is None:
+            self.db.execute(
+                "INSERT INTO task_mapping "
+                "(local_task_id, needs_retry, last_error) VALUES (?, ?, ?)",
+                (local_id, int(retry), message[:500]))
+            return
+        self.db.execute(
+            "UPDATE task_mapping SET needs_retry=?, last_error=? WHERE id=?",
+            (int(retry), message[:500], mapping["id"]))
+
     def _save_mapping(self, local_id: int, service: str,
                       remote: RemoteTask, adapter) -> None:
         row = self.db.query_one(
@@ -968,14 +1561,34 @@ class IntegrationSync:
                 (local_id, remote.id, remote.list_id, norm(remote.title),
                  serialized_state, now))
 
+    @staticmethod
+    def _ticktick_completion_is_archived(service: str, task_row,
+                                         mapping) -> bool:
+        """TickTick omite de las listas activas las tareas ya completadas."""
+        if service != "ticktick" or task_row["status"] != "completed":
+            return False
+        try:
+            state = json.loads(mapping["last_state"] or "{}")
+        except (ValueError, TypeError):
+            return False
+        if not isinstance(state, dict):
+            return False
+        ticktick_state = state.get("ticktick")
+        if not isinstance(ticktick_state, dict):
+            return False
+        remote_state = ticktick_state.get("remote")
+        return (isinstance(remote_state, dict)
+                and remote_state.get("status") == "completed")
+
     def _record_sync_state(self, key: str, success: bool = False,
-                           error: str = "") -> None:
+                           error: str = "", warning: str = "") -> None:
         if success:
             self.db.execute(
                 "INSERT INTO sync_state (key, last_success, last_error) "
-                "VALUES (?, ?, NULL) ON CONFLICT(key) DO UPDATE SET "
-                "last_success=excluded.last_success, last_error=NULL",
-                (key, time.time()))
+                "VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                "last_success=excluded.last_success, "
+                "last_error=excluded.last_error",
+                (key, time.time(), warning or None))
         else:
             self.db.execute(
                 "INSERT INTO sync_state (key, last_error) VALUES (?, ?) "
@@ -999,6 +1612,14 @@ def _notion_plain_text(value: Any) -> str:
         if text:
             parts.append(str(text))
     return "".join(parts)
+
+
+def _notion_name_key(value: str) -> str:
+    normalized = unicodedata.normalize("NFKD", value.casefold())
+    return "".join(
+        char for char in normalized
+        if not unicodedata.combining(char)
+    ).strip()
 
 
 def list_notion_data_sources(token: str) -> list[dict[str, str]]:
@@ -1283,7 +1904,8 @@ def ticktick_index_entries(token: str, max_projects: int = 20) -> list[dict[str,
     """
     adapter = TickTickAdapter(token)
     entries: list[dict[str, str]] = []
-    for project in adapter.projects()[:max_projects]:
+    projects = [{"id": "inbox", "name": "Bandeja"}] + adapter.projects()
+    for project in projects[:max_projects]:
         name = str(project.get("name") or "")
         project_id = str(project.get("id") or "")
         if not project_id:

@@ -199,6 +199,14 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "attentive_after_seconds": 120.0,
         "rest_after_seconds": 600.0,
     },
+    # Recordatorios voluntarios de hidratación: se habilitan explícitamente.
+    # No fijan un objetivo médico ni miden mililitros.
+    "hydration": {
+        "enabled": False,
+        "wake_time": "08:00",
+        "sleep_time": "22:00",
+        "prompts_per_day": 4,
+    },
     # La cola solo usa tareas que el usuario agregó y solo se procesa en
     # AUSENTE-TRABAJANDO. Los límites son techos duros del ejecutor.
     "autonomous_work": {
@@ -257,6 +265,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "spotify": False,
         "gmail": False,
         "google_calendar": False,
+        "microsoft_calendar": False,
         "google_drive": False,
         "notion_data_source_id": "",
         # pagina (no base de datos) donde caen las notas de "apunta en notion"

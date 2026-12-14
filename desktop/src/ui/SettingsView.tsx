@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { TICKTICK_REDIRECT_URI } from '../../electron/shared';
-import type { AiProvider, ApiKeyStatus, DesktopPreferences, IntegrationService, IntegrationStatuses, LlmProvider, MicrophoneDevice, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, UpdateState, VoiceIdentityStatus } from '../../electron/shared';
+import type { AiProvider, Alarm, AlarmDraft, ApiKeyStatus, DesktopPreferences, HydrationSnapshot, IntegrationService, IntegrationStatuses, LlmProvider, MicrophoneDevice, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, TickTickList, UpdateState, VoiceIdentityStatus } from '../../electron/shared';
 import { useConversationStore } from './conversation-store';
 
 type SettingsPage = 'configuracion' | 'personalizacion';
@@ -32,21 +32,52 @@ const accentPresets: [string, string][] = [
   ['Cielo hielo', '#9ad7ff'],
 ];
 
+const defaultHydrationSnapshot: HydrationSnapshot = {
+  enabled: false,
+  wakeTime: '08:00',
+  sleepTime: '22:00',
+  promptsPerDay: 4,
+  intervalMinutes: 180,
+  days: [0, 1, 2, 3, 4, 5, 6],
+  dailyGoalGlasses: 6,
+  pausedUntil: 0,
+  checkInsToday: 0,
+  lastIntakeAt: null,
+  nextPromptAt: null,
+  historyWeek: [],
+};
+
+const weekDays = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+
+function toLocalDateTimeInput(timestamp = Date.now() + 60 * 60 * 1000): string {
+  const date = new Date(timestamp);
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+  return date.toISOString().slice(0, 16);
+}
+
+function formatAlarmDate(timestamp: number): string {
+  return new Intl.DateTimeFormat('es', {
+    weekday: 'short', hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short',
+  }).format(new Date(timestamp * 1000));
+}
+
 function Toggle({
   checked,
   label,
   description,
   onChange,
+  disabled = false,
 }: {
   checked: boolean;
   label: string;
   description: string;
   onChange: (enabled: boolean) => void;
+  disabled?: boolean;
 }) {
   return (
     <label className="settings-toggle">
       <span><b>{label}</b><small>{description}</small></span>
-      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
       <i aria-hidden="true" />
     </label>
   );
@@ -130,6 +161,7 @@ export function SettingsView({
     ticktick: { connected: false, configured: false },
     gmail: { connected: false, configured: false },
     google_calendar: { connected: false, configured: false },
+    microsoft_calendar: { connected: false, configured: false },
   });
   const [streamingCredentialStatus, setStreamingCredentialStatus] = useState<StreamingCredentialStatus>({
     twitch: false,
@@ -158,20 +190,66 @@ export function SettingsView({
   const [notionToken, setNotionToken] = useState('');
   const [tickTickClientId, setTickTickClientId] = useState('');
   const [tickTickClientSecret, setTickTickClientSecret] = useState('');
+  const [tickTickLists, setTickTickLists] = useState<TickTickList[]>([]);
+  const [tickTickSelected, setTickTickSelected] = useState('');
+  const [tickTickListsError, setTickTickListsError] = useState('');
+  const [tickTickSyncing, setTickTickSyncing] = useState(false);
+  const [tickTickSyncState, setTickTickSyncState] = useState<{ lastSuccess: number | null; lastError: string } | null>(null);
   const [googleClientId, setGoogleClientId] = useState('');
+  const [microsoftCalendarClientId, setMicrosoftCalendarClientId] = useState('');
+  const [microsoftCalendarConnecting, setMicrosoftCalendarConnecting] = useState(false);
+  const [hydration, setHydration] = useState(defaultHydrationSnapshot);
+  const [hydrationDraft, setHydrationDraft] = useState(defaultHydrationSnapshot);
+  const [hydrationBusy, setHydrationBusy] = useState(false);
+  const [alarms, setAlarms] = useState<Alarm[]>([]);
+  const [alarmBusy, setAlarmBusy] = useState(false);
+  const [editingAlarmId, setEditingAlarmId] = useState<string | null>(null);
+  const [alarmDraft, setAlarmDraft] = useState({
+    name: '', dueAt: toLocalDateTimeInput(), days: [] as number[],
+    tone: 'local' as AlarmDraft['tone'], snoozeMinutes: 5,
+  });
+  const dirtyFields = useRef(new Set<keyof DesktopPreferences>());
 
   const applyMicrophoneDevices = (devices: MicrophoneDevice[]) => {
     setMicrophoneDevices(devices);
     setDraft((current) => {
       if (current.microphoneDevice.startsWith('@index:')) return current;
       const matches = devices.filter((device) => device.name === current.microphoneDevice);
-      return matches[0]
-        ? { ...current, microphoneDevice: `@index:${matches[0].index}` }
-        : current;
+      if (!matches[0]) return current;
+      dirtyFields.current.add('microphoneDevice');
+      return { ...current, microphoneDevice: `@index:${matches[0].index}` };
     });
   };
 
-  useEffect(() => setDraft(preferences), [preferences]);
+  useEffect(() => {
+    setDraft((current) => {
+      const next = { ...preferences };
+      for (const key of dirtyFields.current) {
+        Object.assign(next, { [key]: current[key] });
+      }
+      return next;
+    });
+  }, [preferences]);
+  useEffect(() => {
+    let active = true;
+    void window.aura.getHydrationSnapshot().then((snapshot) => {
+      if (!active) return;
+      setHydration(snapshot);
+      setHydrationDraft(snapshot);
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : String(reason));
+    });
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    let active = true;
+    void window.aura.getAlarms().then((items) => {
+      if (active) setAlarms(items);
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof Error ? reason.message : String(reason));
+    });
+    return () => { active = false; };
+  }, []);
   useEffect(() => {
     let active = true;
     void window.aura.getApiKeyStatus().then((status) => {
@@ -193,9 +271,29 @@ export function SettingsView({
     });
     return () => {
       active = false;
-      unsubscribe();
+      if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
+  useEffect(() => {
+    if (!integrationStatuses.ticktick.connected) {
+      setTickTickLists([]);
+      setTickTickSelected('');
+      setTickTickListsError('');
+      setTickTickSyncState(null);
+      return;
+    }
+    let active = true;
+    void window.aura.getTickTickLists().then((snapshot) => {
+      if (!active) return;
+      setTickTickLists(snapshot.tickTickLists ?? []);
+      setTickTickSelected(snapshot.tickTickSelected ?? '');
+      setTickTickListsError(snapshot.tickTickListsError ?? '');
+      setTickTickSyncState(snapshot.sync);
+    }).catch((reason: unknown) => {
+      if (active) setTickTickListsError(reason instanceof Error ? reason.message : String(reason));
+    });
+    return () => { active = false; };
+  }, [integrationStatuses.ticktick.connected]);
   useEffect(() => {
     let active = true;
     const unsubscribe = window.aura.onStreamingCredentialStatus((status) => {
@@ -208,7 +306,7 @@ export function SettingsView({
     });
     return () => {
       active = false;
-      unsubscribe();
+      if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
   useEffect(() => {
@@ -223,7 +321,7 @@ export function SettingsView({
     });
     return () => {
       active = false;
-      unsubscribe();
+      if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
   useEffect(() => {
@@ -249,8 +347,124 @@ export function SettingsView({
   }, []);
 
   const setField = <K extends keyof DesktopPreferences>(key: K, value: DesktopPreferences[K]) => {
+    dirtyFields.current.add(key);
     setDraft((current) => ({ ...current, [key]: value }));
   };
+
+  async function configureHydration(
+    changes: Pick<HydrationSnapshot, 'enabled' | 'wakeTime' | 'sleepTime' | 'promptsPerDay' | 'intervalMinutes' | 'days' | 'dailyGoalGlasses'>,
+  ) {
+    setHydrationBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const snapshot = await window.aura.configureHydration(changes);
+      setHydration(snapshot);
+      setHydrationDraft(snapshot);
+      setNotice(snapshot.enabled
+        ? 'Se guardó tu horario de recordatorios de hidratación.'
+        : 'Los recordatorios de hidratación están pausados.');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setHydrationBusy(false);
+    }
+  }
+
+  async function recordHydrationIntake() {
+    setHydrationBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const snapshot = await window.aura.recordHydrationIntake();
+      setHydration(snapshot);
+      setHydrationDraft(snapshot);
+      setNotice('Vaso registrado. El contador solo cambia cuando tú lo confirmas.');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setHydrationBusy(false);
+    }
+  }
+
+  async function pauseHydration() {
+    setHydrationBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const snapshot = await window.aura.pauseHydration();
+      setHydration(snapshot);
+      setHydrationDraft(snapshot);
+      setNotice('Pausé los avisos de agua durante dos horas.');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setHydrationBusy(false);
+    }
+  }
+
+  function resetAlarmDraft() {
+    setEditingAlarmId(null);
+    setAlarmDraft({ name: '', dueAt: toLocalDateTimeInput(), days: [], tone: 'local', snoozeMinutes: 5 });
+  }
+
+  async function saveAlarm() {
+    const dueAt = new Date(alarmDraft.dueAt).getTime() / 1000;
+    if (!Number.isFinite(dueAt) || dueAt <= Date.now() / 1000) {
+      setError('Elige una fecha y hora futura para la alarma.');
+      return;
+    }
+    setAlarmBusy(true);
+    setError('');
+    setNotice('');
+    const wasFirstAlarm = alarms.length === 0 && !editingAlarmId;
+    try {
+      const draft: AlarmDraft = {
+        name: alarmDraft.name.trim() || 'Alarma',
+        dueAt,
+        days: alarmDraft.days,
+        tone: alarmDraft.tone,
+        snoozeMinutes: alarmDraft.snoozeMinutes,
+      };
+      const next = editingAlarmId
+        ? await window.aura.updateAlarm(editingAlarmId, draft)
+        : await window.aura.createAlarm(draft);
+      setAlarms(next);
+      resetAlarmDraft();
+      setNotice(wasFirstAlarm
+        ? 'Alarma guardada. Para que suene, el PC debe permanecer encendido y Aura abierta.'
+        : 'Alarma guardada.');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setAlarmBusy(false);
+    }
+  }
+
+  async function performAlarmAction(action: () => Promise<Alarm[]>, success: string) {
+    setAlarmBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      setAlarms(await action());
+      setNotice(success);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setAlarmBusy(false);
+    }
+  }
+
+  function editAlarm(alarm: Alarm) {
+    setEditingAlarmId(alarm.id);
+    setAlarmDraft({
+      name: alarm.name,
+      dueAt: toLocalDateTimeInput(alarm.nextFireAt * 1000),
+      days: alarm.days,
+      tone: alarm.tone === 'spotify' ? 'local' : alarm.tone,
+      snoozeMinutes: alarm.snoozeMinutes,
+    });
+  }
 
   async function savePreferences() {
     setBusy(true);
@@ -258,8 +472,32 @@ export function SettingsView({
     setNotice('');
     try {
       await onSave(draft);
+      dirtyFields.current.clear();
+      setDraft(draft);
       setNotice('Ajustes guardados y aplicados.');
     } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyAnimationStyle(style: DesktopPreferences['animationStyle']) {
+    if (style === preferences.animationStyle || busy) return;
+    setField('animationStyle', style);
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await onSave({ ...preferences, animationStyle: style });
+      dirtyFields.current.delete('animationStyle');
+      setNotice('Animación aplicada y guardada.');
+    } catch (reason) {
+      dirtyFields.current.delete('animationStyle');
+      setDraft((current) => ({
+        ...current,
+        animationStyle: preferences.animationStyle,
+      }));
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setBusy(false);
@@ -382,9 +620,7 @@ export function SettingsView({
       const status = await window.aura.connectTickTick(tickTickClientId, tickTickClientSecret);
       setIntegrationStatuses((current) => ({ ...current, ticktick: status }));
       setTickTickClientSecret('');
-      setNotice(status.configured
-        ? 'TickTick conectado y listo para sincronizar.'
-        : 'TickTick autorizó el acceso. Revisa el chat de Aura para elegir la lista de tareas.');
+      setNotice('TickTick conectado. Aura sincroniza la Bandeja y todas tus listas de tareas.');
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason);
       if (/redirect_uri|redirect uri|redirect-uri/i.test(message)) {
@@ -397,6 +633,45 @@ export function SettingsView({
     } finally {
       setTickTickConnecting(false);
       setBusy(false);
+    }
+  }
+
+  async function selectTickTickList(listId: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const snapshot = await window.aura.selectTickTickList(listId);
+      setTickTickSelected(snapshot.tickTickSelected ?? '');
+      setTickTickLists(snapshot.tickTickLists ?? []);
+      setTickTickSyncState(snapshot.sync);
+      setNotice(listId
+        ? 'TickTick sincronizará solo esa lista.'
+        : 'TickTick sincronizará la Bandeja y todas tus listas.');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function syncTickTickNow() {
+    setTickTickSyncing(true);
+    setError('');
+    setNotice('');
+    try {
+      const snapshot = await window.aura.syncIntegrationTasks();
+      setTickTickSyncState(snapshot.sync);
+      const total = snapshot.tasks.filter((task) => task.sources.includes('ticktick')).length;
+      if (snapshot.sync.lastError) {
+        setNotice(snapshot.sync.lastError);
+      } else {
+        setNotice(`TickTick sincronizado: ${total} tarea(s) en Aura.`);
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTickTickSyncing(false);
     }
   }
 
@@ -421,6 +696,35 @@ export function SettingsView({
   async function cancelGoogleConnection() {
     try {
       await window.aura.cancelGoogleOAuth();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
+  async function connectMicrosoftCalendar() {
+    setBusy(true);
+    setMicrosoftCalendarConnecting(true);
+    setError('');
+    setNotice('');
+    try {
+      const status = await window.aura.connectMicrosoftCalendar(
+        microsoftCalendarClientId);
+      setIntegrationStatuses((current) => ({
+        ...current, microsoft_calendar: status,
+      }));
+      setNotice(
+        'Microsoft Calendar conectado. Aura comprobará cambios cada 5 minutos desde este equipo.');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setMicrosoftCalendarConnecting(false);
+      setBusy(false);
+    }
+  }
+
+  async function cancelMicrosoftCalendarConnection() {
+    try {
+      await window.aura.cancelMicrosoftOAuth();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     }
@@ -490,7 +794,11 @@ export function SettingsView({
     try {
       const status = await window.aura.disconnectIntegration(service);
       setIntegrationStatuses((current) => ({ ...current, [service]: status }));
-      setNotice(`${service === 'notion' ? 'Notion' : 'TickTick'} desconectado y credenciales eliminadas.`);
+      const label = service === 'notion' ? 'Notion'
+        : service === 'ticktick' ? 'TickTick'
+          : service === 'microsoft_calendar' ? 'Microsoft Calendar'
+            : service === 'gmail' ? 'Gmail' : 'Google Calendar';
+      setNotice(`${label} desconectado y credenciales eliminadas.`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -597,6 +905,23 @@ export function SettingsView({
                 <option value="desktop">Escritorio · esquina superior derecha</option>
               </select>
             </SettingField>
+            <SettingField
+              label="Quién avisa los recordatorios"
+              description="Al cambiar esta opción, Aura sincronizará la preferencia con TickTick. El valor inicial conserva el comportamiento actual."
+            >
+              <select
+                value={draft.reminderNotifier}
+                disabled={busy}
+                onChange={(event) => setField(
+                  'reminderNotifier',
+                  event.target.value as DesktopPreferences['reminderNotifier'],
+                )}
+              >
+                <option value="existing">Conservar comportamiento actual</option>
+                <option value="aura">Aura · aviso local</option>
+                <option value="ticktick">TickTick · aviso remoto</option>
+              </select>
+            </SettingField>
           </section>
 
           <section className="settings-card hud-panel">
@@ -619,6 +944,118 @@ export function SettingsView({
               description="CPU, memoria, almacenamiento, batería y red."
               onChange={(system) => setField('modules', { ...draft.modules, system })}
             />
+          </section>
+
+          <section className="settings-card hud-panel alarm-water-card">
+            <header className="panel-heading"><span>ALARMAS Y AGUA</span><i>{alarms.length} ALARMA(S)</i></header>
+            <p className="update-message">Las alarmas locales necesitan el PC encendido y Aura abierta. No se activan temporizadores de despertar de Windows.</p>
+            <div className="alarm-water-columns">
+              <div className="alarm-column">
+                <h3>{editingAlarmId ? 'EDITAR ALARMA' : 'NUEVA ALARMA'}</h3>
+                <div className="settings-fields-grid">
+                  <SettingField label="Nombre">
+                    <input maxLength={120} value={alarmDraft.name} placeholder="Por ejemplo, reunión" disabled={alarmBusy}
+                      onChange={(event) => setAlarmDraft((current) => ({ ...current, name: event.target.value }))} />
+                  </SettingField>
+                  <SettingField label="Fecha y hora local">
+                    <input type="datetime-local" value={alarmDraft.dueAt} disabled={alarmBusy}
+                      onChange={(event) => setAlarmDraft((current) => ({ ...current, dueAt: event.target.value }))} />
+                  </SettingField>
+                  <SettingField label="Tono">
+                    <select value={alarmDraft.tone} disabled={alarmBusy}
+                      onChange={(event) => setAlarmDraft((current) => ({ ...current, tone: event.target.value as AlarmDraft['tone'] }))}>
+                      <option value="local">Local</option><option value="gentle">Suave</option><option value="bright">Brillante</option>
+                    </select>
+                  </SettingField>
+                  <SettingField label="Posponer">
+                    <select value={alarmDraft.snoozeMinutes} disabled={alarmBusy}
+                      onChange={(event) => setAlarmDraft((current) => ({ ...current, snoozeMinutes: Number(event.target.value) }))}>
+                      {[5, 10, 15].map((minutes) => <option key={minutes} value={minutes}>{minutes} minutos</option>)}
+                    </select>
+                  </SettingField>
+                </div>
+                <fieldset className="weekday-picker">
+                  <legend>Repetir (sin días seleccionados = una vez)</legend>
+                  {weekDays.map((day, index) => (
+                    <label key={day}><input type="checkbox" checked={alarmDraft.days.includes(index)} disabled={alarmBusy}
+                      onChange={(event) => setAlarmDraft((current) => ({
+                        ...current,
+                        days: event.target.checked
+                          ? [...current.days, index].sort((a, b) => a - b)
+                          : current.days.filter((value) => value !== index),
+                      }))} />{day}</label>
+                  ))}
+                </fieldset>
+                <div className="alarm-form-actions">
+                  <button className="settings-action" type="button" disabled={alarmBusy} onClick={() => void saveAlarm()}>
+                    {alarmBusy ? 'GUARDANDO…' : editingAlarmId ? 'GUARDAR CAMBIOS' : 'CREAR ALARMA'}
+                  </button>
+                  {editingAlarmId && <button className="settings-action secondary" type="button" disabled={alarmBusy} onClick={resetAlarmDraft}>CANCELAR EDICIÓN</button>}
+                </div>
+                <small>Si el sonido no se oye, revisa el volumen y la salida de audio de Windows. Aura no modifica el volumen del sistema ni confirma que Spotify esté reproduciendo.</small>
+                <h3 className="alarm-list-heading">ALARMAS GUARDADAS</h3>
+                {alarms.length === 0 ? <p className="update-message">Todavía no hay alarmas guardadas.</p> : (
+                  <div className="alarm-list">
+                    {alarms.map((alarm) => (
+                      <article className="alarm-row" key={alarm.id}>
+                        <div className="alarm-row-main">
+                          <b>{alarm.name}</b>
+                          <span>{alarm.days.length ? alarm.days.map((day) => weekDays[day]).join(', ') : formatAlarmDate(alarm.nextFireAt)}</span>
+                          <small>{alarm.localTime} · {alarm.tone === 'bright' ? 'Brillante' : alarm.tone === 'gentle' ? 'Suave' : 'Local'} · posponer {alarm.snoozeMinutes} min · {alarm.lastState === 'missed' ? 'perdida' : alarm.ringing ? 'sonando' : alarm.enabled ? 'activa' : 'desactivada'}</small>
+                        </div>
+                        <div className="alarm-row-actions">
+                          {alarm.ringing && <>
+                            <button type="button" disabled={alarmBusy} onClick={() => void performAlarmAction(() => window.aura.stopAlarm(alarm.id), 'Alarma apagada.')}>APAGAR</button>
+                            <button type="button" disabled={alarmBusy} onClick={() => void performAlarmAction(() => window.aura.snoozeAlarm(alarm.id), 'Alarma pospuesta.')}>POSPONER</button>
+                          </>}
+                          <button type="button" disabled={alarmBusy} onClick={() => void performAlarmAction(() => window.aura.setAlarmEnabled(alarm.id, !alarm.enabled), alarm.enabled ? 'Alarma desactivada.' : 'Alarma activada.')}>{alarm.enabled ? 'DESACTIVAR' : 'ACTIVAR'}</button>
+                          <button type="button" disabled={alarmBusy} onClick={() => editAlarm(alarm)}>EDITAR</button>
+                          <button type="button" disabled={alarmBusy} onClick={() => void performAlarmAction(() => window.aura.deleteAlarm(alarm.id), 'Alarma borrada.')}>BORRAR</button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="hydration-column">
+                <h3>RECORDATORIOS AMABLES</h3>
+                <Toggle checked={hydrationDraft.enabled} label="Activar hidratación" description="Apagado por defecto; solo avisa cuando usas el PC." disabled={hydrationBusy}
+                  onChange={(enabled) => void configureHydration({ ...hydrationDraft, enabled })} />
+                <div className="settings-fields-grid">
+                  <SettingField label="Desde"><input type="time" value={hydrationDraft.wakeTime} disabled={hydrationBusy}
+                    onChange={(event) => setHydrationDraft((current) => ({ ...current, wakeTime: event.target.value }))} /></SettingField>
+                  <SettingField label="Hasta"><input type="time" value={hydrationDraft.sleepTime} disabled={hydrationBusy}
+                    onChange={(event) => setHydrationDraft((current) => ({ ...current, sleepTime: event.target.value }))} /></SettingField>
+                  <SettingField label="Intervalo"><select value={hydrationDraft.intervalMinutes} disabled={hydrationBusy}
+                    onChange={(event) => setHydrationDraft((current) => ({ ...current, intervalMinutes: Number(event.target.value) }))}>
+                    {[30, 60, 90, 120, 180, 240, 300, 360].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
+                  </select></SettingField>
+                  <SettingField label="Meta elegida (vasos/día)"><input type="number" min={1} max={30} value={hydrationDraft.dailyGoalGlasses} disabled={hydrationBusy}
+                    onChange={(event) => setHydrationDraft((current) => ({ ...current, dailyGoalGlasses: Number(event.target.value) }))} /></SettingField>
+                </div>
+                <fieldset className="weekday-picker">
+                  <legend>Días de avisos</legend>
+                  {weekDays.map((day, index) => <label key={day}><input type="checkbox" checked={hydrationDraft.days.includes(index)} disabled={hydrationBusy}
+                    onChange={(event) => setHydrationDraft((current) => ({ ...current, days: event.target.checked
+                      ? [...current.days, index].sort((a, b) => a - b) : current.days.filter((value) => value !== index) }))} />{day}</label>)}
+                </fieldset>
+                <div className="alarm-form-actions">
+                  <button className="settings-action" type="button" disabled={hydrationBusy} onClick={() => void configureHydration(hydrationDraft)}>{hydrationBusy ? 'GUARDANDO…' : 'GUARDAR AGUA'}</button>
+                  <button className="settings-action secondary" type="button" disabled={hydrationBusy} onClick={() => void pauseHydration()}>PAUSAR 2 HORAS</button>
+                  <button className="settings-action secondary" type="button" disabled={hydrationBusy} onClick={() => void recordHydrationIntake()}>REGISTRAR 1 VASO</button>
+                </div>
+                <p className="update-message">{hydration.checkInsToday} de {hydration.dailyGoalGlasses} vasos registrados hoy.{hydration.pausedUntil > Date.now() / 1000 ? ' Avisos pausados temporalmente.' : ''}</p>
+                <div className="hydration-history" aria-label="Historial semanal de vasos registrados">
+                  {hydration.historyWeek.map((day) => <div key={day.localDate} title={`${day.localDate}: ${day.count} vasos`}>
+                    <span>{new Intl.DateTimeFormat('es', { weekday: 'short' }).format(new Date(`${day.localDate}T12:00:00`))}</span>
+                    <i><b style={{ height: `${Math.min(100, day.count / Math.max(1, hydration.dailyGoalGlasses) * 100)}%` }} /></i>
+                    <small>{day.count}</small>
+                  </div>)}
+                </div>
+                <small>Solo se registra un vaso cuando lo confirmas. Los avisos fuera del horario, durante inactividad o tras una pausa no se acumulan. La meta es personal y no constituye consejo médico.</small>
+              </div>
+            </div>
           </section>
 
           <section className="settings-card hud-panel update-card" aria-live="polite">
@@ -698,6 +1135,8 @@ export function SettingsView({
                   value={draft.voiceEngine}
                   onChange={(event) => {
                     const voiceEngine = event.target.value as DesktopPreferences['voiceEngine'];
+                    dirtyFields.current.add('voiceEngine');
+                    dirtyFields.current.add('voiceId');
                     setDraft((current) => ({ ...current, voiceEngine, voiceId: voiceChoices[voiceEngine][0].id }));
                   }}
                 >
@@ -764,7 +1203,7 @@ export function SettingsView({
             <div className="visualizer-style-control">
               <div className="visualizer-style-heading">
                 <b>FORMATO DE LA ANIMACIÓN DE AUDIO</b>
-                <small>Elige cómo se ve el núcleo mientras Aura escucha o habla.</small>
+                <small>Al elegirlo se aplica de inmediato al núcleo y al overlay; los demás cambios se guardan aparte.</small>
               </div>
               <div className="visualizer-style-options" role="group" aria-label="Estilo de la animación de audio">
                 {([
@@ -773,14 +1212,15 @@ export function SettingsView({
                   ['waveform', 'Espectro', 'Barras circulares de audio'],
                   ['waves', 'Ondas', 'Onda horizontal al centro'],
                   ['orb', 'Orbe', 'Esfera luminosa reactiva'],
-                  ['hologram', 'Holograma', 'Asistente proyectada que habla'],
+                  ['hologram', 'Holograma', 'Asistente holográfica femenina'],
                 ] as const).map(([style, label, description]) => (
                   <button
                     className={`visualizer-style-option${draft.animationStyle === style ? ' visualizer-style-option--active' : ''}`}
                     key={style}
                     type="button"
+                    disabled={busy}
                     aria-pressed={draft.animationStyle === style}
-                    onClick={() => setField('animationStyle', style)}
+                    onClick={() => void applyAnimationStyle(style)}
                   >
                     <span className={`visualizer-style-preview visualizer-style-preview--${style}`} aria-hidden="true">
                       <i /><i /><i />
@@ -794,7 +1234,7 @@ export function SettingsView({
             <Toggle
               checked={draft.speakingOverlayEnabled}
               label="Overlay flotante al hablar"
-              description="Muestra el núcleo animado encima de otras ventanas mientras Aura responde por voz."
+              description="Muestra la tarjeta de voz y el visualizador elegido mientras Aura responde."
               onChange={(value) => setField('speakingOverlayEnabled', value)}
             />
             <button className="settings-action voice-test-button" type="button" disabled={busy} onClick={() => void testVoice()}>
@@ -892,7 +1332,7 @@ export function SettingsView({
 
           <section className="settings-card hud-panel">
             <header className="panel-heading"><span>CLAVES DEL CEREBRO</span><i>CIFRADO DPAPI</i></header>
-            <p className="settings-security-note">Elige qué proveedor procesa tus conversaciones. En modo local, AURA solo se conecta a una dirección de loopback configurada y no cambia a la nube si el modelo falla.</p>
+            <p className="settings-security-note">Elige proveedor e ID exacto del modelo. Groq y OpenRouter usan su propia clave; si la elegida no está configurada, Aura no cambiará a escondidas de proveedor. Si un modelo en la nube no está disponible, Aura puede usar el proveedor alternativo. En modo local nunca cambia a la nube.</p>
             <SettingField label="Proveedor de IA activo">
               <select value={draft.aiProvider} onChange={(event) => setField('aiProvider', event.target.value as AiProvider)}>
                 <option value="local">Modelo local · sin envío a la nube</option>
@@ -900,6 +1340,16 @@ export function SettingsView({
                 <option value="openrouter">OpenRouter · nube</option>
               </select>
             </SettingField>
+            {draft.aiProvider === 'groq' && (
+              <SettingField label="ID exacto del modelo Groq">
+                <input value={draft.groqModel} maxLength={120} onChange={(event) => setField('groqModel', event.target.value)} placeholder="openai/gpt-oss-120b" autoComplete="off" />
+              </SettingField>
+            )}
+            {draft.aiProvider === 'openrouter' && (
+              <SettingField label="ID exacto del modelo OpenRouter">
+                <input value={draft.openrouterModel} maxLength={120} onChange={(event) => setField('openrouterModel', event.target.value)} placeholder="meta-llama/llama-3.3-70b-instruct" autoComplete="off" />
+              </SettingField>
+            )}
             {draft.aiProvider === 'local' && (
               <div className="settings-fields-grid">
                 <SettingField label="Servidor local compatible con OpenAI">
@@ -1195,9 +1645,54 @@ export function SettingsView({
                 DESCONECTAR
               </button>
             </div>
+            {integrationStatuses.ticktick.connected && (
+              <>
+                <div className="settings-fields-grid">
+                  <SettingField
+                    label="Listas que sincroniza Aura"
+                    description={tickTickSelected
+                      ? 'Solo la lista elegida (las tareas ya importadas se conservan).'
+                      : 'Bandeja + todas tus listas de tareas.'}
+                  >
+                    <select
+                      value={tickTickSelected}
+                      disabled={busy}
+                      onChange={(event) => void selectTickTickList(event.target.value)}
+                    >
+                      <option value="">Todas las listas (recomendado)</option>
+                      {tickTickLists.map((list) => (
+                        <option key={list.id} value={list.id}>{list.name}</option>
+                      ))}
+                    </select>
+                  </SettingField>
+                </div>
+                {tickTickListsError && (
+                  <p className="settings-security-note">
+                    No pude leer tus listas de TickTick: {tickTickListsError}
+                  </p>
+                )}
+                <div className="api-key-row">
+                  <button
+                    className="settings-action"
+                    type="button"
+                    disabled={busy || tickTickSyncing}
+                    onClick={() => void syncTickTickNow()}
+                  >
+                    {tickTickSyncing ? 'SINCRONIZANDO…' : 'SINCRONIZAR AHORA'}
+                  </button>
+                  <small className="settings-key-status" style={{ margin: 0 }}>
+                    {tickTickSyncState?.lastError
+                      ? `Aviso de sincronización: ${tickTickSyncState.lastError}`
+                      : tickTickSyncState?.lastSuccess
+                        ? `Última sincronización: ${new Date(tickTickSyncState.lastSuccess * 1000).toLocaleString()}`
+                        : 'Aún no sincronizado'}
+                  </small>
+                </div>
+              </>
+            )}
             <small className="settings-key-status">
               {integrationStatuses.ticktick.connected
-                ? integrationStatuses.ticktick.configured ? 'CUENTA AUTORIZADA · LISTA CONFIGURADA' : 'CUENTA AUTORIZADA · ELIGE LA LISTA EN EL CHAT'
+                ? integrationStatuses.ticktick.configured ? 'CUENTA AUTORIZADA · SINCRONIZACIÓN ACTIVA' : 'CUENTA AUTORIZADA · ACTIVANDO SINCRONIZACIÓN'
                 : 'SIN AUTORIZACIÓN GUARDADA'}
             </small>
           </section>
@@ -1240,6 +1735,79 @@ export function SettingsView({
             </div>
             <small className="settings-key-status">
               Gmail: {integrationStatuses.gmail.connected ? 'CONECTADO · SOLO LECTURA' : 'SIN AUTORIZACIÓN'} · Calendar: {integrationStatuses.google_calendar.connected ? 'CONECTADO · SOLO LECTURA' : 'SIN AUTORIZACIÓN'}
+            </small>
+          </section>
+
+          <section className="settings-card hud-panel">
+            <header className="panel-heading">
+              <span>MICROSOFT CALENDAR · CAMBIOS</span>
+              <i>{integrationStatuses.microsoft_calendar.connected
+                ? 'LECTURA ACTIVA' : 'SIN CONECTAR'}</i>
+            </header>
+            <p className="settings-security-note">
+              Aura consulta con Microsoft Graph los cambios de eventos de los próximos 7 días cada 5 minutos. Graph devuelve temporalmente objetos de evento; Aura descarta sus detalles, guarda solo el cursor Delta en el Administrador de credenciales de Windows y muestra avisos genéricos. No persiste los eventos, no los envía a un modelo ni expone un endpoint público. La primera consulta establece la base y no genera avisos.
+            </p>
+            <p className="settings-security-note">
+              Registra una app en Microsoft Entra para cuentas personales y organizacionales, agrega «Aplicaciones móviles y de escritorio» con el retorno local http://localhost y el permiso delegado Calendars.Read. No necesitas Client Secret.
+            </p>
+            <div className="settings-credential-help">
+              <ExternalHelpLink
+                url="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+                onError={setError}
+              >
+                Abrir registros de aplicaciones de Microsoft Entra
+              </ExternalHelpLink>
+              <ExternalHelpLink
+                url="https://learn.microsoft.com/en-us/graph/api/event-delta?view=graph-rest-1.0"
+                onError={setError}
+              >
+                Documentación de Calendar Delta
+              </ExternalHelpLink>
+            </div>
+            <div className="settings-fields-grid">
+              <SettingField label="Client ID de la aplicación Microsoft">
+                <input
+                  value={microsoftCalendarClientId}
+                  maxLength={256}
+                  onChange={(event) => setMicrosoftCalendarClientId(event.target.value)}
+                  autoComplete="off"
+                />
+              </SettingField>
+            </div>
+            <div className="api-key-row">
+              <button
+                className="settings-action"
+                type="button"
+                disabled={busy || microsoftCalendarClientId.trim().length < 8}
+                onClick={() => void connectMicrosoftCalendar()}
+              >
+                {microsoftCalendarConnecting
+                  ? 'ESPERANDO MICROSOFT…'
+                  : integrationStatuses.microsoft_calendar.connected
+                    ? 'VOLVER A CONECTAR' : 'CONECTAR MICROSOFT CALENDAR'}
+              </button>
+              {microsoftCalendarConnecting && (
+                <button
+                  className="settings-danger-button"
+                  type="button"
+                  onClick={() => void cancelMicrosoftCalendarConnection()}
+                >
+                  CANCELAR
+                </button>
+              )}
+              <button
+                className="settings-danger-button"
+                type="button"
+                disabled={busy || !integrationStatuses.microsoft_calendar.connected}
+                onClick={() => void disconnectIntegration('microsoft_calendar')}
+              >
+                DESCONECTAR
+              </button>
+            </div>
+            <small className="settings-key-status">
+              Microsoft Calendar: {integrationStatuses.microsoft_calendar.connected
+                ? 'CONECTADO · SOLO LECTURA · SONDEO LOCAL CADA 5 MIN'
+                : 'SIN AUTORIZACIÓN GUARDADA'}
             </small>
           </section>
         </>

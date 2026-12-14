@@ -46,6 +46,19 @@ class Resolution:
     platform_id: str = ""
 
 
+@dataclass(frozen=True)
+class YouTubeVideo:
+    video_id: str
+    title: str
+    channel_id: str
+    channel_title: str
+    published_at: str = ""
+
+    @property
+    def url(self) -> str:
+        return f"https://www.youtube.com/watch?v={self.video_id}"
+
+
 def _request_json(response) -> dict:
     if response.status_code == 429:
         raise ResolverError("El servicio está limitando las consultas; "
@@ -483,9 +496,46 @@ class YouTubeResolver:
                           f"Resultado verificado de YouTube: {best[0]}.",
                           verified=True)
 
-    def _search(self, query: str, kind: str) -> list[dict]:
+    def search_videos(self, query: str, limit: int = 5) -> list[YouTubeVideo]:
+        query = (query or "").strip()
+        if not query:
+            raise ResolverError("Dime qué tema quieres buscar en YouTube.")
+        if not self.api_key:
+            raise ResolverError(
+                "Para buscar videos necesito una clave de YouTube Data API. "
+                "Puedes guardarla con «guarda la clave de youtube ...».")
+        if type(limit) is not int or not 1 <= limit <= 5:
+            raise ResolverError("El límite de videos debe estar entre 1 y 5.")
+
+        videos = []
+        seen = set()
+        for item in self._search(query, "video", max_results=limit):
+            video_id = str((item.get("id") or {}).get("videoId") or "").strip()
+            snippet = item.get("snippet") or {}
+            title = str(snippet.get("title") or "").strip()
+            channel_id = str(snippet.get("channelId") or "").strip()
+            channel_title = str(snippet.get("channelTitle") or "").strip()
+            if (not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", video_id)
+                    or not title or not channel_title
+                    or not re.fullmatch(r"UC[A-Za-z0-9_-]{20,30}",
+                                        channel_id)
+                    or video_id in seen):
+                continue
+            seen.add(video_id)
+            videos.append(YouTubeVideo(
+                video_id=video_id,
+                title=title[:300],
+                channel_id=channel_id,
+                channel_title=channel_title[:200],
+                published_at=str(snippet.get("publishedAt") or "")[:40],
+            ))
+        return videos
+
+    def _search(self, query: str, kind: str, *,
+                max_results: int = 5) -> list[dict]:
         params = {
-            "part": "snippet", "q": query, "type": kind, "maxResults": 5,
+            "part": "snippet", "q": query, "type": kind,
+            "maxResults": max(1, min(5, max_results)),
             "key": self.api_key,
         }
         if kind == "video":

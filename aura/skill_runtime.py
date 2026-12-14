@@ -65,7 +65,8 @@ class Runtime:
     """Contenedor perezoso de los servicios reales de la app."""
 
     def __init__(self, *, db=None, settings=None, secrets=None,
-                 task_store=None, sync=None) -> None:
+                 task_store=None, sync=None,
+                 note_category_classifier: Callable | None = None) -> None:
         # La app inyecta SUS servicios para no abrir conexiones ni settings
         # duplicados. Sin inyección (scripts/tests) se crean perezosos con la
         # misma configuración local de Aura.
@@ -74,6 +75,7 @@ class Runtime:
         self._secrets = secrets
         self._task_store = task_store
         self._sync = sync
+        self._note_category_classifier = note_category_classifier
 
     # -- perezosos ---------------------------------------------------------
     @property
@@ -190,9 +192,17 @@ class Runtime:
         try:
             from aura import integrations as integrations_mod
 
-            adapter = integrations_mod.NotionAdapter(
-                self.secrets.get_integration_secret("notion") or "", "")
-            created = adapter.create_note(page_id, body)
+            token = self.secrets.get_integration_secret("notion")
+            if not token:
+                raise RuntimeError("Notion no tiene un token disponible.")
+            adapter = integrations_mod.NotionAdapter(token, "")
+            database = adapter.find_notes_database(page_id)
+            category = None
+            if database.categories and self._note_category_classifier:
+                category = self._note_category_classifier(
+                    body, database.categories)
+            created = adapter.create_database_note(
+                database, body, category)
             report.notion_id = str(created.get("id") or "")
             report.notion_url = str(created.get("url") or "")
             if report.notion_id and report.local_saved:

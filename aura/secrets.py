@@ -16,7 +16,7 @@ PROVIDER_IDS = ("groq", "openrouter", "elevenlabs", "openai", "github",
                 "youtube", "discord", "tavily")
 INTEGRATION_IDS = (
     "notion", "ticktick", "spotify", "youtube",
-    "gmail", "google_calendar", "google_drive",
+    "gmail", "google_calendar", "microsoft_calendar", "google_drive",
 )
 
 
@@ -82,7 +82,8 @@ class SecretStore:
         keyring = self._keyring()
         keys = (f"integration:{integration}",
                 f"integration:{integration}:refresh",
-                f"integration:{integration}:expires_at")
+                f"integration:{integration}:expires_at",
+                f"integration:{integration}:calendar_delta_state")
         removed = False
         for key in keys:
             if keyring.get_password(self._service, key) is not None:
@@ -149,6 +150,36 @@ class SecretStore:
         data = self._keyring().get_password(
             self._service, f"integration:{integration}:refresh")
         return (data or "").strip() or None
+
+    def get_integration_state(self, integration: str, name: str) -> str | None:
+        self._validate_integration(integration)
+        if integration != "microsoft_calendar" or name != "calendar_delta_state":
+            raise ValueError("estado de integración desconocido")
+        value = self._keyring().get_password(
+            self._service, f"integration:{integration}:{name}")
+        return (value or "").strip() or None
+
+    def set_integration_state(
+            self, integration: str, name: str, value: str) -> None:
+        self._validate_integration(integration)
+        value = (value or "").strip()
+        if (integration != "microsoft_calendar"
+                or name != "calendar_delta_state"
+                or not value or len(value) > 16_384):
+            raise ValueError("estado de integración inválido")
+        self._keyring().set_password(
+            self._service, f"integration:{integration}:{name}", value)
+
+    def delete_integration_state(self, integration: str, name: str) -> bool:
+        self._validate_integration(integration)
+        if integration != "microsoft_calendar" or name != "calendar_delta_state":
+            raise ValueError("estado de integración desconocido")
+        keyring = self._keyring()
+        key = f"integration:{integration}:{name}"
+        if keyring.get_password(self._service, key) is None:
+            return False
+        keyring.delete_password(self._service, key)
+        return True
 
     def get_integration_oauth_expiry(self, integration: str) -> int | None:
         self._validate_integration(integration)
