@@ -136,6 +136,7 @@ def test_open_site_resolves_verifies_and_opens(app_cls):
     app.brain.resolve_site_domain.return_value = "roblox.com"
     app._site_resolves = Mock(return_value=True)
     AuraApp._open_site(app, "roblox")
+    _wait_for(app._open_url)
     app._site_resolves.assert_called_once_with("https://roblox.com")
     app._open_url.assert_called_once_with("https://roblox.com")
     app._web_search.assert_not_called()
@@ -149,6 +150,77 @@ def test_open_site_unverified_domain_never_opens(app_cls):
     AuraApp._open_site(app, "roblox")
     app._open_url.assert_not_called()
     app._web_search.assert_called_once_with("roblox")
+
+
+def _wait_for(mock_obj, count=1, timeout=2.0):
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if mock_obj.call_count >= count:
+            return
+        time.sleep(0.01)
+
+
+def test_open_site_guesses_domain_without_brain(app_cls):
+    """Sin cerebro: .com/.org/.net verificados EN VIVO; el .com abre."""
+    app = app_cls._app()
+    app.brain = None
+    app._site_resolves = Mock(return_value=True)
+    AuraApp._open_site(app, "shein")
+    _wait_for(app._open_url)
+    app._open_url.assert_called_once_with("https://shein.com")
+    app._web_search.assert_not_called()
+
+
+def test_open_site_llm_domain_failure_does_not_guess(app_cls):
+    """El dominio del cerebro existia y no verifico: NO se adivina otro."""
+    app = app_cls._app()
+    app.brain.resolve_site_domain.return_value = "roblox.com"
+    app._site_resolves = Mock(return_value=False)
+    AuraApp._open_site(app, "roblox")
+    _wait_for(app._web_search)
+    checked = [call.args[0] for call in app._site_resolves.call_args_list]
+    assert checked == ["https://roblox.com"]
+    app._open_url.assert_not_called()
+    app._web_search.assert_called_once_with("roblox")
+
+
+def test_open_app_known_brand_goes_to_site_not_app_error(app_cls):
+    """«abre netflix» sin app instalada: su web, nunca 'no está registrada'."""
+    from aura import social_resolvers
+
+    app = app_cls._app()
+    app.apps = Mock()
+    app.apps.resolve.return_value = None
+    catalog = Mock()
+    catalog.match.return_value = []
+    app._installed_apps = Mock(return_value=catalog)
+    app._open_site = Mock()
+    AuraApp._open_app(app, "netflix")
+    app._open_site.assert_called_once_with("netflix")
+
+    assert social_resolvers.match_web_service("netflix") == "netflix"
+
+
+def test_open_app_non_brand_keeps_the_honest_fallback(app_cls):
+    """Un alias que no es app ni marca web mantiene el flujo de siempre."""
+    app = app_cls._app()
+    app.apps = Mock()
+    app.apps.resolve.return_value = None
+    catalog = Mock()
+    catalog.match.return_value = []
+    app._installed_apps = Mock(return_value=catalog)
+    app._grants = Mock(return_value=frozenset())
+    app._open_site = Mock()
+    app.db = Mock()
+
+    def raise_not_in_list(alias, **kwargs):
+        from aura.launcher import LauncherError
+        raise LauncherError("no esta en la lista")
+
+    app.apps.launch = Mock(side_effect=raise_not_in_list)
+    AuraApp._open_app(app, "programa-raro")
+    app._open_site.assert_called_once_with("programa-raro")
 
 
 def test_open_site_without_the_brain_falls_back_to_search(app_cls):

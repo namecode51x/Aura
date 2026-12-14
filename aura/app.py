@@ -5474,6 +5474,14 @@ class AuraApp:
                 "aura", "Encontré varias opciones; ¿cuál quieres abrir? "
                 + ", ".join(f"«{name}»" for name in names) + ".")
             return
+        # 2b) marca web conocida: no es un fallo de catálogo, es SU SITIO.
+        from aura import social_resolvers
+        service = social_resolvers.match_web_service(alias)
+        if service:
+            self.db.audit("intent_decision",
+                          "intent=open_app decision=web_conocida")
+            self._open_site(service)
+            return
         # 3) fuera del catalogo: SOLO con el permiso explicito tuyo
         if access.is_granted(self._grants(), access.GRANT_OPEN_APPS_FULL):
             self._open_unrestricted(alias)
@@ -8787,12 +8795,22 @@ class AuraApp:
             "aura", f"Un segundo, busco la página de {name}...", speak=True)
 
         def worker() -> None:
-            domain = None
+            from aura import social_resolvers
+            candidates: list[str] = []
             brain = getattr(self, "brain", None)
             if brain is not None:
                 domain = brain.resolve_site_domain(name)
-            if domain:
-                url = "https://" + domain
+                if domain:
+                    candidates.append(domain)
+            else:
+                # Sin cerebro (sin clave o fallo del modelo): candidatos
+                # .com/.org/.net verificados EN VIVO antes de abrir; nunca
+                # una URL inventada. Si el LLM SÍ dio un dominio y no
+                # verificó, no se adivina: se cae a la búsqueda honesta.
+                candidates.extend(
+                    social_resolvers.domain_guess_candidates(name))
+            for candidate in candidates:
+                url = "https://" + candidate
                 if self._site_resolves(url):
                     self.db.audit(
                         "intent_decision", "intent=open_site decision=verificado")

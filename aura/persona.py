@@ -148,7 +148,9 @@ def compose_persona_prompt(custom_prompt: str | None = None,
 
 DEFAULT_ACKNOWLEDGEMENTS = (
     "Por supuesto, señor", "Como ordene, señor", "Enseguida, señor",
-    "Con mucho gusto, señor")
+    "Con mucho gusto, señor", "A la orden, señor", "Ahora mismo, señor",
+    "Dame un segundo, señor", "Lo tengo, señor", "Voy con ello, señor",
+    "Déjelo en mis manos, señor")
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 _DIGITS = re.compile(r"\b\d{1,4}\b")
 _CLOCK = re.compile(
