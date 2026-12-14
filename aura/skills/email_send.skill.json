@@ -1,0 +1,37 @@
+{
+  "name": "Enviar correo",
+  "description": "Envía un correo de texto por SMTP con tu cuenta configurada: un asunto, un cuerpo y hasta 5 destinatarios validados. Nunca lleva adjuntos ni datos de pago; la contraseña vive en Credential Manager (clave 'smtp') y el servidor/remitente en ajustes (smtp_host, smtp_port, smtp_user). Por defecto usa Gmail con STARTTLS. Enviar es comunicación externa: pide confirmación escrita antes de salir.",
+  "aliases": {
+    "es": ["envía el correo", "manda el email", "enviar correo"],
+    "en": ["send the email", "send email"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "recipient": {
+        "type": "string",
+        "description": "Destinatario con correo válido; varios separados por coma (máximo 5).",
+        "maxLength": 300
+      },
+      "subject": {
+        "type": "string",
+        "description": "Asunto del correo.",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "body": {
+        "type": "string",
+        "description": "Cuerpo del correo en texto plano (máximo 20000 caracteres); puede venir del borrador de email_draft.",
+        "minLength": 1,
+        "maxLength": 20000
+      }
+    },
+    "required": ["recipient", "subject", "body"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 30,
+  "network_domains": []
+}

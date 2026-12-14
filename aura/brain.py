@@ -38,11 +38,11 @@ def _estimated_tokens(text: str) -> int:
 
 _SAVE_KEY_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:la\s+)?clav[e]?[ae]?\s+de\s+"
-    r"(groq|openrouter|elevenlabs|openai|github|youtube|tavily|home_assistant)"
+    r"(groq|openrouter|elevenlabs|openai|github|youtube|tavily|home_assistant|telegram|smtp)"
     r"\s*[:;\s]*\s*(\S+)\s*$", re.IGNORECASE)
 _REMOVE_KEY_RE = re.compile(
     r"^\s*(?:borra(?:r)?|quita(?:me)?|elimina)\s+(?:la\s+)?clav[e]?[ae]?\s+de"
-    r"\s+(groq|openrouter|elevenlabs|openai|github|youtube|tavily|home_assistant)\s*$", re.IGNORECASE)
+    r"\s+(groq|openrouter|elevenlabs|openai|github|youtube|tavily|home_assistant|telegram|smtp)\s*$", re.IGNORECASE)
 _SAVE_TWITCH_CLIENT_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:las?\s+)?credenciales\s+de\s+twitch\s+"
     r"(\S+)\s+(\S+)\s*$", re.IGNORECASE)
@@ -57,7 +57,7 @@ _BRAIN_STATUS_RE = re.compile(
     r"^\s*(?:cerebro|brain)\s*\?\s*$", re.IGNORECASE)
 _SAVE_KEY_MISSING_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:la\s+|mi\s+)?clave\s+de\s+"
-    r"(?:groq|openrouter|elevenlabs|openai|github|youtube|tavily|home_assistant)\s*[:;\s]*$",
+    r"(?:groq|openrouter|elevenlabs|openai|github|youtube|tavily|home_assistant|telegram|smtp)\s*[:;\s]*$",
     re.IGNORECASE)
 
 # Proveedores con clave: los LLM viven en llm.PROVIDERS (su env var este ahi
@@ -65,7 +65,8 @@ _SAVE_KEY_MISSING_RE = re.compile(
 _SECRET_PROVIDERS = (("groq", "Groq"), ("openrouter", "OpenRouter"),
                      ("elevenlabs", "ElevenLabs"), ("openai", "OpenAI"),
                      ("github", "GitHub"), ("youtube", "YouTube"),
-                     ("tavily", "Tavily"), ("home_assistant", "Home Assistant"))
+                     ("tavily", "Tavily"), ("home_assistant", "Home Assistant"),
+                     ("telegram", "Telegram"), ("smtp", "SMTP (correo)"))
 
 
 def _env_fallback_for(provider: str) -> str:
