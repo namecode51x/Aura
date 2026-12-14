@@ -95,7 +95,8 @@ class SkillRegistryTests(unittest.TestCase):
 
         self.assertEqual(set(skills), {
             "deep_research", "knowledge_folders", "knowledge_search",
-            "social_research", "system_info", "web_fetch", "web_search",
+            "news_briefing", "social_research", "system_info", "web_fetch",
+            "web_search",
         })
         self.assertEqual(
             {item["skill"] for item in registry.automation_catalog(
