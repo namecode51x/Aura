@@ -9750,6 +9750,7 @@ class AuraApp:
             "memory_store": getattr(self, "memory", None),
             "brain": getattr(self, "brain", None),
             "secrets": getattr(self, "secrets", None),
+            "settings": self.settings,
         }
         if executor is not None:
             data["skill_registry"] = executor.registry
