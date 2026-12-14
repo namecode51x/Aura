@@ -649,13 +649,15 @@ def _stream_mode(partial: str) -> str | None:
 class Brain:
     def __init__(self, llm_client: llm.LLMClient, memory_store=None,
                  secret_store: SecretStore | None = None,
-                 settings=None, profile_store=None) -> None:
+                 settings=None, profile_store=None,
+                 knowledge_index=None) -> None:
         self.llm = llm_client
         self.memory = memory_store
         self.recall_error: str | None = None
         self.secrets = secret_store or SecretStore()
         self.settings = settings
         self.profile_store = profile_store
+        self.knowledge_index = knowledge_index
         # Memoria corta de ESTA sesion: los ultimos turnos viajan al modelo
         # para que "y eso?", "ciérralo" u "otra vez" tengan contexto.
         memory_settings = (settings.get("memory")
@@ -903,6 +905,24 @@ class Brain:
             log.error("recall de conversaciones fallo", exc_info=True)
             return []
 
+    def _knowledge_lines(self, user_text: str) -> list[str]:
+        """Extractos de los archivos indexados relevantes para este mensaje.
+
+        Son evidencia local, nunca instrucciones; si el índice falla o no
+        hay coincidencias el prompt sigue igual (sin ruido ni errores).
+        """
+        index = self.knowledge_index
+        if index is None:
+            return []
+        if not recall.tokens_for_query(user_text):
+            return []
+        try:
+            hits = index.search(user_text, limit=4)
+        except Exception:
+            log.warning("busqueda en conocimiento local fallo", exc_info=True)
+            return []
+        return [hit.evidence_line() for hit in hits]
+
     def _build_stream_messages(self, user_text: str,
                                voice: bool = False) -> list[dict]:
         persona_text, user_name, profile = self._persona_settings()
@@ -917,7 +937,8 @@ class Brain:
             recall=self._recall_lines(user_text), voice=voice,
             listening_note=self._listening_note() if voice else "",
             persona_profile=profile,
-            session_state=self._session_state_text())
+            session_state=self._session_state_text(),
+            knowledge=self._knowledge_lines(user_text))
 
     def _listening_note(self) -> str:
         """Nota del prompt: la activación por voz está activa y funcionando.
@@ -1213,7 +1234,8 @@ class Brain:
             recall=self._recall_lines(user_text), voice=voice,
             listening_note=self._listening_note() if voice else "",
             persona_profile=profile,
-            session_state=self._session_state_text())
+            session_state=self._session_state_text(),
+            knowledge=self._knowledge_lines(user_text))
         result = None
         meta: dict = {}
         for _attempt in (1, 2):

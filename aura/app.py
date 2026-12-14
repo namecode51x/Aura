@@ -337,7 +337,8 @@ class AuraApp:
         self.brain = brain_mod.Brain(
             llm.LLMClient(self.secrets, self.settings),
             memory_store=self.memory, secret_store=self.secrets,
-            settings=self.settings, profile_store=self.profile)
+            settings=self.settings, profile_store=self.profile,
+            knowledge_index=self._aura_knowledge())
         self.updater = updater_mod.Updater(self)
         # Confirmación pendiente de una skill; solo acepta una respuesta
         # afirmativa/negativa mientras esta acción concreta siga pendiente.
@@ -10583,7 +10584,7 @@ class AuraApp:
             json.dumps(skill_registry.redact({"request": task[:200]}),
                        ensure_ascii=False, sort_keys=True),
         )
-        from aura.agent import AgentCaps, AgentLoop
+        from aura.agent import AgentCaps, AgentLoop, select_skill_ids
 
         try:
             caps = AgentCaps(
@@ -10594,6 +10595,8 @@ class AuraApp:
             )
         except (TypeError, ValueError):
             caps = AgentCaps()
+        allowed = select_skill_ids(
+            task, executor.registry.manifests, allowed)
         self._chat_message("system", f"Agente: {task}")
         loop = AgentLoop(executor.registry, executor, self.brain.llm,
                          event_bus=self.events, caps=caps, audit=self._audit)

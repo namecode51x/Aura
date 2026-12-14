@@ -52,6 +52,10 @@ DEFAULT_MAX_TOKENS = 30000
 DEFAULT_PER_CALL_TOKENS = 1000
 DEFAULT_TIMEOUT_PER_CALL = 20.0
 
+#: Cuántas skills como máximo se ofrecen al modelo en una tarea; el resto
+#: solo ensucia el enum y diluye la elección.
+DEFAULT_MAX_SKILLS = 12
+
 #: Bounds the raw material fed back to the model per observation.
 MAX_OBS_CHARS = 700
 #: Research reads whole pages; its observations are larger but still capped.
@@ -73,11 +77,40 @@ SYSTEM_PROMPT = (
     "dice verified=true; si dice verified=false o error, describe lo que "
     "fallo y no lo presentes como terminado.\n"
     "4. Responde siempre en espanol, breve, factual y con tono humano y formal.\n"
+    "5. Cada observacion trae el presupuesto restante (pasos y consultas al "
+    "modelo): planifica para terminar dentro del limite y, cuando quede "
+    "poco, cierra la tarea con lo que tengas en vez de quedarte a medias.\n"
     "Cuando ya tengas el resultado, responde con texto plano (sin usar la "
     "herramienta)."
 )
 
 _STOP_WORDS = frozenset({"para", "alto", "detente", "stop"})
+
+
+def select_skill_ids(task: str, manifests, allowed: list[str], *,
+                     limit: int = DEFAULT_MAX_SKILLS) -> list[str]:
+    """Rank the allowed skills by similarity to the task and keep the best.
+
+    The tool schema must stay small for the model to choose well: with ~40
+    skills registered, only the ones closest to the task (name + id +
+    description, local dependency-free embeddings) travel in the enum. The
+    order of the input list is preserved among ties.
+    """
+    if limit <= 0 or len(allowed) <= limit:
+        return list(allowed)
+    from aura import embeddings
+
+    query_vector = embeddings.embed_text(task)
+
+    def relevance(skill_id: str) -> float:
+        manifest = manifests.get(skill_id) if hasattr(manifests, "get") else None
+        name = getattr(manifest, "name", "") or ""
+        description = getattr(manifest, "description", "") or ""
+        text = " ".join(part for part in (skill_id, name, description) if part)
+        return embeddings.cosine(query_vector, embeddings.embed_text(text))
+
+    ranked = sorted(allowed, key=relevance, reverse=True)
+    return ranked[:limit]
 
 
 @dataclass
@@ -289,7 +322,12 @@ class AgentLoop:
                 steps.append(step)
                 run.steps.append(step)
                 messages.append(self._tool_message(
-                    call["id"], self._observation(step)))
+                    call["id"],
+                    self._observation(
+                        step,
+                        remaining_steps=self.caps.max_steps - len(steps),
+                        remaining_llm_calls=(self.caps.max_llm_calls
+                                             - run.llm_calls))))
                 if step.status == "invalid":
                     # Unknown skill or bad arguments (validation ran before
                     # the skill): report it and let the model retry with a
@@ -351,13 +389,19 @@ class AgentLoop:
         step = AgentStep(skill_id, outcome.status, outcome.summary, verified)
         return step, outcome if step.status == "confirmation_required" else None
 
-    def _observation(self, step: AgentStep) -> dict:
-        return {
+    def _observation(self, step: AgentStep, *, remaining_steps: int | None = None,
+                     remaining_llm_calls: int | None = None) -> dict:
+        observation = {
             "skill": step.skill_id,
             "status": step.status,
             "verified": bool(step.verified),
             "summary": step.summary[:self.max_obs_chars],
         }
+        if remaining_steps is not None:
+            observation["remaining_steps"] = max(0, remaining_steps)
+        if remaining_llm_calls is not None:
+            observation["remaining_llm_calls"] = max(0, remaining_llm_calls)
+        return observation
 
     @staticmethod
     def _assistant_message(content: str, calls: list[dict]) -> dict:
