@@ -49,6 +49,21 @@ _OPEN = re.compile(
     r"|ejecut(?:a|ame)\b|arranc(?:a|ame)\b|corre(?:me)?\b"
     r"|open\b|run\b|launch\b|start\b)\s+(?P<alias>.+)$")
 
+# MAPA INTERNO: "abre el mapa", "muéstrame el mapa", "abre google maps".
+# Se resuelve antes de _OPEN para que el mapa de Aura no se confunda con una
+# app instalada llamada "mapa" ni con "google maps" como app externa.
+_OPEN_MAP = re.compile(
+    r"^(?:"
+    r"(?:(?:me\s+)?(?:puedes|podrias)\s+|por\s+favor\s+)?"
+    r"(?:abre(?:me)?|abrime|abrir(?:me)?|mostra(?:me)?|muestra(?:me)?|"
+    r"mostrar(?:me)?|ensena(?:me)?|ve(?:r)?|open|show)\s+"
+    r"(?:(?:el|la|mi|the)\s+)?"
+    r"|(?:el|la)\s+"
+    r")?"
+    r"(?:map(?:a)?(?:\s+de\s+google(?:\s+maps?)?)?|google\s+maps?)"
+    r"(?:\s+en\s+(?:ventana|pantalla))?"
+    r"(?:\s*,?\s*por\s+favor)?[?.!]*$")
+
 # WEB POR NOMBRE: "abre la pagina de X" / "entra al sitio web de X".
 # La web NO es una app de la allowlist: cae en open_site (LLM nombra el
 # dominio y la app lo confirma vivo; sin cerebro, busqueda de Google).
@@ -1689,6 +1704,9 @@ def route(text: str) -> Optional[Command]:
             # "abre la pagina de X" / "entra al sitio web de X": WEB por
             # NOMBRE, nunca una app de la allowlist
             return Command("open_site", arg=name)
+
+    if _OPEN_MAP.match(view):
+        return Command("open_map")
 
     open_m = _OPEN.match(view)
     if open_m:

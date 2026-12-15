@@ -132,6 +132,7 @@ export function LocationMap({
   onSetLocationOverride: (location: ManualLocation | null) => Promise<void>;
   onRetry: () => void;
 }) {
+  const [now, setNow] = useState(() => new Date());
   const [actionError, setActionError] = useState('');
   const [tileLoadError, setTileLoadError] = useState(false);
   const [savingLocationOverride, setSavingLocationOverride] = useState(false);
@@ -247,6 +248,11 @@ export function LocationMap({
   }, []);
 
   useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
     if (!selectedPlace) {
       setPhotos([]);
       setPhotosStatus('idle');
@@ -313,68 +319,102 @@ export function LocationMap({
     'permission-denied': 'PERMISO REQUERIDO',
     unavailable: 'NO DISPONIBLE',
   }[location.status];
+  const statusLabel = location.source === 'manual'
+    ? 'UBICACIÓN MANUAL'
+    : location.status === 'ready' ? 'UBICACIÓN ACTIVA' : 'UBICACIÓN DE WINDOWS';
+  const accuracyLabel = location.source === 'manual'
+    ? 'Zona de Sosúa · aproximada'
+    : typeof location.accuracy === 'number' ? `±${Math.round(location.accuracy)} m` : 'No disponible';
+  const latitudeLabel = `${Math.abs(latitude).toFixed(5)}° ${latitude >= 0 ? 'N' : 'S'}`;
+  const longitudeLabel = `${Math.abs(longitude).toFixed(5)}° ${longitude >= 0 ? 'E' : 'O'}`;
+  const emptyCode = location.status === 'permission-denied'
+    ? 'ACCESO RESTRINGIDO'
+    : location.status === 'unavailable' ? 'SIN SEÑAL' : 'ADQUIRIENDO POSICIÓN';
 
   return (
-    <section className="location-view hud-panel" aria-label="Ubicación de Windows">
-      <header className="location-toolbar">
-        <div className="location-status">
-          <span className={`location-status-dot location-status-dot--${location.status}`} />
-          <span>{location.source === 'manual' ? 'UBICACIÓN MANUAL' : location.status === 'ready' ? 'UBICACIÓN ACTIVA' : 'UBICACIÓN DE WINDOWS'}</span>
-          <i>·</i>
-          <b>{location.source === 'manual' ? 'RESPALDO ACTIVO' : trackingLabel}</b>
+    <section className="location-view aura-map hud-panel" aria-label="Mapa geoespacial de Aura">
+      <header className="amap-header">
+        <div className="amap-brand">
+          <span className="amap-radar" aria-hidden="true"><i /><i /><i /></span>
+          <div className="amap-brand-copy">
+            <span className="amap-kicker">AURA // GEOESPACIAL</span>
+            <b>Consola de mapa</b>
+          </div>
         </div>
-        <div className="location-toolbar-actions">
-          <button
-            className="location-manual-toggle"
-            disabled={!hasCoordinates || placesStatus === 'loading'}
-            onClick={() => {
-              if (!placesOpen) void searchNearbyPlaces();
-              else setPlacesOpen(false);
-            }}
-          >
-            {placesStatus === 'loading' ? 'BUSCANDO…' : placesOpen ? 'OCULTAR LUGARES' : 'EXPLORAR LUGARES'}
-          </button>
-          <button
-            className="location-manual-toggle"
-            disabled={savingLocationOverride}
-            onClick={() => void toggleLocationOverride()}
-            title={locationOverride
-              ? 'Quitar el respaldo manual y volver a depender de Windows'
-              : 'Usar Sosúa como respaldo si Windows no conoce la ubicación con precisión'}
-          >
-            {savingLocationOverride
-              ? 'GUARDANDO…'
-              : locationOverride ? 'USAR SOLO WINDOWS' : 'FIJAR SOSÚA COMO RESPALDO'}
-          </button>
-          <button className="location-refresh" onClick={retryLocation}>
-            <span aria-hidden="true">↻</span> REINTENTAR
-          </button>
+        <div className="amap-header-meta">
+          <span className={`amap-signal amap-signal--${location.status}`}>
+            <i aria-hidden="true" />
+            {statusLabel}
+            <em>·</em>
+            {location.source === 'manual' ? 'RESPALDO ACTIVO' : trackingLabel}
+          </span>
+          <time className="amap-clock" dateTime={now.toISOString()}>
+            {now.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+          </time>
         </div>
       </header>
-      {actionError && <p className="location-error location-error--toolbar" role="alert">{actionError}</p>}
+
+      <div className="amap-metrics" aria-label="Telemetría de ubicación">
+        <div className="amap-metric">
+          <small>Fuente</small>
+          <b>{location.source === 'manual' ? 'Respaldo manual' : 'Windows Location'}</b>
+        </div>
+        <div className="amap-metric">
+          <small>Precisión</small>
+          <b>{accuracyLabel}</b>
+        </div>
+        <div className="amap-metric">
+          <small>Latitud</small>
+          <b>{hasCoordinates ? latitudeLabel : '—'}</b>
+        </div>
+        <div className="amap-metric">
+          <small>Longitud</small>
+          <b>{hasCoordinates ? longitudeLabel : '—'}</b>
+        </div>
+      </div>
+
+      {actionError && <p className="amap-alert" role="alert">{actionError}</p>}
 
       {hasCoordinates ? (
         <>
-          <div className="location-summary">
-            <div className="location-place">
-              <span className="location-place-icon" aria-hidden="true">⌖</span>
+          <div className="amap-commandbar">
+            <div className="amap-place">
+              <span className="amap-place-mark" aria-hidden="true">⌖</span>
               <div>
                 <b>{location.place ?? 'Buscando dirección…'}</b>
-                <small>
-                  {latitude.toFixed(5)}° {latitude >= 0 ? 'N' : 'S'}
-                  <i> · </i>
-                  {longitude.toFixed(5)}° {longitude >= 0 ? 'E' : 'O'}
-                </small>
+                <small>{latitudeLabel}<i> · </i>{longitudeLabel}</small>
               </div>
             </div>
-            <div className="location-accuracy">
-              <small>{location.source === 'manual' ? 'REFERENCIA MANUAL' : 'PRECISIÓN ESTIMADA'}</small>
-              <b>{location.source === 'manual'
-                ? 'ZONA DE SOSÚA · APROXIMADA'
-                : typeof location.accuracy === 'number' ? `±${Math.round(location.accuracy)} m` : 'No disponible'}</b>
+            <div className="amap-actions">
+              <button
+                className="amap-button amap-button--primary"
+                disabled={!hasCoordinates || placesStatus === 'loading'}
+                onClick={() => {
+                  if (!placesOpen) void searchNearbyPlaces();
+                  else setPlacesOpen(false);
+                }}
+              >
+                {placesStatus === 'loading' ? 'BUSCANDO…' : placesOpen ? 'OCULTAR LUGARES' : 'EXPLORAR LUGARES'}
+              </button>
+              <button
+                className="amap-button"
+                disabled={savingLocationOverride}
+                onClick={() => void toggleLocationOverride()}
+                title={locationOverride
+                  ? 'Quitar el respaldo manual y volver a depender de Windows'
+                  : 'Usar Sosúa como respaldo si Windows no conoce la ubicación con precisión'}
+              >
+                {savingLocationOverride
+                  ? 'GUARDANDO…'
+                  : locationOverride ? 'USAR SOLO WINDOWS' : 'FIJAR SOSÚA COMO RESPALDO'}
+              </button>
+              <button className="amap-button amap-button--ghost" onClick={retryLocation}>
+                <span aria-hidden="true">↻</span> REINTENTAR
+              </button>
             </div>
           </div>
-          <div className="location-map-frame">
+
+          <div className="amap-frame">
             <MapContainer
               center={[latitude, longitude]}
               zoom={mapZoomForAccuracy(location.accuracy)}
@@ -437,50 +477,81 @@ export function LocationMap({
                 }}
               />
             </MapContainer>
+
+            <div className="amap-grid" aria-hidden="true" />
+            <div className="amap-scan" aria-hidden="true" />
+            <div className="amap-reticle" aria-hidden="true" />
+            <span className="amap-corner amap-corner--tl" aria-hidden="true" />
+            <span className="amap-corner amap-corner--tr" aria-hidden="true" />
+            <span className="amap-corner amap-corner--bl" aria-hidden="true" />
+            <span className="amap-corner amap-corner--br" aria-hidden="true" />
+            <div className="amap-map-tag" aria-hidden="true">
+              <span>OSM · LIVE FEED</span>
+              <i />
+              <span>{tileLoadError ? 'SEÑAL PARCIAL' : 'SEÑAL ESTABLE'}</span>
+            </div>
+            <div className="amap-compass" aria-hidden="true"><span>N</span><i /></div>
+
             {tileLoadError && (
-              <div className="location-tile-error" role="status">
+              <div className="amap-tile-error" role="status">
                 No se pudieron cargar algunas teselas. Comprueba tu conexión.
               </div>
             )}
             {placesOpen && (
-              <aside className="location-places-panel" aria-label="Lugares cercanos">
-                <header className="location-places-heading">
-                  <div><b>LUGARES CERCANOS</b><small>{placesStatus === 'ready' ? `${places.length} resultados · radio 5 km` : 'OPENSTREETMAP'}</small></div>
+              <aside className="amap-places" aria-label="Lugares cercanos">
+                <header className="amap-places-head">
+                  <div>
+                    <span className="amap-places-kicker">ESCANEO · RADIO 5 KM</span>
+                    <b>LUGARES CERCANOS</b>
+                    <small>{placesStatus === 'ready' ? `${places.length} resultados · OpenStreetMap` : 'OpenStreetMap'}</small>
+                  </div>
                   <button aria-label="Cerrar lugares cercanos" onClick={() => setPlacesOpen(false)}>×</button>
                 </header>
-                {placesStatus === 'loading' && <p className="location-places-message">Consultando datos abiertos cercanos…</p>}
+                {placesStatus === 'loading' && (
+                  <p className="amap-places-message">
+                    <i className="amap-spinner" aria-hidden="true" /> Consultando datos abiertos cercanos…
+                  </p>
+                )}
                 {placesStatus === 'error' && (
-                  <div className="location-places-message location-places-message--error" role="alert">
+                  <div className="amap-places-message amap-places-message--error" role="alert">
                     <p>{placesError}</p>
                     <button onClick={() => void searchNearbyPlaces()}>VOLVER A INTENTAR</button>
                   </div>
                 )}
                 {placesStatus === 'ready' && places.length === 0 && (
-                  <p className="location-places-message">OpenStreetMap todavía no tiene locales etiquetados en esta zona.</p>
+                  <p className="amap-places-message">OpenStreetMap todavía no tiene locales etiquetados en esta zona.</p>
                 )}
                 {places.length > 0 && (
-                  <div className="location-place-list">
-                    {places.map((place) => (
+                  <div className="amap-place-list">
+                    {places.map((place, index) => (
                       <button
                         key={place.id}
-                        className={`location-place-result${selectedPlace?.id === place.id ? ' location-place-result--active' : ''}`}
+                        className={`amap-place-row${selectedPlace?.id === place.id ? ' is-active' : ''}`}
                         onClick={() => setSelectedPlace(place)}
                       >
-                        <span><b>{place.tags.name}</b><small>{placeCategory(place.tags)}</small></span>
-                        <small>{formatDistance(place.distance)}</small>
+                        <span className="amap-place-index" aria-hidden="true">
+                          {String(index + 1).padStart(2, '0')}
+                        </span>
+                        <span className="amap-place-copy">
+                          <b>{place.tags.name}</b>
+                          <small>{placeCategory(place.tags)}</small>
+                        </span>
+                        <small className="amap-place-distance">{formatDistance(place.distance)}</small>
                       </button>
                     ))}
                   </div>
                 )}
                 {selectedPlace && (
-                  <div className="location-place-details">
-                    <b>{selectedPlace.tags.name}</b>
-                    <small className="location-place-kind">{placeCategory(selectedPlace.tags)} · {formatDistance(selectedPlace.distance)}</small>
-                    {photosStatus === 'loading' && <small className="location-photo-message">Buscando imágenes con licencia abierta…</small>}
-                    {photosStatus === 'error' && <small className="location-photo-message location-photo-message--error">{photosError}</small>}
-                    {photosStatus === 'ready' && photos.length === 0 && <small className="location-photo-message">No se encontraron fotos de este lugar en Wikimedia Commons.</small>}
+                  <div className="amap-place-details">
+                    <div className="amap-place-details-head">
+                      <b>{selectedPlace.tags.name}</b>
+                      <small>{placeCategory(selectedPlace.tags)} · {formatDistance(selectedPlace.distance)}</small>
+                    </div>
+                    {photosStatus === 'loading' && <small className="amap-photo-message">Buscando imágenes con licencia abierta…</small>}
+                    {photosStatus === 'error' && <small className="amap-photo-message amap-photo-message--error">{photosError}</small>}
+                    {photosStatus === 'ready' && photos.length === 0 && <small className="amap-photo-message">No se encontraron fotos de este lugar en Wikimedia Commons.</small>}
                     {photos.map((photo) => (
-                      <figure className="location-place-photo" key={photo.pageUrl}>
+                      <figure className="amap-photo" key={photo.pageUrl}>
                         <img src={photo.imageUrl} alt={`${photo.title} · ${selectedPlace.tags.name}`} loading="lazy" />
                         <figcaption>
                           {photo.artist && <span>{photo.artist}</span>}
@@ -489,7 +560,7 @@ export function LocationMap({
                         </figcaption>
                       </figure>
                     ))}
-                    <dl className="location-place-facts">
+                    <dl className="amap-facts">
                       {([
                         ['Dirección', ['addr:street', 'addr:housenumber', 'addr:city']],
                         ['Horario', ['opening_hours']],
@@ -503,13 +574,12 @@ export function LocationMap({
                     </dl>
                   </div>
                 )}
-                <small className="location-places-attribution">Datos © OpenStreetMap contributors · Fotos © sus autores, Wikimedia Commons</small>
+                <small className="amap-places-attribution">Datos © OpenStreetMap contributors · Fotos © sus autores, Wikimedia Commons</small>
               </aside>
             )}
-            <span className="location-map-corner location-map-corner--tl" />
-            <span className="location-map-corner location-map-corner--br" />
           </div>
-          <footer className="location-attribution">
+
+          <footer className="amap-footer">
             <span>MAPA © OPENSTREETMAP · DATOS ABIERTOS</span>
             <span>{location.source === 'manual'
               ? 'WINDOWS SE REANUDA SI OFRECE UNA POSICIÓN MÁS PRECISA'
@@ -517,22 +587,25 @@ export function LocationMap({
           </footer>
         </>
       ) : (
-        <div className={`location-empty location-empty--${location.status}`}>
-          <span className="location-empty-mark" aria-hidden="true">{location.status === 'permission-denied' ? '!' : '⌖'}</span>
+        <div className={`amap-empty amap-empty--${location.status}`}>
+          <div className="amap-empty-visual" aria-hidden="true">
+            <i /><i />
+            <span>{location.status === 'permission-denied' ? '!' : '⌖'}</span>
+          </div>
+          <span className="amap-empty-code">AURA GEO // {emptyCode}</span>
           <h2>{location.status === 'permission-denied' ? 'Ubicación desactivada' : 'Buscando tu ubicación'}</h2>
           <p>
             {location.status === 'permission-denied'
               ? 'Jefe, necesito que actives la ubicación en tu PC. Aura la volverá a consultar automáticamente cuando Windows la habilite.'
               : location.message ?? 'Consultando el servicio de ubicación de Windows…'}
           </p>
-          {actionError && <p className="location-error">{actionError}</p>}
           {location.status === 'permission-denied' && (
-            <button className="location-settings-button" onClick={() => void openLocationSettings()}>
+            <button className="amap-empty-button" onClick={() => void openLocationSettings()}>
               ABRIR CONFIGURACIÓN DE UBICACIÓN
             </button>
           )}
           {location.status === 'unavailable' && (
-            <button className="location-settings-button" onClick={retryLocation}>
+            <button className="amap-empty-button" onClick={retryLocation}>
               VOLVER A INTENTAR
             </button>
           )}

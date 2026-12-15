@@ -59,7 +59,8 @@ SMALLTALK_NOTE = (
 )
 
 ACTIONS = ("create_task", "complete_task", "reschedule_task", "list_tasks",
-           "chat", "launch_app", "open_url", "open_site", "close_app", "media",
+           "chat", "launch_app", "open_url", "open_site", "open_map",
+           "close_app", "media",
            "web_search", "play_music", "spotify_favorite", "work_mode",
            "wrap_up", "notion_write", "notion_lookup",
            "create_folder", "create_file", "append_file", "read_file",
@@ -77,7 +78,7 @@ SYSTEM_PROMPT = (
     "Responde EXCLUSIVAMENTE un JSON, sin texto fuera del JSON, con "
     "esta forma:\n"
     '{"action": "create_task|complete_task|reschedule_task|list_tasks|chat|'
-    'launch_app|open_url|open_site|close_app|media|web_search|play_music|'
+    'launch_app|open_url|open_site|open_map|close_app|media|web_search|play_music|'
     'spotify_favorite|work_mode|wrap_up|notion_write|notion_lookup|'
     'create_folder|create_file|append_file|read_file|delete_file", '
     '"title": "<tarea literal del usuario>", "due_phrase": "<fragmento de '
@@ -121,6 +122,9 @@ SYSTEM_PROMPT = (
     "'abre el sitio de roblox', 'entra a la web de path') -> open_site con "
     "arg = el nombre tal como lo dijo. Aura busca el dominio oficial y lo "
     "confirma en vivo; NO escribas una URL ni dominio en arg.\n"
+    "- Si pide abrir o mostrar el MAPA ('abre el mapa', 'muéstrame el "
+    "mapa', 'abre google maps') -> open_map. Es la consola de mapa de Aura, "
+    "no una app externa ni una página web.\n"
     "- Si dice 'cierra X'/'mata X' siendo X una APP abierta -> close_app "
     "con app_name igual al nombre corto (no carpetas ni archivos).\n"
     "- Si pide EMPEZAR su jornada o ponerse a trabajar ('es hora de "
@@ -242,7 +246,7 @@ STREAM_SYSTEM_PROMPT = (
     "pendiente, abrir una app o un enlace): responde SOLO un JSON, sin "
     "texto alrededor, con esta forma:\n"
     '{"action": "create_task|complete_task|reschedule_task|list_tasks|'
-    'launch_app|open_url|open_site|close_app|media|web_search|play_music|'
+    'launch_app|open_url|open_site|open_map|close_app|media|web_search|play_music|'
     'spotify_favorite|work_mode|wrap_up|notion_write|notion_lookup|'
     'create_folder|create_file|append_file|read_file|delete_file", '
     '"title": "<tarea literal del usuario>", "due_phrase": "<fecha tal '
@@ -277,6 +281,9 @@ STREAM_SYSTEM_PROMPT = (
     "'abre roblox', 'entra al sitio de epic games') -> open_site con arg "
     "= el nombre tal como lo dijo. Aura encuentra y confirma el dominio "
     "oficial en vivo; NO escribas URLs ni dominios.\n"
+    "- Si pide abrir o mostrar el MAPA ('abre el mapa', 'muéstrame el "
+    "mapa', 'abre google maps') -> open_map. Es la consola de mapa de "
+    "Aura, no una app externa ni una página web.\n"
     "- Si dice 'cierra X' siendo X una APP abierta -> close_app.\n"
     "- Si pide EMPEZAR a trabajar o ponerse en modo trabajo ('es hora de "
     "trabajar', 'a darle', 'a chambear', 'modo enfoque') -> work_mode "

@@ -180,6 +180,7 @@ def spoken_stream_cut() -> str:
 # cierralo", "hazlo otra vez"). Se guardan como turno del asistente.
 _ACTION_LABELS = {
     "open_app": "abrir app",
+    "open_map": "abrir mapa",
     "open_url": "abrir enlace",
     "close_app": "cerrar app",
     "work_mode": "iniciar modo trabajo",
@@ -1322,6 +1323,8 @@ class Brain:
             return Command("open_url", arg=task.arg)
         if task.action == "open_site":
             return Command("open_site", arg=task.arg or task.title)
+        if task.action == "open_map":
+            return Command("open_map")
         if task.action == "close_app":
             return Command("close_app", arg=task.app_name or task.title
                            or task.arg)

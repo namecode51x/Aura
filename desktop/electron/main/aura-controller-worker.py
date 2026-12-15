@@ -115,7 +115,18 @@ class ElectronWindowBridge:
     def speaking(self, speaking: bool) -> None:
         emit({"type": "state", "state": "speaking" if speaking else "idle"})
 
+    _SECTIONS = frozenset({
+        "inicio", "chat", "lanzadera", "tareas", "automatizaciones",
+        "pantalla", "mapa", "clima", "sistema", "configuracion",
+        "personalizacion",
+    })
+
     def event(self, name: str, *args, **_kwargs) -> None:
+        if name in {"open_section", "navigate_section"} and args:
+            section = str(args[0] or "").strip().lower()
+            if section in self._SECTIONS:
+                emit({"type": "navigate-section", "section": section})
+            return
         if name == "voice_call_state" and args and args[0] in {
                 "inactive", "waiting", "listening", "thinking", "speaking",
                 "paused"}:

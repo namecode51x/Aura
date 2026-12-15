@@ -205,6 +205,7 @@ let quitting = false;
 let startupHidden = process.argv.includes('--hidden');
 let mainWindowReady = false;
 let pendingWindowOpen: 'window' | 'control-panel' | null = null;
+let pendingSection: AuraSection | null = null;
 let stdoutBuffer = '';
 let conversationStdoutBuffer = '';
 let locationStdoutBuffer = '';
@@ -587,6 +588,23 @@ function revealWindow(mode: 'window' | 'control-panel' = 'window'): void {
 
 function showWindow(): void {
   revealWindow('window');
+}
+
+function navigateToSection(section: AuraSection): void {
+  if (section === 'mapa' && !settings.modules.map) {
+    settings = { ...settings, modules: { ...settings.modules, map: true } };
+    broadcastPreferences();
+    void saveSettings().catch((error: unknown) => {
+      console.error('No se pudo guardar el módulo Mapa en la configuración:', error);
+    });
+  }
+  revealWindow('window');
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindowReady) {
+    pendingSection = null;
+    mainWindow.webContents.send('aura:navigate-section', section);
+    return;
+  }
+  pendingSection = section;
 }
 
 function showControlPanel(): void {
@@ -1404,6 +1422,14 @@ function parseConversationOutput(chunk: Buffer): void {
           .includes(event.state)) {
         voiceCallState = event.state as VoiceCallState;
         mainWindow?.webContents.send('aura:voice-call-state', voiceCallState);
+        continue;
+      }
+      if (event.type === 'navigate-section') {
+        if (typeof event.section === 'string' && auraSections.has(event.section as AuraSection)) {
+          navigateToSection(event.section as AuraSection);
+        } else {
+          console.error('Aura pidió abrir una pantalla desconocida.');
+        }
         continue;
       }
       if (event.type === 'integration-result' && typeof event.requestId === 'string') {
@@ -4658,6 +4684,11 @@ function createWindow(): void {
     if (accessLocked) showControlPanel();
     else if (pendingWindowOpen === 'control-panel') showControlPanel();
     else if (pendingWindowOpen === 'window' || !startupHidden) showWindow();
+    if (pendingSection) {
+      const section = pendingSection;
+      pendingSection = null;
+      mainWindow?.webContents.send('aura:navigate-section', section);
+    }
   });
   mainWindow.on('show', () => {
     if (mainWindow) focusMainWindow(mainWindow);
@@ -4669,6 +4700,7 @@ function createWindow(): void {
     mainWindow = null;
     mainWindowReady = false;
     pendingWindowOpen = null;
+    pendingSection = null;
   });
 }
 

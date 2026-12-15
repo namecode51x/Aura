@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 
 # "Aura" is optional in the chat window; everything typed there is addressed
-# to Aura. If present, it is simply stripped: "aura, abre vscode" -> "abre vscode"
-import re
-
+# to Aura. If present, it is simply stripped: "aura, abre vscode" -> "abre vscode".
+# A greeting right before the wake word is kept as a bare greeting when nothing
+# else follows ("hola aura" -> "hola"), so the turn still has a real intent.
 _WAKE_PREFIX = re.compile(
-    r"^\s*(?:hey\s*|oye\s*|hola\s*)?aura\b[\s,;:!.?]*",
+    r"^\s*(?:(?P<saludo>hola)\b\s*,?\s*|(?:hey|oye)\b\s*)?aura\b[\s,;:!.?]*",
     re.IGNORECASE,
 )
 
@@ -17,11 +18,18 @@ _WAKE_PREFIX = re.compile(
 def strip_wake_prefix(text: str) -> str:
     """Remove a leading wake word (' aura', 'x Aura,'). Idempotent."""
     text = (text or "").strip()
+    saludo = ""
     while True:
-        stripped = _WAKE_PREFIX.sub("", text)
-        if stripped == text:
-            return stripped.strip()
-        text = stripped
+        match = _WAKE_PREFIX.match(text)
+        if match is None:
+            break
+        if match.group("saludo"):
+            saludo = "hola"
+        text = text[match.end():]
+    result = text.strip()
+    if not result and saludo:
+        return saludo
+    return result
 
 
 def normalize(text: str) -> str:

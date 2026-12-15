@@ -9,6 +9,7 @@ import './ui/aura-v2-views.css';
 import './ui/aura-tokens.css';
 import './ui/aura-glass.css';
 import './ui/aura-redesign.css';
+import './ui/aura-map.css';
 
 if (new URLSearchParams(window.location.search).has('mediaWidget')) {
   document.documentElement.classList.add('media-widget-html');

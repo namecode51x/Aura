@@ -1,0 +1,1140 @@
+/* Aura Map · consola geoespacial estilo HUD.
+   Se carga al final para dar al módulo Mapa su propia ventana tecnológica
+   sin alterar el resto del sistema visual. */
+
+.app-shell .aura-map {
+  --amap-accent: var(--cyan, #54d9ff);
+  --amap-accent-2: color-mix(in srgb, var(--amap-accent) 62%, #ffffff);
+  --amap-line: color-mix(in srgb, var(--amap-accent) 28%, transparent);
+  --amap-line-soft: color-mix(in srgb, var(--amap-accent) 13%, transparent);
+  --amap-muted: #86a2b4;
+  --amap-dim: #5d7789;
+  --amap-mono: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 440px;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--amap-accent) 30%, rgba(132, 170, 200, .22));
+  border-radius: 18px;
+  background:
+    radial-gradient(120% 90% at 8% -12%, color-mix(in srgb, var(--amap-accent) 14%, transparent), transparent 56%),
+    radial-gradient(90% 80% at 100% 112%, rgba(22, 82, 122, .18), transparent 62%),
+    linear-gradient(160deg, rgba(7, 14, 23, .95), rgba(4, 8, 14, .98));
+  box-shadow:
+    0 22px 55px rgba(0, 0, 0, .38),
+    inset 0 1px 0 rgba(200, 240, 255, .07),
+    0 0 0 1px rgba(2, 7, 12, .6);
+  color: var(--v3-text, #e6f4fb);
+  font-family: var(--v3-font-ui, 'Segoe UI Variable Text', 'Segoe UI', sans-serif);
+  isolation: isolate;
+}
+
+.app-shell .aura-map::before {
+  content: '';
+  display: block;
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(180deg, transparent 0 3px, rgba(130, 210, 255, .018) 3px 4px),
+    linear-gradient(90deg, color-mix(in srgb, var(--amap-accent) 12%, transparent), transparent 28%, transparent 72%, color-mix(in srgb, var(--amap-accent) 10%, transparent));
+  opacity: .8;
+}
+
+.app-shell .aura-map > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* ---------- Cabecera ---------- */
+.app-shell .amap-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 18px 11px;
+  border-bottom: 1px solid var(--amap-line-soft);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--amap-accent) 9%, transparent), transparent 48%);
+}
+
+.app-shell .amap-brand {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+
+.app-shell .amap-radar {
+  position: relative;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--amap-line);
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--amap-accent) 16%, transparent), rgba(4, 12, 20, .65) 72%);
+  box-shadow: inset 0 0 14px color-mix(in srgb, var(--amap-accent) 12%, transparent), 0 0 18px color-mix(in srgb, var(--amap-accent) 8%, transparent);
+}
+
+.app-shell .amap-radar i {
+  position: absolute;
+  border: 1px solid color-mix(in srgb, var(--amap-accent) 24%, transparent);
+  border-radius: 50%;
+}
+
+.app-shell .amap-radar i:nth-child(1) { inset: 5px; }
+.app-shell .amap-radar i:nth-child(2) { inset: 11px; }
+
+.app-shell .amap-radar i:nth-child(3) {
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 1px;
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(90deg, var(--amap-accent), transparent);
+  transform-origin: 0 50%;
+  animation: amap-sweep 3.8s linear infinite;
+}
+
+.app-shell .amap-radar::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  margin: -1.5px 0 0 -1.5px;
+  border-radius: 50%;
+  background: var(--amap-accent-2);
+  box-shadow: 0 0 8px var(--amap-accent);
+}
+
+.app-shell .amap-brand-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.app-shell .amap-kicker {
+  color: var(--amap-muted);
+  font: 500 8.5px/1 var(--amap-mono);
+  letter-spacing: .17em;
+}
+
+.app-shell .amap-brand-copy b {
+  overflow: hidden;
+  color: #eef9fd;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: .01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-shell .amap-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.app-shell .amap-signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border: 1px solid var(--amap-line-soft);
+  border-radius: 999px;
+  background: rgba(5, 14, 23, .62);
+  color: #a9c9d8;
+  font: 500 8.5px/1 var(--amap-mono);
+  letter-spacing: .08em;
+  white-space: nowrap;
+}
+
+.app-shell .amap-signal em {
+  color: var(--amap-dim);
+  font-style: normal;
+}
+
+.app-shell .amap-signal > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #e5bb73;
+  box-shadow: 0 0 0 3px rgba(229, 187, 115, .14);
+  animation: amap-blink 1.8s ease-in-out infinite;
+}
+
+.app-shell .amap-signal--ready > i {
+  background: var(--v3-ok, #5de3bf);
+  box-shadow: 0 0 0 3px rgba(93, 227, 191, .14), 0 0 10px rgba(93, 227, 191, .55);
+}
+
+.app-shell .amap-signal--permission-denied > i,
+.app-shell .amap-signal--unavailable > i {
+  background: #ff8087;
+  box-shadow: 0 0 0 3px rgba(255, 128, 135, .14);
+}
+
+.app-shell .amap-clock {
+  min-width: 68px;
+  color: var(--amap-accent-2);
+  font: 500 12px/1 var(--amap-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .07em;
+  text-align: right;
+}
+
+/* ---------- Telemetría ---------- */
+.app-shell .amap-metrics {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-bottom: 1px solid var(--amap-line-soft);
+  background: rgba(4, 10, 17, .46);
+}
+
+.app-shell .amap-metric {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  padding: 10px 16px;
+}
+
+.app-shell .amap-metric + .amap-metric {
+  border-left: 1px solid var(--amap-line-soft);
+}
+
+.app-shell .amap-metric::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 16px;
+  width: 18px;
+  height: 1px;
+  background: var(--amap-accent);
+  opacity: .55;
+}
+
+.app-shell .amap-metric small {
+  overflow: hidden;
+  color: var(--amap-dim);
+  font: 500 8px/1 var(--amap-mono);
+  letter-spacing: .15em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.app-shell .amap-metric b {
+  overflow: hidden;
+  color: #d3e9f3;
+  font: 500 12px/1.25 var(--amap-mono);
+  letter-spacing: .01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-shell .amap-alert {
+  flex: 0 0 auto;
+  margin: 10px 16px 0;
+  padding: 8px 11px;
+  border: 1px solid rgba(255, 138, 128, .32);
+  border-left: 2px solid #ff8a80;
+  border-radius: 6px;
+  background: rgba(120, 35, 35, .18);
+  color: #ffc2bd;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+/* ---------- Barra de mando ---------- */
+.app-shell .amap-commandbar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 16px 10px;
+  flex-wrap: wrap;
+}
+
+.app-shell .amap-place {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 200px;
+  align-items: center;
+  gap: 11px;
+}
+
+.app-shell .amap-place-mark {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  place-items: center;
+  border: 1px solid var(--amap-line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--amap-accent) 10%, transparent);
+  color: var(--amap-accent-2);
+  font-size: 18px;
+  line-height: 1;
+  box-shadow: inset 0 0 12px color-mix(in srgb, var(--amap-accent) 10%, transparent);
+}
+
+.app-shell .amap-place > div {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.app-shell .amap-place b {
+  overflow: hidden;
+  color: #eef9fd;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: .01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-shell .amap-place small {
+  overflow: hidden;
+  color: var(--amap-muted);
+  font: 10px/1 var(--amap-mono);
+  letter-spacing: .04em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-shell .amap-place small i {
+  color: var(--amap-dim);
+  font-style: normal;
+}
+
+.app-shell .amap-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.app-shell .amap-button {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--amap-line-soft);
+  border-radius: 7px;
+  background: rgba(8, 20, 31, .72);
+  color: #9fc1d1;
+  cursor: pointer;
+  font: 500 8px/1 var(--amap-mono);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  transition: border-color .16s ease, background .16s ease, color .16s ease, box-shadow .16s ease, transform .16s ease;
+}
+
+.app-shell .amap-button span {
+  font-size: 12px;
+  line-height: 0;
+}
+
+.app-shell .amap-button:hover:not(:disabled) {
+  border-color: var(--amap-line);
+  background: color-mix(in srgb, var(--amap-accent) 13%, rgba(8, 20, 31, .82));
+  color: #dff8ff;
+  box-shadow: 0 0 18px color-mix(in srgb, var(--amap-accent) 12%, transparent);
+  transform: translateY(-1px);
+}
+
+.app-shell .amap-button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.app-shell .amap-button--primary {
+  border-color: color-mix(in srgb, var(--amap-accent) 48%, transparent);
+  background: color-mix(in srgb, var(--amap-accent) 16%, rgba(6, 18, 28, .86));
+  color: var(--amap-accent-2);
+  box-shadow: inset 0 0 14px color-mix(in srgb, var(--amap-accent) 10%, transparent);
+}
+
+.app-shell .amap-button--ghost {
+  background: transparent;
+}
+
+/* ---------- Marco del mapa ---------- */
+.app-shell .amap-frame {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 230px;
+  margin: 0 16px 10px;
+  overflow: hidden;
+  border: 1px solid var(--amap-line);
+  border-radius: 12px;
+  background: #050d16;
+  box-shadow: inset 0 0 0 1px rgba(4, 10, 18, .8), inset 0 0 40px rgba(0, 0, 0, .45), 0 12px 30px rgba(0, 0, 0, .28);
+}
+
+.app-shell .amap-frame::after {
+  content: '';
+  position: absolute;
+  z-index: 260;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at center, transparent 46%, rgba(1, 6, 12, .5) 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--amap-accent) 5%, transparent), transparent 30%);
+}
+
+.app-shell .aura-map .location-leaflet-map {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  background: #061019;
+  font-family: var(--v3-font-ui, 'Segoe UI Variable Text', 'Segoe UI', sans-serif);
+}
+
+.app-shell .aura-map .location-leaflet-map .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) saturate(.55) brightness(.76) contrast(1.08);
+}
+
+.app-shell .aura-map .leaflet-control-attribution {
+  padding: 2px 7px;
+  border-top-left-radius: 6px;
+  background: rgba(3, 9, 15, .78);
+  color: #6f8b9e;
+  font: 8px/1.4 var(--amap-mono);
+}
+
+.app-shell .aura-map .leaflet-control-attribution a {
+  color: #8fd8ea;
+}
+
+.app-shell .amap-grid {
+  position: absolute;
+  z-index: 250;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--amap-accent) 10%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--amap-accent) 10%, transparent) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse at center, #000 22%, transparent 88%);
+  opacity: .55;
+}
+
+.app-shell .amap-scan {
+  position: absolute;
+  z-index: 250;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 24%;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--amap-accent) 12%, transparent) 55%, color-mix(in srgb, var(--amap-accent) 34%, transparent) 99%, transparent);
+  opacity: .5;
+  transform: translateY(-110%);
+  animation: amap-scan 7.5s linear infinite;
+}
+
+.app-shell .amap-reticle {
+  position: absolute;
+  z-index: 640;
+  top: 50%;
+  left: 50%;
+  width: 42px;
+  height: 42px;
+  margin: -21px 0 0 -21px;
+  border: 1px solid color-mix(in srgb, var(--amap-accent) 32%, transparent);
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: .5;
+  animation: amap-blink 4.5s ease-in-out infinite;
+}
+
+.app-shell .amap-reticle::before,
+.app-shell .amap-reticle::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+
+.app-shell .amap-reticle::before {
+  top: 50%;
+  right: -15px;
+  left: -15px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--amap-accent) 0 14px, transparent 14px calc(100% - 14px), var(--amap-accent) calc(100% - 14px));
+  opacity: .65;
+}
+
+.app-shell .amap-reticle::after {
+  top: -15px;
+  bottom: -15px;
+  left: 50%;
+  width: 1px;
+  background: linear-gradient(180deg, var(--amap-accent) 0 14px, transparent 14px calc(100% - 14px), var(--amap-accent) calc(100% - 14px));
+  opacity: .65;
+}
+
+.app-shell .amap-corner {
+  position: absolute;
+  z-index: 640;
+  width: 18px;
+  height: 18px;
+  border: 0 solid var(--amap-accent);
+  pointer-events: none;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--amap-accent) 45%, transparent));
+}
+
+.app-shell .amap-corner--tl { top: 8px; left: 8px; border-top-width: 2px; border-left-width: 2px; border-top-left-radius: 3px; }
+.app-shell .amap-corner--tr { top: 8px; right: 8px; border-top-width: 2px; border-right-width: 2px; border-top-right-radius: 3px; }
+.app-shell .amap-corner--bl { bottom: 8px; left: 8px; border-bottom-width: 2px; border-left-width: 2px; border-bottom-left-radius: 3px; }
+.app-shell .amap-corner--br { right: 8px; bottom: 8px; border-right-width: 2px; border-bottom-width: 2px; border-bottom-right-radius: 3px; }
+
+.app-shell .amap-map-tag {
+  position: absolute;
+  z-index: 640;
+  top: 12px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  border: 1px solid var(--amap-line-soft);
+  border-radius: 5px;
+  background: rgba(3, 10, 17, .78);
+  color: #81a5b8;
+  font: 500 8px/1 var(--amap-mono);
+  letter-spacing: .12em;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.app-shell .amap-map-tag i {
+  width: 14px;
+  height: 1px;
+  background: var(--amap-accent);
+  opacity: .6;
+}
+
+.app-shell .amap-compass {
+  position: absolute;
+  z-index: 640;
+  top: 42px;
+  right: 14px;
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid var(--amap-line);
+  border-radius: 50%;
+  background: rgba(3, 10, 17, .72);
+  color: var(--amap-accent-2);
+  font: 600 9px/1 var(--amap-mono);
+  pointer-events: none;
+  box-shadow: inset 0 0 14px color-mix(in srgb, var(--amap-accent) 8%, transparent);
+}
+
+.app-shell .amap-compass::before {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border: 1px dashed color-mix(in srgb, var(--amap-accent) 28%, transparent);
+  border-radius: 50%;
+  animation: amap-spin 18s linear infinite;
+}
+
+.app-shell .amap-compass span {
+  position: relative;
+  z-index: 1;
+  transform: translateY(-8px);
+}
+
+.app-shell .amap-compass i {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1px;
+  height: 9px;
+  background: linear-gradient(180deg, var(--amap-accent), transparent);
+  transform-origin: 50% 0;
+}
+
+.app-shell .aura-map .map-zoom-controls {
+  position: absolute;
+  z-index: 660;
+  right: 12px;
+  bottom: 42px;
+  display: grid;
+  gap: 6px;
+}
+
+.app-shell .aura-map .map-zoom-controls button {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid var(--amap-line);
+  border-radius: 8px;
+  background: rgba(3, 10, 17, .82);
+  color: var(--amap-accent-2);
+  cursor: pointer;
+  font: 400 18px/1 var(--amap-mono);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  transition: border-color .16s ease, background .16s ease, box-shadow .16s ease;
+}
+
+.app-shell .aura-map .map-zoom-controls button:hover {
+  border-color: var(--amap-accent);
+  background: color-mix(in srgb, var(--amap-accent) 16%, rgba(3, 10, 17, .86));
+  box-shadow: 0 0 16px color-mix(in srgb, var(--amap-accent) 16%, transparent);
+}
+
+.app-shell .amap-tile-error {
+  position: absolute;
+  z-index: 650;
+  right: 12px;
+  bottom: 124px;
+  max-width: 230px;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 180, 122, .35);
+  border-radius: 8px;
+  background: rgba(4, 12, 19, .92);
+  color: #ffc184;
+  font-size: 10px;
+  line-height: 1.5;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, .35);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+/* ---------- Panel de lugares cercanos ---------- */
+.app-shell .amap-places {
+  position: absolute;
+  z-index: 670;
+  top: 14px;
+  bottom: 14px;
+  left: 14px;
+  display: flex;
+  width: min(330px, calc(100% - 28px));
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--amap-line);
+  border-radius: 12px;
+  background: linear-gradient(160deg, rgba(6, 16, 26, .95), rgba(3, 9, 15, .97));
+  box-shadow: 0 18px 40px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(190, 235, 255, .08), 0 0 28px color-mix(in srgb, var(--amap-accent) 8%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+}
+
+.app-shell .amap-places-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 12px 11px;
+  border-bottom: 1px solid var(--amap-line-soft);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--amap-accent) 9%, transparent), transparent);
+}
+
+.app-shell .amap-places-head > div {
+  display: grid;
+  gap: 4px;
+}
+
+.app-shell .amap-places-kicker {
+  color: var(--amap-dim);
+  font: 500 7.5px/1 var(--amap-mono);
+  letter-spacing: .14em;
+}
+
+.app-shell .amap-places-head b {
+  color: #e3f6fc;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: .04em;
+}
+
+.app-shell .amap-places-head small {
+  color: var(--amap-muted);
+  font: 9px/1.3 var(--amap-mono);
+  letter-spacing: .03em;
+}
+
+.app-shell .amap-places-head button {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--amap-line-soft);
+  border-radius: 6px;
+  background: rgba(6, 16, 26, .6);
+  color: #a8c9d8;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.app-shell .amap-places-head button:hover {
+  border-color: var(--amap-line);
+  background: color-mix(in srgb, var(--amap-accent) 12%, transparent);
+  color: #effbff;
+}
+
+.app-shell .amap-places-message {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 14px 12px;
+  color: #9bb7c7;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.app-shell .amap-places-message--error {
+  flex-direction: column;
+  align-items: flex-start;
+  color: #ffc0a8;
+}
+
+.app-shell .amap-places-message p {
+  margin: 0;
+}
+
+.app-shell .amap-places-message button {
+  padding: 7px 9px;
+  border: 1px solid var(--amap-line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--amap-accent) 12%, transparent);
+  color: #dcf7ff;
+  cursor: pointer;
+  font: 500 8px/1 var(--amap-mono);
+  letter-spacing: .1em;
+}
+
+.app-shell .amap-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  border: 1px solid var(--amap-line);
+  border-top-color: var(--amap-accent);
+  border-radius: 50%;
+  animation: amap-spin .9s linear infinite;
+}
+
+.app-shell .amap-place-list {
+  flex: 0 1 auto;
+  max-height: 40%;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--amap-line-soft);
+  scrollbar-color: color-mix(in srgb, var(--amap-accent) 28%, transparent) transparent;
+  scrollbar-width: thin;
+}
+
+.app-shell .amap-place-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 0;
+  border-bottom: 1px solid rgba(120, 180, 210, .07);
+  background: transparent;
+  color: #8da9b9;
+  cursor: pointer;
+  text-align: left;
+  transition: background .14s ease, color .14s ease;
+}
+
+.app-shell .amap-place-row:hover,
+.app-shell .amap-place-row.is-active {
+  background: color-mix(in srgb, var(--amap-accent) 10%, transparent);
+}
+
+.app-shell .amap-place-row.is-active {
+  box-shadow: inset 2px 0 0 var(--amap-accent);
+}
+
+.app-shell .amap-place-index {
+  color: var(--amap-dim);
+  font: 500 8px/1 var(--amap-mono);
+  letter-spacing: .06em;
+}
+
+.app-shell .amap-place-row.is-active .amap-place-index {
+  color: var(--amap-accent);
+}
+
+.app-shell .amap-place-copy {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 4px;
+}
+
+.app-shell .amap-place-copy b {
+  overflow: hidden;
+  color: #d9edf5;
+  font-size: 11px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-shell .amap-place-copy small {
+  color: #7895a6;
+  font-size: 9px;
+  text-transform: capitalize;
+}
+
+.app-shell .amap-place-distance {
+  color: #92b3c3;
+  font: 500 9px/1 var(--amap-mono);
+  white-space: nowrap;
+}
+
+.app-shell .amap-place-details {
+  min-height: 0;
+  padding: 12px;
+  overflow-y: auto;
+  scrollbar-color: color-mix(in srgb, var(--amap-accent) 28%, transparent) transparent;
+  scrollbar-width: thin;
+}
+
+.app-shell .amap-place-details-head {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.app-shell .amap-place-details-head b {
+  color: #eefaff;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.app-shell .amap-place-details-head small {
+  color: var(--amap-muted);
+  font: 9px/1.4 var(--amap-mono);
+  letter-spacing: .02em;
+  text-transform: capitalize;
+}
+
+.app-shell .amap-photo-message {
+  display: block;
+  margin-top: 6px;
+  color: #7c98a8;
+  font-size: 10px;
+}
+
+.app-shell .amap-photo-message--error {
+  color: #ffb8a0;
+}
+
+.app-shell .amap-photo {
+  margin: 10px 0 0;
+}
+
+.app-shell .amap-photo img {
+  display: block;
+  width: 100%;
+  max-height: 150px;
+  border: 1px solid var(--amap-line-soft);
+  border-radius: 8px;
+  background: #0a1c29;
+  object-fit: cover;
+}
+
+.app-shell .amap-photo figcaption {
+  display: grid;
+  gap: 3px;
+  margin-top: 5px;
+  color: #6d8a9a;
+  font: 8px/1.4 var(--amap-mono);
+  overflow-wrap: anywhere;
+}
+
+.app-shell .amap-facts {
+  display: grid;
+  gap: 7px;
+  margin: 11px 0 0;
+}
+
+.app-shell .amap-facts > div {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(120, 180, 210, .07);
+}
+
+.app-shell .amap-facts dt {
+  color: #6f8d9e;
+  font: 500 8px/1.4 var(--amap-mono);
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.app-shell .amap-facts dd {
+  margin: 0;
+  color: #b5d0db;
+  font-size: 10px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.app-shell .amap-places-attribution {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--amap-line-soft);
+  color: #5f7b8c;
+  font: 7.5px/1.4 var(--amap-mono);
+  letter-spacing: .04em;
+}
+
+/* ---------- Pie ---------- */
+.app-shell .amap-footer {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 17px 12px;
+  color: var(--amap-dim);
+  font: 500 8px/1.4 var(--amap-mono);
+  letter-spacing: .08em;
+}
+
+.app-shell .amap-footer span:last-child {
+  text-align: right;
+}
+
+/* ---------- Estado sin coordenadas ---------- */
+.app-shell .amap-empty {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 250px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 26px 24px 30px;
+  overflow: hidden;
+  text-align: center;
+  background: radial-gradient(ellipse at 50% 45%, color-mix(in srgb, var(--amap-accent) 10%, transparent), transparent 62%);
+}
+
+.app-shell .amap-empty--permission-denied { --amap-accent: #e5bb73; }
+.app-shell .amap-empty--unavailable { --amap-accent: #e58b8f; }
+
+.app-shell .amap-empty::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(color-mix(in srgb, var(--amap-accent) 8%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--amap-accent) 8%, transparent) 1px, transparent 1px);
+  background-size: 38px 38px;
+  mask-image: radial-gradient(ellipse at center, #000, transparent 72%);
+  opacity: .5;
+}
+
+.app-shell .amap-empty > * {
+  position: relative;
+}
+
+.app-shell .amap-empty-visual {
+  position: relative;
+  display: grid;
+  width: 86px;
+  height: 86px;
+  place-items: center;
+  margin-bottom: 16px;
+}
+
+.app-shell .amap-empty-visual i {
+  position: absolute;
+  border: 1px solid var(--amap-line);
+  border-radius: 50%;
+}
+
+.app-shell .amap-empty-visual i:nth-child(1) {
+  inset: 0;
+  border-style: dashed;
+  animation: amap-spin 22s linear infinite;
+}
+
+.app-shell .amap-empty-visual i:nth-child(2) {
+  inset: 14px;
+  border-color: color-mix(in srgb, var(--amap-accent) 38%, transparent);
+  box-shadow: inset 0 0 18px color-mix(in srgb, var(--amap-accent) 12%, transparent), 0 0 28px color-mix(in srgb, var(--amap-accent) 8%, transparent);
+}
+
+.app-shell .amap-empty-visual span {
+  position: relative;
+  z-index: 1;
+  color: var(--amap-accent-2);
+  font-size: 30px;
+  line-height: 1;
+  text-shadow: 0 0 18px color-mix(in srgb, var(--amap-accent) 45%, transparent);
+}
+
+.app-shell .amap-empty-code {
+  color: var(--amap-muted);
+  font: 500 9px/1 var(--amap-mono);
+  letter-spacing: .16em;
+}
+
+.app-shell .amap-empty h2 {
+  margin: 12px 0 8px;
+  color: #e7f7fd;
+  font-size: 20px;
+  font-weight: 400;
+  letter-spacing: -.01em;
+}
+
+.app-shell .amap-empty p {
+  max-width: 460px;
+  margin: 0;
+  color: #91adbd;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.app-shell .amap-empty > small {
+  margin-top: 16px;
+  color: #5f7b8c;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.app-shell .amap-empty-button {
+  min-height: 38px;
+  margin-top: 18px;
+  padding: 0 15px;
+  border: 1px solid color-mix(in srgb, var(--amap-accent) 46%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--amap-accent) 14%, rgba(6, 18, 28, .8));
+  color: #e2f8ff;
+  cursor: pointer;
+  font: 500 9px/1 var(--amap-mono);
+  letter-spacing: .12em;
+  transition: border-color .16s ease, background .16s ease, box-shadow .16s ease;
+}
+
+.app-shell .amap-empty-button:hover {
+  border-color: var(--amap-accent);
+  background: color-mix(in srgb, var(--amap-accent) 22%, rgba(6, 18, 28, .85));
+  box-shadow: 0 0 22px color-mix(in srgb, var(--amap-accent) 16%, transparent);
+}
+
+@keyframes amap-sweep {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes amap-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes amap-scan {
+  0% { opacity: 0; transform: translateY(-115%); }
+  10% { opacity: .55; }
+  85% { opacity: .45; }
+  100% { opacity: 0; transform: translateY(520%); }
+}
+
+@keyframes amap-blink {
+  0%, 100% { opacity: .55; }
+  50% { opacity: 1; }
+}
+
+@media (max-width: 860px) {
+  .app-shell .amap-header {
+    flex-wrap: wrap;
+  }
+
+  .app-shell .amap-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .app-shell .amap-metric:nth-child(3) {
+    border-top: 1px solid var(--amap-line-soft);
+    border-left: 0;
+  }
+
+  .app-shell .amap-metric:nth-child(4) {
+    border-top: 1px solid var(--amap-line-soft);
+  }
+
+  .app-shell .amap-footer {
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .app-shell .amap-footer span:last-child {
+    text-align: left;
+  }
+}
+
+@media (max-width: 720px) {
+  .app-shell .amap-brand-copy .amap-kicker,
+  .app-shell .amap-clock {
+    display: none;
+  }
+
+  .app-shell .amap-commandbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .app-shell .amap-actions {
+    justify-content: flex-start;
+  }
+
+  .app-shell .amap-map-tag {
+    display: none;
+  }
+
+  .app-shell .amap-compass {
+    top: 12px;
+  }
+}
+
+.app-shell--low-power .aura-map *,
+.app-shell--low-power .aura-map *::before,
+.app-shell--low-power .aura-map *::after {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell .aura-map *,
+  .app-shell .aura-map *::before,
+  .app-shell .aura-map *::after {
+    animation: none !important;
+    transition-duration: .01ms !important;
+  }
+}

@@ -2776,7 +2776,9 @@ class AuraApp:
     # -- chat input ------------------------------------------------------------
     def handle_user_text(self, raw: str, voice: bool = False) -> None:
         """Un turno del usuario. `voice=True` viene de una transcripción."""
+        raw_text = (raw or "").strip()
         cleaned = prompt.strip_wake_prefix(raw).strip()
+        bare_wake = False
         if voice:
             # Solo los turnos HABLADOS pasan por el oído natural.
             cleaned = self._prepare_voice_input(cleaned)
@@ -2790,6 +2792,15 @@ class AuraApp:
                          "¿Podría repetirlo?")
                 self._chat_message("aura", sorry)
                 return
+        elif not cleaned:
+            if not raw_text:
+                return
+            # Escribir solo la wake word («aura», «hey aura», «oye aura») es
+            # un saludo, no un turno vacío. Sin esto se guardaba un mensaje
+            # `user` vacío y un pendiente viejo (p. ej. Notion) podía
+            # secuestrar el turno antes de que el router respondiera.
+            cleaned = "hola"
+            bare_wake = True
 
         call_request = re.sub(r"\s+", " ", cleaned.lower()).strip(" .!?¿¡")
         if call_request in {
@@ -2983,7 +2994,7 @@ class AuraApp:
         profile_request = profile_mod.parse_command(cleaned)
         alias_request = aliases_mod.parse_command(cleaned)
         memory_request = memory.parse_memory_command(cleaned)
-        displayed_input = cleaned
+        displayed_input = raw_text if bare_wake else cleaned
         if profile_request is not None:
             if profile_request.action == "show":
                 displayed_input = "Consulta del perfil local."
@@ -4746,6 +4757,8 @@ class AuraApp:
         if intent == "open_app":
             self._open_app(command.arg,
                            extra_arg=command.slots.get("extra_args") or None)
+        elif intent == "open_map":
+            self._open_map()
         elif intent == "open_url":
             self._open_url(command.arg)
         elif intent == "open_site":
@@ -5734,6 +5747,29 @@ class AuraApp:
     def _open_confirmation(self, alias: str) -> str:
         """Confirma el inicio de una apertura con la voz propia de Aura."""
         return f"Por supuesto, señor, abriendo {alias}."
+
+    def _open_map(self) -> None:
+        """Abre la consola cartográfica de Aura en el panel de escritorio."""
+        window = getattr(self, "window", None)
+        event = getattr(window, "event", None)
+        opened = False
+        if callable(event):
+            try:
+                event("open_section", "mapa")
+                opened = True
+            except Exception:
+                self.log.warning("no pude abrir el mapa en el panel",
+                                 exc_info=True)
+        self.db.audit(
+            "intent_decision",
+            f"intent=open_map decision={'panel_hud' if opened else 'panel_unavailable'}")
+        if opened:
+            self._chat_message("aura", "Abriendo el mapa, señor.")
+        else:
+            self._chat_message(
+                "aura",
+                "El mapa está disponible en el panel de Aura, en la "
+                "sección Mapa.")
 
     def _open_app(self, alias: str, extra_arg: str | None = None) -> None:
         # 1) lista de siempre (no necesita permiso extra)

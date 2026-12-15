@@ -72,6 +72,33 @@ class RouterTests(unittest.TestCase):
     def test_media_does_not_eat_phrase_with_extra(self):
         self.assertIsNone(router.route("abre spotify y dale play"))
 
+    def test_open_map_phrases(self):
+        for phrase in (
+                "abre el mapa", "ábreme el mapa", "abrime el mapa",
+                "abrir el mapa", "muéstrame el mapa", "muestra el mapa",
+                "enséñame el mapa", "abre google maps",
+                "abre el mapa de google", "abre el mapa de google maps",
+                "aura abre el mapa", "puedes abrir el mapa",
+                "podrías mostrarme el mapa", "por favor abre el mapa",
+                "abre el mapa por favor", "abre el mapa en ventana",
+                "open the map", "show map", "el mapa", "mapa"):
+            with self.subTest(phrase=phrase):
+                command = router.route(phrase)
+                self.assertIsNotNone(command, phrase)
+                self.assertEqual(command.intent, "open_map", phrase)
+                self.assertEqual(command.arg, "", phrase)
+
+    def test_open_map_does_not_eat_composite_or_unrelated(self):
+        for phrase in (
+                "abre el mapa y pon música",
+                "abre el mapa de mi celular",
+                "muéstrame el mapa y el clima",
+                "abre google maps y busca restaurantes"):
+            with self.subTest(phrase=phrase):
+                command = router.route(phrase)
+                if command is not None:
+                    self.assertNotEqual(command.intent, "open_map", phrase)
+
     def test_aura_diagnostics_command(self):
         for phrase in (
                 "revisa Aura", "revisar Aura", "diagnóstico de Aura",

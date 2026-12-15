@@ -1,6 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { Alarm, AlarmDraft, AuraDesktopApi, AuraSection, AutomationRoutineDraft, CommandSource, ConversationEvent, DesktopPreferences, DesktopState, HydrationSnapshot, IntegrationService, IntegrationStatuses, LaunchpadSnapshot, LocationEvent, LlmProvider, MediaControlAction, MediaState, PanelAnimation, PresenceState, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState, WindowAction } from '../shared';
 
+let pendingNavigateSection: AuraSection | null = null;
+let navigateSectionHandler: ((section: AuraSection) => void) | null = null;
+ipcRenderer.on('aura:navigate-section', (_event, section: AuraSection) => {
+  if (typeof section !== 'string') return;
+  if (navigateSectionHandler) navigateSectionHandler(section);
+  else pendingNavigateSection = section;
+});
+
 const api: AuraDesktopApi = {
   getState: () => ipcRenderer.invoke('aura:get-state'),
   setMicrophoneMuted: (muted) => ipcRenderer.invoke('aura:set-microphone-muted', muted),
@@ -142,9 +150,15 @@ const api: AuraDesktopApi = {
   runPaletteCommand: (text: string) => ipcRenderer.invoke('aura:palette-command', text),
   openSection: (section: AuraSection) => ipcRenderer.invoke('aura:open-section', section),
   onNavigateSection: (callback) => {
-    const listener = (_event: Electron.IpcRendererEvent, section: AuraSection) => callback(section);
-    ipcRenderer.on('aura:navigate-section', listener);
-    return () => ipcRenderer.removeListener('aura:navigate-section', listener);
+    navigateSectionHandler = callback;
+    if (pendingNavigateSection) {
+      const pending = pendingNavigateSection;
+      pendingNavigateSection = null;
+      callback(pending);
+    }
+    return () => {
+      if (navigateSectionHandler === callback) navigateSectionHandler = null;
+    };
   },
   onPresence: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, state: PresenceState) => callback(state);

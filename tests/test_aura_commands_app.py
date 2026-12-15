@@ -1297,5 +1297,228 @@ class PendingConfirmationTests(unittest.TestCase):
         self.assertNotEqual(thread.call_args.kwargs["target"], self.app._research)
 
 
+class OpenMapCommandTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.app = make_app(Path(self._tmp.name))
+
+    def tearDown(self):
+        try:
+            self.app._knowledge_index_obj.close()
+        except Exception:
+            pass
+        self._tmp.cleanup()
+
+    def test_open_map_requests_the_map_section_in_the_panel(self):
+        event = Mock()
+        self.app.window = SimpleNamespace(event=event)
+
+        self.app._open_map()
+
+        event.assert_called_once_with("open_section", "mapa")
+        self.assertIn(
+            ("intent_decision", "intent=open_map decision=panel_hud"),
+            self.app.db.audits)
+        self.assertEqual(self.app._messages[-1][0], "aura")
+        self.assertIn("Abriendo el mapa", self.app._messages[-1][1])
+
+    def test_open_map_without_panel_is_honest_about_where_map_lives(self):
+        self.app.window = None
+
+        self.app._open_map()
+
+        self.assertIn(
+            ("intent_decision", "intent=open_map decision=panel_unavailable"),
+            self.app.db.audits)
+        self.assertIn("sección Mapa", self.app._messages[-1][1])
+
+    def test_open_map_failure_in_bridge_falls_back_with_audit(self):
+        self.app.window = SimpleNamespace(
+            event=Mock(side_effect=RuntimeError("panel offline")))
+
+        self.app._open_map()
+
+        self.assertEqual(self.app._messages[-1][0], "aura")
+        self.assertIn("sección Mapa", self.app._messages[-1][1])
+        self.assertIn(
+            ("intent_decision", "intent=open_map decision=panel_unavailable"),
+            self.app.db.audits)
+
+    def test_execute_dispatches_open_map(self):
+        self.app._handle_assist_command = lambda *_args, **_kwargs: False
+        self.app._open_map = Mock()
+
+        self.app._execute(router.Command("open_map"))
+
+        self.app._open_map.assert_called_once_with()
+
+
+class GreetingInputTests(unittest.TestCase):
+    """«hola aura» y la wake word sola responden sin vaciar el turno."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.app = make_app(Path(self._tmp.name))
+        self.app.brain = type("B", (), {
+            "secret_command": lambda *a, **kwargs: SimpleNamespace(
+                handled=False, thread_needed=False, message=""),
+            "remember": Mock(),
+        })()
+        self.app.narrator = None
+        self.app.tts = None
+        self.app.window = None
+        self.app._typing_until = 0.0
+        self.app.SETTINGS_COMMANDS = frozenset()
+        self.app._pending_spotify = []
+        self.app._pending_spotify_delete = None
+        self.app._pending_dup = None
+        self.app._pending_power = None
+        self.app._awaiting_notion_page = False
+        self.app._awaiting_notion_page_deadline = 0.0
+        self.app._pending_integration_pick = None
+        self.app._pending_notion_note = None
+        self.app._pending_notion_note_target = None
+        self.app._pending_notion_note_target_deadline = 0.0
+        self.app.proactive = None
+        self.app.updater = SimpleNamespace(
+            command=lambda *a: SimpleNamespace(
+                handled=False, thread_needed=False))
+        self.app._finish_update_step = lambda *a: None
+        self.app.presence_controller = Mock()
+        self.app._pending_skill_confirm = None
+        self.app._pending_work_approval_id = None
+        self.app._pending_files_action = None
+        self.app._return_offer_pending = False
+        self.app._pending_files_delete = None
+        self.app._pending_ticktick_delete = None
+
+    def tearDown(self):
+        try:
+            self.app._knowledge_index_obj.close()
+        except Exception:
+            pass
+        self._tmp.cleanup()
+
+    def _handle_and_run_thread(self, text, *, voice=False):
+        with patch("aura.app.threading.Thread") as thread:
+            self.app.handle_user_text(text, voice=voice)
+        if thread.call_count:
+            self.assertEqual(thread.call_count, 1)
+            kwargs = thread.call_args.kwargs
+            kwargs["target"](*kwargs.get("args", ()))
+        return thread
+
+    def test_hola_aura_is_a_typed_greeting_without_empty_llm_turn(self):
+        thread = self._handle_and_run_thread("hola aura")
+
+        self.assertEqual(thread.call_count, 1)
+        self.assertEqual(thread.call_args.kwargs["target"], self.app._execute)
+        command, voice = thread.call_args.kwargs["args"]
+        self.assertEqual(command.intent, "greet")
+        self.assertFalse(voice)
+        self.assertEqual(self.app._messages[0], ("user", "hola", {}))
+        self.assertEqual(self.app._messages[-1][0], "aura")
+        self.assertIn("Aquí estoy", self.app._messages[-1][1])
+        self.assertEqual(self.app.presence_controller.user_activity.call_count, 1)
+
+    def test_hola_punctuation_variants_are_greetings(self):
+        for text in ("hola aura!", "hola, aura", "HOLA AURA."):
+            with self.subTest(text=text):
+                self.app._messages.clear()
+                self.app._typing_until = 0.0
+                self.app.presence_controller.reset_mock()
+                self.app._pending_skill_confirm = None
+                thread = self._handle_and_run_thread(text)
+                self.assertEqual(thread.call_count, 1)
+                self.assertEqual(
+                    thread.call_args.kwargs["args"][0].intent, "greet")
+                self.assertEqual(self.app._messages[0], ("user", "hola", {}))
+                self.assertEqual(
+                    self.app.presence_controller.user_activity.call_count, 1)
+
+    def test_bare_wake_word_keeps_original_bubble_and_greets(self):
+        for text in ("aura", "Aura!", "oye aura", "hey aura"):
+            with self.subTest(text=text):
+                self.app._messages.clear()
+                self.app._typing_until = 0.0
+                self.app.presence_controller.reset_mock()
+                self.app._pending_skill_confirm = None
+                thread = self._handle_and_run_thread(text)
+                self.assertEqual(thread.call_count, 1)
+                command, _voice = thread.call_args.kwargs["args"]
+                self.assertEqual(command.intent, "greet")
+                self.assertEqual(self.app._messages[0][0], "user")
+                self.assertEqual(self.app._messages[0][1], text)
+                self.assertNotEqual(self.app._messages[0][1], "")
+                self.assertEqual(
+                    self.app.presence_controller.user_activity.call_count, 1)
+
+    def test_hola_aura_with_followup_keeps_the_followup_intent(self):
+        thread = self._handle_and_run_thread("hola aura, cómo estás")
+
+        command, _voice = thread.call_args.kwargs["args"]
+        self.assertEqual(command.intent, "how_are_you")
+        self.assertEqual(self.app._messages[0], ("user", "cómo estás", {}))
+        self.assertIn("Todo tranquilo", self.app._messages[-1][1])
+
+    def test_empty_input_does_nothing(self):
+        self._handle_and_run_thread("")
+        self._handle_and_run_thread("   ")
+
+        self.assertEqual(self.app._messages, [])
+        self.assertEqual(
+            self.app.presence_controller.user_activity.call_count, 0)
+
+    def test_greeting_clears_ephemeral_notion_capture_pending(self):
+        self.app._awaiting_notion_page = True
+        self.app._awaiting_notion_page_deadline = 9e9
+        self.app._pending_notion_note = "nota pendiente"
+        self.app._pending_notion_note_target = "libro universal"
+        self.app._pending_notion_note_target_deadline = 9e9
+        self.app._pending_integration_pick = {
+            "key": "notion_notes_page_id", "expires": 9e9,
+        }
+
+        thread = self._handle_and_run_thread("hola aura")
+
+        self.assertEqual(thread.call_count, 1)
+        self.assertEqual(thread.call_args.kwargs["args"][0].intent, "greet")
+        self.assertFalse(self.app._awaiting_notion_page)
+        self.assertIsNone(self.app._pending_notion_note)
+        self.assertIsNone(self.app._pending_integration_pick)
+        self.assertIsNone(self.app._pending_notion_note_target)
+        self.assertEqual(self.app._messages[0], ("user", "hola", {}))
+
+    def test_greeting_cancels_old_skill_confirmation_and_still_greets(self):
+        self.app._pending_skill_confirm = (
+            "power_control", 9e9, 1, "CONFIRMO APAGAR EQUIPO", False)
+
+        thread = self._handle_and_run_thread("hola aura")
+
+        self.assertIsNone(self.app._pending_skill_confirm)
+        self.assertEqual(thread.call_count, 1)
+        self.assertEqual(thread.call_args.kwargs["args"][0].intent, "greet")
+
+    def test_voice_hola_aura_greets_with_voice_flag(self):
+        thread = self._handle_and_run_thread("hola aura", voice=True)
+
+        self.assertEqual(thread.call_count, 1)
+        command, voice = thread.call_args.kwargs["args"]
+        self.assertEqual(command.intent, "greet")
+        self.assertTrue(voice)
+        self.assertEqual(self.app._messages[0], ("user", "hola", {}))
+
+    def test_voice_with_only_wake_word_asks_to_repeat_and_does_not_greet(self):
+        thread = self._handle_and_run_thread("oye aura", voice=True)
+
+        self.assertEqual(thread.call_count, 0)
+        self.assertEqual(self.app._messages[-1][0], "aura")
+        self.assertIn("no logré captar", self.app._messages[-1][1])
+        self.assertEqual(
+            self.app.presence_controller.user_activity.call_count, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
