@@ -515,6 +515,7 @@ class AuraApp:
         self._start_hotkey()
         self._start_connection_wave_check()
         self._start_overlay()          # animacion de voz (proceso aparte)
+        self._start_hud()              # panel Jarvis (proceso aparte)
         self._late(250, self._publish_overlay_presence)
         self.tray.start()
         self._reminder_scheduler()
@@ -631,6 +632,62 @@ class AuraApp:
         # Chequeo honesto: si el hijo murio al nacer, queda en el log (ya
         # no muere en silencio y nunca se enteran de por que no hay halo).
         self._late(4000, self._overlay_health_check)
+
+    def _start_hud(self) -> None:
+        """Lanza el HUD estilo Jarvis: proceso aparte, siempre sutil.
+
+        Recibe el estado por UDP local (127.0.0.1:8740) desde el bus de
+        eventos; si Aura se cierra, el HUD se apaga solo (--parent-pid).
+        """
+        self._hud_proc = None
+        if not self.settings.get("hud_enabled", True):
+            return
+        import subprocess
+
+        cmd = [sys.executable]
+        if getattr(sys, "frozen", False):
+            cmd += ["--hud"]
+        else:
+            cmd += ["-m", "aura.hud"]
+        cmd += ["--parent-pid", str(os.getpid())]
+        env = None
+        if not getattr(sys, "frozen", False):
+            extra: list[str] = []
+            try:
+                extra.append(str(Path(__file__).resolve().parent.parent))
+                for candidate in sys.path:
+                    cand = str(candidate or "")
+                    if cand and (Path(cand) / "PySide6").is_dir() \
+                            and cand not in extra:
+                        extra.append(cand)
+                        break
+            except Exception:
+                pass
+            existing = os.environ.get("PYTHONPATH")
+            if existing:
+                extra.append(existing)
+            if extra:
+                env = dict(os.environ, PYTHONPATH=os.pathsep.join(extra))
+        try:
+            self._hud_proc = subprocess.Popen(
+                cmd, env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.log.info("HUD Jarvis lanzado (pid=%s)", self._hud_proc.pid)
+        except Exception:
+            self.log.warning("no pude lanzar el HUD Jarvis", exc_info=True)
+            return
+        # El HUD vive del bus de eventos: una suscripcion, todo el estado.
+        from aura import hud_state
+
+        def forward(event) -> None:
+            try:
+                hud_state.send_state(hud_state.state_from_event(
+                    event.kind, skill=event.skill or "", detail=event.detail,
+                    ts=time.time()))
+            except Exception:
+                pass
+
+        self.events.subscribe(forward)
 
     def _overlay_health_check(self) -> None:
         proc = getattr(self, "_overlay_proc", None)
