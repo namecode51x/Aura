@@ -1,0 +1,25 @@
+{
+  "name": "Organizar tareas de TickTick",
+  "description": "Organiza tus tareas de TickTick SOLO cuando lo pides: overview las lee y las muestra por lista; plan propone una organización determinista por fecha (Vencidas, Hoy, Esta semana, Sin fecha) mostrando cada movimiento ANTES de hacer nada; apply crea las listas que falten y mueve solo las tareas pendientes que no estén en su lista correcta. Las tareas completadas jamás se tocan y el plan se recalcula con datos frescos al aplicar. Riesgo 2 con confirmación escrita; nunca desatendido.",
+  "aliases": {
+    "es": ["organiza mis tareas", "organiza mi ticktick", "ordenar tareas de ticktick", "organiza todas las tareas"],
+    "en": ["organize my tasks", "organize ticktick", "sort my ticktick tasks"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["overview", "plan", "apply"],
+        "description": "overview: lee y muestra por lista. plan: propone movimientos sin escribir. apply: crea listas faltantes y mueve las tareas pendientes."
+      }
+    },
+    "required": ["action"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "timeout_seconds": 240,
+  "network_domains": ["api.ticktick.com"]
+}

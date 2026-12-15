@@ -146,6 +146,45 @@ def match_stream_status(text: str) -> tuple[str, str] | None:
     return channel, platform
 
 
+_SMALLTALK_CORE = re.compile(
+    r"^(?:hola+|holi|buenos\s+d[ií]as|buen\s+d[ií]as|"
+    r"buenas\s+(?:tardes|noches)|buenas?|hey|hello|hi|que\s+tal|"
+    r"como\s+(?:estas?|andas?|va|vamos)|muchas\s+gracias|mil\s+gracias|"
+    r"gracias(?:\s+totales)?|adios|chao|hasta\s+(?:luego|mañana|manana)|"
+    r"nos\s+vemos|listo|okey?|vale|perfecto|genial|buenisimo|de\s+nada|"
+    r"aura|bro|amigo|man|(?:ja)+|(?:je)+|xd|pues|ya)\b",
+    re.IGNORECASE,
+)
+_SMALLTALK_SEP = " !¡?¿.,;:-_…\n\r\t"
+MAX_SMALLTALK_CHARS = 60
+
+
+def is_smalltalk(text: str) -> bool:
+    """True si el mensaje es puro saludo/agradecimiento/cierre.
+
+    Gate para la memoria inyectada: un "hola" no debe arrastrar tareas
+    guardadas ni acciones previas al prompt. Un saludo seguido de una
+    petición ("hola, agrega leche") NO es smalltalk: tiene verbo de acción
+    y pasa por el camino normal.
+    """
+    value = _plain((text or "").strip())
+    value = _WAKE_PREFIX.sub("", value, count=1).lstrip()
+    if not value:
+        return True
+    if len(value) > MAX_SMALLTALK_CHARS or _ACTION_PREFIX.match(value):
+        return False
+    remaining = value
+    for _ in range(6):
+        remaining = remaining.lstrip(_SMALLTALK_SEP)
+        if not remaining:
+            return True
+        match = _SMALLTALK_CORE.match(remaining)
+        if not match:
+            return False
+        remaining = remaining[match.end():]
+    return False
+
+
 def should_route_to_agent(text: str) -> bool:
     """Route imperative/action requests to bounded tool calling, not chat.
 

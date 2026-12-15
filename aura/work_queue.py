@@ -20,6 +20,7 @@ log = logging.getLogger("aura.work_queue")
 SAFE_AUTONOMOUS_SKILLS = frozenset({
     "deep_research", "knowledge_search", "knowledge_folders",
     "system_info", "web_search", "web_fetch",
+    "news_briefing", "social_research", "telegram_inbox",
 })
 _SECRET_FIELD = re.compile(
     r"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|"

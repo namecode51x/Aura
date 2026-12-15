@@ -1,0 +1,35 @@
+{
+  "name": "Telegram (enviar)",
+  "description": "Envía un mensaje de texto a tu Telegram mediante tu propio bot del BotFather. Solo envía texto a un chat configurado: no lee conversaciones, no sube archivos locales ni navega. El token vive en Credential Manager (clave 'telegram') y el chat destino en ajustes (telegram_chat_id) o como argumento. Enviar es comunicación externa: pide confirmación escrita.",
+  "aliases": {
+    "es": ["avísame por telegram", "mándalo a mi telegram", "telegram"],
+    "en": ["send to my telegram", "telegram"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["send", "me"],
+        "description": "send: envía el texto. me: verifica el token y dice qué bot es."
+      },
+      "text": {
+        "type": "string",
+        "description": "Texto del mensaje (máximo 4000 caracteres), solo para action=send.",
+        "maxLength": 4000
+      },
+      "chat_id": {
+        "type": "string",
+        "description": "Chat de destino opcional; si falta, se usa telegram_chat_id de ajustes.",
+        "maxLength": 60
+      }
+    },
+    "required": ["action"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 20,
+  "network_domains": ["api.telegram.org"]
+}

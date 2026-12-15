@@ -917,8 +917,12 @@ class TickTickAdapter:
         """Cuerpo de tarea TickTick con recordatorio a la hora exacta.
 
         TickTick exige dueDate local con offset y acepta `reminders` como
-        triggers. El valor por defecto conserva su comportamiento previo; si
-        Aura es elegida, se envía una lista vacía para retirar triggers remotos.
+        triggers. En CREACIÓN conserva su comportamiento previo. En
+        ACTUALIZACIÓN (include_id) nunca envía projectId (mover una tarea
+        de lista es decisión del usuario, no del sync: enviarlo la
+        regresaba a la lista configurada y desordenaba TickTick) y no toca
+        `reminders` salvo que el usuario eligiera explícitamente que Aura
+        sea la que notifica.
         """
         payload: dict[str, Any] = {
             "title": task.title,
@@ -927,10 +931,10 @@ class TickTickAdapter:
             "status": 2 if task.status == "completed" else 0,
             "timeZone": self.timezone_name,
         }
-        if project_id:
-            payload["projectId"] = project_id
         if include_id:
             payload["id"] = task.id
+        elif project_id:
+            payload["projectId"] = project_id
         due = task.due_utc
         if due:
             try:
@@ -943,13 +947,16 @@ class TickTickAdapter:
             except ValueError as exc:
                 raise IntegrationError(
                     "TickTick: la fecha de la tarea no es valida.") from exc
-            if task.has_time is not False and self.reminder_notifier != "aura":
+            if include_id:
+                if self.reminder_notifier == "aura":
+                    payload["reminders"] = []
+            elif task.has_time is not False and self.reminder_notifier != "aura":
                 payload["reminders"] = ["TRIGGER:PT0S"]
             elif self.reminder_notifier == "aura":
                 payload["reminders"] = []
         else:
             payload["dueDate"] = None
-            if self.reminder_notifier == "aura":
+            if not include_id and self.reminder_notifier == "aura":
                 payload["reminders"] = []
         return payload
 
@@ -967,16 +974,11 @@ class TickTickAdapter:
     def update_task(self, task: RemoteTask) -> RemoteTask:
         # La API oficial actualiza en POST /task/{taskId}; enviar solo
         # POST /task con el id en el cuerpo crea duplicados o falla.
-        project_id = task.list_id or self.project_id
-        if not project_id:
-            # Mapeos antiguos sin lista: usar la primera lista de tareas
-            # sin fijarla en el adaptador (asi el sync sigue leyendo todas).
-            project_id = next(
-                (str(p["id"]) for p in self.projects()
-                 if p.get("kind") == "TASK" and p.get("id")), "")
+        # SIN projectId en el cuerpo: el update nunca reubica la tarea de
+        # lista (eso correspondía al usuario, no al sync).
         data = self._call(
             "POST", f"/task/{quote(task.id, safe='')}",
-            json=self._payload(task, project_id, include_id=True))
+            json=self._payload(task, "", include_id=True))
         updated = self._decode_task(data)
         if updated is None:
             raise IntegrationError("TickTick: no pude verificar la tarea actualizada.")

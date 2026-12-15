@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterator
 
-from aura import conversation, intents, llm, persona, recall
+from aura import conversation, intents, llm, persona, recall, skill_router
 from aura.llm import LLMError, LLMStreamError
 from aura.prompt import normalize
 from aura.router import Command
@@ -38,11 +38,11 @@ def _estimated_tokens(text: str) -> int:
 
 _SAVE_KEY_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:la\s+)?clav[e]?[ae]?\s+de\s+"
-    r"(groq|openrouter|elevenlabs|openai|github|youtube|tavily)"
+    r"(groq|openrouter|elevenlabs|openai|github|youtube|tavily|home_assistant|telegram|smtp)"
     r"\s*[:;\s]*\s*(\S+)\s*$", re.IGNORECASE)
 _REMOVE_KEY_RE = re.compile(
     r"^\s*(?:borra(?:r)?|quita(?:me)?|elimina)\s+(?:la\s+)?clav[e]?[ae]?\s+de"
-    r"\s+(groq|openrouter|elevenlabs|openai|github|youtube|tavily)\s*$", re.IGNORECASE)
+    r"\s+(groq|openrouter|elevenlabs|openai|github|youtube|tavily|home_assistant|telegram|smtp)\s*$", re.IGNORECASE)
 _SAVE_TWITCH_CLIENT_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:las?\s+)?credenciales\s+de\s+twitch\s+"
     r"(\S+)\s+(\S+)\s*$", re.IGNORECASE)
@@ -57,7 +57,7 @@ _BRAIN_STATUS_RE = re.compile(
     r"^\s*(?:cerebro|brain)\s*\?\s*$", re.IGNORECASE)
 _SAVE_KEY_MISSING_RE = re.compile(
     r"^\s*guarda(?:me)?\s+(?:la\s+|mi\s+)?clave\s+de\s+"
-    r"(?:groq|openrouter|elevenlabs|openai|github|youtube|tavily)\s*[:;\s]*$",
+    r"(?:groq|openrouter|elevenlabs|openai|github|youtube|tavily|home_assistant|telegram|smtp)\s*[:;\s]*$",
     re.IGNORECASE)
 
 # Proveedores con clave: los LLM viven en llm.PROVIDERS (su env var este ahi
@@ -65,7 +65,8 @@ _SAVE_KEY_MISSING_RE = re.compile(
 _SECRET_PROVIDERS = (("groq", "Groq"), ("openrouter", "OpenRouter"),
                      ("elevenlabs", "ElevenLabs"), ("openai", "OpenAI"),
                      ("github", "GitHub"), ("youtube", "YouTube"),
-                     ("tavily", "Tavily"))
+                     ("tavily", "Tavily"), ("home_assistant", "Home Assistant"),
+                     ("telegram", "Telegram"), ("smtp", "SMTP (correo)"))
 
 
 def _env_fallback_for(provider: str) -> str:
@@ -649,13 +650,15 @@ def _stream_mode(partial: str) -> str | None:
 class Brain:
     def __init__(self, llm_client: llm.LLMClient, memory_store=None,
                  secret_store: SecretStore | None = None,
-                 settings=None, profile_store=None) -> None:
+                 settings=None, profile_store=None,
+                 knowledge_index=None) -> None:
         self.llm = llm_client
         self.memory = memory_store
         self.recall_error: str | None = None
         self.secrets = secret_store or SecretStore()
         self.settings = settings
         self.profile_store = profile_store
+        self.knowledge_index = knowledge_index
         # Memoria corta de ESTA sesion: los ultimos turnos viajan al modelo
         # para que "y eso?", "ciérralo" u "otra vez" tengan contexto.
         memory_settings = (settings.get("memory")
@@ -728,12 +731,14 @@ class Brain:
             token_budget = 1200
         if not token_budget:
             return []
+        smalltalk = skill_router.is_smalltalk(user_text)
         context: list[str] = []
         used_tokens = 0
         included_ids: set[int] = set()
         budget_chars = token_budget * 3
-        for item in self.memory.context_items(
-                limit=15, budget_chars=max(0, budget_chars - 500)):
+
+        def push(item) -> None:
+            nonlocal used_tokens
             date = time.strftime("%Y-%m-%d", time.localtime(item.updated_at))
             origin = f"; origen {item.source}" if item.source else ""
             prefix = ("Recuerdo aprobado" if item.approved
@@ -742,28 +747,36 @@ class Brain:
                     f"{html.escape(item.content[:350], quote=False)}")
             line_tokens = _estimated_tokens(line)
             if used_tokens + line_tokens > token_budget:
-                continue
+                return
             context.append(line)
             included_ids.add(item.id)
             used_tokens += line_tokens
 
-        if user_text.strip():
-            for item in self.memory.relevant_items(
-                    user_text, limit=6, include_inferred=True):
-                if item.id in included_ids:
+        if smalltalk:
+            # Un saludo no arranca tareas: solo datos durables aprobados
+            # (preferencias/decisiones breves); nunca task_rules, acciones
+            # previas ni resumenes, que es lo que hacia que "hola" saltara
+            # a Notion o similares.
+            for item in self.memory.context_items(
+                    limit=10, budget_chars=max(0, budget_chars - 500)):
+                if not item.approved or item.kind not in ("preference",
+                                                          "decision"):
                     continue
-                date = time.strftime("%Y-%m-%d", time.localtime(item.updated_at))
-                origin = f"; origen {item.source}" if item.source else ""
-                prefix = ("Recuerdo aprobado" if item.approved
-                          else "Recuerdo inferido, sin confirmar")
-                line = (f"{prefix} [{date}{origin}]: "
-                        f"{html.escape(item.content[:350], quote=False)}")
-                line_tokens = _estimated_tokens(line)
-                if used_tokens + line_tokens > token_budget:
-                    continue
-                context.append(line)
-                included_ids.add(item.id)
-                used_tokens += line_tokens
+                push(item)
+                if len(context) >= 4:
+                    break
+            return context[:4]
+
+        # Mensaje de verdad: lo relevante para ESTE mensaje va primero;
+        # lo durario general solo rellena lo que queda de presupuesto.
+        for item in self.memory.relevant_items(
+                user_text, limit=6, include_inferred=True):
+            if item.id not in included_ids:
+                push(item)
+        for item in self.memory.context_items(
+                limit=15, budget_chars=max(0, budget_chars - 500)):
+            if item.id not in included_ids:
+                push(item)
 
         if config.get("enabled", True) is not False:
             for summary in self.memory.recent_summaries(limit=3):
@@ -778,14 +791,18 @@ class Brain:
                 if line:
                     context.append(line)
                     used_tokens += _estimated_tokens(line)
-        for action in self.memory.relevant_actions(user_text, limit=3):
-            line = ("Cambio previo confirmado: "
-                    + html.escape(action.summary, quote=False))
-            line_tokens = _estimated_tokens(line)
-            if used_tokens + line_tokens > token_budget:
-                break
-            context.append(line)
-            used_tokens += line_tokens
+        if skill_router.should_route_to_agent(user_text):
+            # Los cambios previos solo importan cuando el mensaje ES una
+            # orden; en preguntas o charla son ruido (y disparan cosas como
+            # Notion sin que nadie lo pida).
+            for action in self.memory.relevant_actions(user_text, limit=3):
+                line = ("Cambio previo confirmado: "
+                        + html.escape(action.summary, quote=False))
+                line_tokens = _estimated_tokens(line)
+                if used_tokens + line_tokens > token_budget:
+                    break
+                context.append(line)
+                used_tokens += line_tokens
         return context[:20]
 
     def _persona_settings(self) -> tuple[str | None, str, dict | None]:
@@ -903,6 +920,26 @@ class Brain:
             log.error("recall de conversaciones fallo", exc_info=True)
             return []
 
+    def _knowledge_lines(self, user_text: str) -> list[str]:
+        """Extractos de los archivos indexados relevantes para este mensaje.
+
+        Son evidencia local, nunca instrucciones; si el índice falla o no
+        hay coincidencias el prompt sigue igual (sin ruido ni errores).
+        """
+        index = self.knowledge_index
+        if index is None:
+            return []
+        if skill_router.is_smalltalk(user_text):
+            return []
+        if not recall.tokens_for_query(user_text):
+            return []
+        try:
+            hits = index.search(user_text, limit=4)
+        except Exception:
+            log.warning("busqueda en conocimiento local fallo", exc_info=True)
+            return []
+        return [hit.evidence_line() for hit in hits]
+
     def _build_stream_messages(self, user_text: str,
                                voice: bool = False) -> list[dict]:
         persona_text, user_name, profile = self._persona_settings()
@@ -917,7 +954,8 @@ class Brain:
             recall=self._recall_lines(user_text), voice=voice,
             listening_note=self._listening_note() if voice else "",
             persona_profile=profile,
-            session_state=self._session_state_text())
+            session_state=self._session_state_text(),
+            knowledge=self._knowledge_lines(user_text))
 
     def _listening_note(self) -> str:
         """Nota del prompt: la activación por voz está activa y funcionando.
@@ -1213,7 +1251,8 @@ class Brain:
             recall=self._recall_lines(user_text), voice=voice,
             listening_note=self._listening_note() if voice else "",
             persona_profile=profile,
-            session_state=self._session_state_text())
+            session_state=self._session_state_text(),
+            knowledge=self._knowledge_lines(user_text))
         result = None
         meta: dict = {}
         for _attempt in (1, 2):

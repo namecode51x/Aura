@@ -1,0 +1,25 @@
+{
+  "name": "Ver por la cámara",
+  "description": "Abre TU cámara unos 2 segundos y te dice qué ve: cuántas personas detecta (FaceDetector local de Windows) y si hay movimiento. Todo se procesa en tu equipo: ningún frame se guarda ni sale a la red, la cámara se libera al terminar. Si la cámara está ocupada, no existe o el permiso no está dado, lo dice honestamente. Requiere vision_enabled en ajustes para la sesión continua; la mirada única funciona sin ella. No entra a rutinas desatendidas: la cámara es privada.",
+  "aliases": {
+    "es": ["qué ves", "me ves", "mira por la cámara", "estado de la cámara", "hay alguien"],
+    "en": ["what do you see", "camera check", "look at me"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": ["status"],
+        "description": "status: abre la cámara un instante y reporta rostros y movimiento detectados."
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "risk_level": 1,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "timeout_seconds": 30,
+  "network_domains": []
+}

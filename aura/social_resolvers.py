@@ -647,3 +647,50 @@ class TikTokResolver:
             TIKTOK_USER_SEARCH + quote_plus(query),
             f"No pude verificar con certeza el perfil de «{query}». "
             "Abrí la búsqueda oficial de usuarios de TikTok.")
+
+
+# -- webs por nombre ---------------------------------------------------------
+# Servicios que viven en la web: si el usuario los pide por nombre y no son
+# una app de su allowlist, lo correcto es abrir SU SITIO (verificado en
+# vivo), nunca responder que «no está registrada».
+WEB_SERVICES = frozenset({
+    "amazon", "aliexpress", "canva", "chatgpt", "claude", "crunchyroll",
+    "deezer", "disney", "dribbble", "drive", "duolingo", "ebay", "facebook",
+    "gemini", "github", "gitlab", "gmail", "google", "grok", "hbo",
+    "hotmail", "instagram", "linkedin", "maps", "mercadolibre", "netflix",
+    "notion", "outlook", "perplexity", "pinterest", "prime video", "reddit",
+    "shein", "soundcloud", "spotify", "stack overflow", "stackoverflow",
+    "steam", "telegram", "temu", "tiktok", "todoist", "twitch", "twitter",
+    "vimeo", "whatsapp", "x", "youtube",
+})
+
+_SERVICE_WORD_RE = re.compile(
+    r"\b(?:pagina|paginas|web|sitio|portal|oficial|el|la|los|las|de|del)\b")
+_DOMAIN_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
+
+
+def match_web_service(alias: str) -> str | None:
+    """Nombre canónico del servicio web pedido por nombre, o None.
+
+    «abre la web de TikTok», «abre chatgpt» o «abre Netflix app» caen aquí:
+    el alias se normaliza (sin acentos ni muletillas de página/web) y si es
+    una marca conocida se devuelve en forma canónica para `_open_site`.
+    """
+    candidate = " ".join(_SERVICE_WORD_RE.split(normalize(alias)))
+    candidate = candidate.strip()
+    if candidate in WEB_SERVICES:
+        return candidate
+    return None
+
+
+def domain_guess_candidates(name: str) -> list[str]:
+    """Dominios plausibles para un nombre simple de sitio, mejores primero.
+
+    Solo tokens cortos alfanuméricos («shein» -> shein.com); cada candidato
+    se verifica EN VIVO antes de abrirse, así que un fallo de DNS solo
+    cuesta una comprobación y nunca una URL inventada.
+    """
+    token = (name or "").strip().lower()
+    if not _DOMAIN_TOKEN_RE.match(token):
+        return []
+    return [f"{token}.com", f"{token}.org", f"{token}.net"]

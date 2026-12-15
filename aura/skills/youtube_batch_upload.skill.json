@@ -1,0 +1,48 @@
+{
+  "name": "Subir lote de videos a YouTube",
+  "description": "Sube a YouTube, uno atrás del otro, los videos de una carpeta tuya (Escritorio, Documentos, Descargas, Videos, OneDrive) usando la misma API oficial v3 y OAuth de la skill de subida individual. El título sale del nombre de cada archivo y los hashtags que digas se sanearon y van como tags y como línea de hashtags en la descripción (máx 15). Secuencial real: sube uno, espera el resultado y recién ahí sube el siguiente; si uno falla, se detiene y reporta lo logrado. Visibilidad private por defecto y riesgo 3 bloqueado: siempre pide la frase escrita con la carpeta antes de subir nada.",
+  "aliases": {
+    "es": ["sube mis videos a youtube", "sube el lote a youtube", "sube todos los videos", "subir videos en lote"],
+    "en": ["upload my videos to youtube", "batch upload to youtube", "upload all videos"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "folder": {
+        "type": "string",
+        "description": "Carpeta con los videos (solo carpetas conocidas del usuario).",
+        "minLength": 1,
+        "maxLength": 400
+      },
+      "hashtags": {
+        "type": "array",
+        "items": {"type": "string", "minLength": 1, "maxLength": 50},
+        "description": "Hashtags para todos los videos del lote, con o sin #; se sanearon y se aplican en orden.",
+        "maxItems": 15,
+        "default": []
+      },
+      "max_uploads": {
+        "type": "integer",
+        "description": "Tope de videos de esta tanda (por defecto 3, máximo 10).",
+        "minimum": 1,
+        "maximum": 10,
+        "default": 3
+      },
+      "visibility": {
+        "type": "string",
+        "description": "Visibilidad de todos los videos del lote; private por defecto.",
+        "enum": ["public", "private", "unlisted"],
+        "default": "private"
+      }
+    },
+    "required": ["folder"],
+    "additionalProperties": false
+  },
+  "risk_level": 3,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "confirmation_locked": true,
+  "confirmation_phrase_template": "CONFIRMO SUBIR LOTE {folder}",
+  "timeout_seconds": 300,
+  "network_domains": ["googleapis.com", "accounts.google.com", "youtube.com"]
+}

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from aura import agent as agent_mod
 from aura import llm as llm_mod
-from aura.agent import AgentCaps, AgentLoop
+from aura.agent import AgentCaps, AgentLoop, select_skill_ids
 from aura.secrets import SecretStore
 from aura.skill_registry import SkillExecutor, SkillRegistry
 
@@ -453,6 +453,21 @@ class AgentLoopTests(_TempSkillBase):
         self.assertNotIn(
             "hecho", run.reply.casefold().replace("no pude", ""))
 
+    def test_observation_reports_remaining_budget(self):
+        transport = ScriptTransport([
+            tool_call_payload("echo"),
+            final_payload("ok"),
+        ])
+        run = self.loop(transport).run("presupuesto visible", ["echo"])
+        self.assertTrue(run.ok, run.error)
+        second_payload = transport.calls[1][1]
+        observations = [json.loads(message["content"])
+                        for message in second_payload["messages"]
+                        if message.get("role") == "tool"]
+        body = observations[0]
+        self.assertEqual(body["remaining_steps"], 7)      # 8 - 1 paso usado
+        self.assertEqual(body["remaining_llm_calls"], 11)  # 12 - 1 llamada
+
     def test_tool_schema_lists_only_registered_skills(self):
         self.write_skill("echo")
         registry = SkillRegistry([self.folder])
@@ -465,6 +480,58 @@ class AgentLoopTests(_TempSkillBase):
         enum = schema["parameters"]["properties"]["skill"]["enum"]
         self.assertEqual(enum, ["echo"])
         self.assertNotIn("shell", schema["name"] + schema["description"])
+
+
+class SelectSkillIdsTests(unittest.TestCase):
+    """La selección de skills acota el enum a lo relevante para la tarea."""
+
+    @staticmethod
+    def _manifests():
+        from types import SimpleNamespace
+        return {
+            "volume_control": SimpleNamespace(
+                name="Volume Control",
+                description="Sube, baja o silencia el volumen del audio."),
+            "brightness_control": SimpleNamespace(
+                name="Brightness Control",
+                description="Ajusta el brillo de la pantalla."),
+            "clima_hoy": SimpleNamespace(
+                name="Clima hoy",
+                description="Consulta el pronóstico del clima de hoy."),
+        }
+
+    def test_under_limit_keeps_input_order(self):
+        manifests = self._manifests()
+        allowed = list(manifests)
+        self.assertEqual(
+            select_skill_ids("pon el volumen", manifests, allowed),
+            allowed)
+
+    def test_limit_zero_disables_filtering(self):
+        manifests = self._manifests()
+        allowed = list(manifests)
+        self.assertEqual(
+            select_skill_ids("tarea", manifests, allowed, limit=0),
+            allowed)
+
+    def test_ranks_relevant_skills_first(self):
+        manifests = self._manifests()
+        allowed = list(manifests)
+        ranked = select_skill_ids(
+            "pon el volumen al maximo de la musica", manifests, allowed,
+            limit=2)
+        self.assertEqual(len(ranked), 2)
+        self.assertEqual(ranked[0], "volume_control")
+        self.assertNotIn("clima_hoy", ranked)
+
+    def test_missing_manifest_still_ranked_by_id(self):
+        from types import SimpleNamespace
+        manifests = {"echo": SimpleNamespace(name="Echo",
+                                             description="Echo de prueba.")}
+        allowed = ["echo", "sin_manifiesto"]
+        ranked = select_skill_ids("haz un echo de prueba", manifests,
+                                  allowed, limit=1)
+        self.assertEqual(ranked, ["echo"])
 
 
 def transport_of_loop(loop: AgentLoop):
