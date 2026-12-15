@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterator
 
-from aura import conversation, intents, llm, persona, recall
+from aura import conversation, intents, llm, persona, recall, skill_router
 from aura.llm import LLMError, LLMStreamError
 from aura.prompt import normalize
 from aura.router import Command
@@ -731,12 +731,14 @@ class Brain:
             token_budget = 1200
         if not token_budget:
             return []
+        smalltalk = skill_router.is_smalltalk(user_text)
         context: list[str] = []
         used_tokens = 0
         included_ids: set[int] = set()
         budget_chars = token_budget * 3
-        for item in self.memory.context_items(
-                limit=15, budget_chars=max(0, budget_chars - 500)):
+
+        def push(item) -> None:
+            nonlocal used_tokens
             date = time.strftime("%Y-%m-%d", time.localtime(item.updated_at))
             origin = f"; origen {item.source}" if item.source else ""
             prefix = ("Recuerdo aprobado" if item.approved
@@ -745,28 +747,36 @@ class Brain:
                     f"{html.escape(item.content[:350], quote=False)}")
             line_tokens = _estimated_tokens(line)
             if used_tokens + line_tokens > token_budget:
-                continue
+                return
             context.append(line)
             included_ids.add(item.id)
             used_tokens += line_tokens
 
-        if user_text.strip():
-            for item in self.memory.relevant_items(
-                    user_text, limit=6, include_inferred=True):
-                if item.id in included_ids:
+        if smalltalk:
+            # Un saludo no arranca tareas: solo datos durables aprobados
+            # (preferencias/decisiones breves); nunca task_rules, acciones
+            # previas ni resumenes, que es lo que hacia que "hola" saltara
+            # a Notion o similares.
+            for item in self.memory.context_items(
+                    limit=10, budget_chars=max(0, budget_chars - 500)):
+                if not item.approved or item.kind not in ("preference",
+                                                          "decision"):
                     continue
-                date = time.strftime("%Y-%m-%d", time.localtime(item.updated_at))
-                origin = f"; origen {item.source}" if item.source else ""
-                prefix = ("Recuerdo aprobado" if item.approved
-                          else "Recuerdo inferido, sin confirmar")
-                line = (f"{prefix} [{date}{origin}]: "
-                        f"{html.escape(item.content[:350], quote=False)}")
-                line_tokens = _estimated_tokens(line)
-                if used_tokens + line_tokens > token_budget:
-                    continue
-                context.append(line)
-                included_ids.add(item.id)
-                used_tokens += line_tokens
+                push(item)
+                if len(context) >= 4:
+                    break
+            return context[:4]
+
+        # Mensaje de verdad: lo relevante para ESTE mensaje va primero;
+        # lo durario general solo rellena lo que queda de presupuesto.
+        for item in self.memory.relevant_items(
+                user_text, limit=6, include_inferred=True):
+            if item.id not in included_ids:
+                push(item)
+        for item in self.memory.context_items(
+                limit=15, budget_chars=max(0, budget_chars - 500)):
+            if item.id not in included_ids:
+                push(item)
 
         if config.get("enabled", True) is not False:
             for summary in self.memory.recent_summaries(limit=3):
@@ -781,14 +791,18 @@ class Brain:
                 if line:
                     context.append(line)
                     used_tokens += _estimated_tokens(line)
-        for action in self.memory.relevant_actions(user_text, limit=3):
-            line = ("Cambio previo confirmado: "
-                    + html.escape(action.summary, quote=False))
-            line_tokens = _estimated_tokens(line)
-            if used_tokens + line_tokens > token_budget:
-                break
-            context.append(line)
-            used_tokens += line_tokens
+        if skill_router.should_route_to_agent(user_text):
+            # Los cambios previos solo importan cuando el mensaje ES una
+            # orden; en preguntas o charla son ruido (y disparan cosas como
+            # Notion sin que nadie lo pida).
+            for action in self.memory.relevant_actions(user_text, limit=3):
+                line = ("Cambio previo confirmado: "
+                        + html.escape(action.summary, quote=False))
+                line_tokens = _estimated_tokens(line)
+                if used_tokens + line_tokens > token_budget:
+                    break
+                context.append(line)
+                used_tokens += line_tokens
         return context[:20]
 
     def _persona_settings(self) -> tuple[str | None, str, dict | None]:
@@ -914,6 +928,8 @@ class Brain:
         """
         index = self.knowledge_index
         if index is None:
+            return []
+        if skill_router.is_smalltalk(user_text):
             return []
         if not recall.tokens_for_query(user_text):
             return []
