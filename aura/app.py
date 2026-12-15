@@ -688,6 +688,48 @@ class AuraApp:
                 pass
 
         self.events.subscribe(forward)
+        # Paneles con razon de ser: tareas y salud, si hay algo que mostrar.
+        self._late(1200, self._hud_seed)
+
+    def _hud_seed(self) -> None:
+        """Alimenta MISIONES (tareas) y SISTEMA (integraciones) al arranque.
+
+        Cada panel solo se abre si tiene dato que mostrar: sin tareas no
+        hay ventana de misiones; sin integraciones no hay de sistema.
+        """
+        from aura import hud_state
+
+        try:
+            rows = [{"title": task.title, "due_utc": task.due_utc,
+                     "status": task.status}
+                    for task in self.tasks.list_pending()]
+            upcoming = hud_state.format_tasks(
+                rows, datetime.now().date(),
+                str(self.settings.get("timezone", "America/Santiago")))
+            if upcoming:
+                hud_state.send_state(hud_state.HudState(
+                    mode="idle", title="Misiones activas", panel=1,
+                    tasks=upcoming, ts=time.time()))
+
+            connected: list[str] = []
+            for label, provider in (("TickTick", "ticktick"),
+                                    ("Telegram", "telegram"),
+                                    ("Home Assistant", "home_assistant"),
+                                    ("Email", "smtp")):
+                try:
+                    if self.secrets.get_integration_secret(provider):
+                        connected.append(label)
+                except Exception:
+                    pass
+            if self.settings.get("news_feeds"):
+                connected.append("Noticias")
+            if connected:
+                hud_state.send_state(hud_state.HudState(
+                    mode="idle",
+                    title="Conectado: " + ", ".join(connected),
+                    panel=3, ts=time.time()))
+        except Exception:
+            self.log.debug("hud seed omitido", exc_info=True)
 
     def _overlay_health_check(self) -> None:
         proc = getattr(self, "_overlay_proc", None)

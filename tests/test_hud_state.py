@@ -143,5 +143,135 @@ class SendStateTests(unittest.TestCase):
         self.assertIsInstance(ok, bool)
 
 
+class PanelProtocolTests(unittest.TestCase):
+    def test_panel_roundtrip(self):
+        state = HudState(mode="idle", title="Misiones activas", panel=1,
+                         tasks=[{"title": "Pagar agua", "when": "Hoy"}])
+        decoded = decode_state(encode_state(state))
+        self.assertEqual(decoded.panel, 1)
+        self.assertEqual(decoded.tasks[0]["title"], "Pagar agua")
+
+    def test_panel_defaults_and_clamps(self):
+        self.assertEqual(HudState().panel, 0)
+        decoded = decode_state(b'{"mode": "idle", "panel": 99}')
+        self.assertEqual(decoded.panel, 0)
+        decoded = decode_state(b'{"mode": "idle", "panel": "caos"}')
+        self.assertEqual(decoded.panel, 0)
+        self.assertEqual(HudState(mode="idle", panel=-1).clean().panel, 0)
+
+    def test_five_panels_with_reason(self):
+        self.assertEqual(hud_state.PANEL_COUNT, 5)
+        for panel in hud_state.PANELS:
+            self.assertTrue(panel["name"])
+            self.assertTrue(panel["purpose"])
+            self.assertTrue(panel["reason"])
+
+    def test_finding_event_routes_to_signals_panel(self):
+        state = hud_state.state_from_event("finding", skill="deep_research",
+                                           detail="5 fuentes")
+        self.assertEqual(state.panel, 2)
+        other = hud_state.state_from_event("task_started", skill="web_search")
+        self.assertEqual(other.panel, 0)
+
+
+class PanelBoardTests(unittest.TestCase):
+    def setUp(self):
+        self.board = hud_state.PanelBoard()
+
+    def test_core_always_visible(self):
+        self.assertEqual(self.board.visible(now=100.0), (0,))
+
+    def test_tasks_panel_visible_only_with_tasks(self):
+        self.board.update(HudState(mode="working", panel=0,
+                                   tasks=[{"title": "X", "when": "Hoy"}]),
+                          now=100.0)
+        self.assertIn(1, self.board.visible(now=100.0))
+        self.board.update(HudState(mode="idle", panel=1, tasks=[]),
+                          now=101.0)
+        self.assertNotIn(1, self.board.visible(now=101.0))
+
+    def test_core_without_tasks_keeps_misiones(self):
+        self.board.update(HudState(mode="idle", title="Misiones", panel=1,
+                                   tasks=[{"title": "Pagar", "when": "Hoy"}]),
+                          now=10.0)
+        self.board.update(HudState(mode="working", panel=0), now=11.0)
+        self.assertIn(1, self.board.visible(now=11.0))
+
+    def test_tasks_via_panel_one(self):
+        self.board.update(HudState(mode="idle", title="Misiones", panel=1,
+                                   tasks=[{"title": "Pagar", "when": ""}]),
+                          now=10.0)
+        self.assertIn(1, self.board.visible(now=10.0))
+        self.assertEqual(self.board.lines(1),
+                         ["◦ Pagar"])
+
+    def test_findings_accumulate_and_expire(self):
+        self.board.update(HudState(mode="thinking", title="web",
+                                   detail="fuente 1", panel=2, ts=1.0),
+                          now=100.0)
+        self.board.update(HudState(mode="thinking", title="news",
+                                   detail="fuente 2", panel=2, ts=2.0),
+                          now=100.5)
+        lines = self.board.lines(2)
+        self.assertEqual(lines[0], "news: fuente 2")
+        self.assertIn("web: fuente 1", lines)
+        self.assertIn(2, self.board.visible(now=100.5))
+        self.assertNotIn(2, self.board.visible(
+            now=100.5 + hud_state.FINDINGS_TTL_SECONDS + 1))
+
+    def test_system_panel_expires_after_ttl(self):
+        self.board.update(HudState(mode="idle", title="Conectado: TickTick",
+                                   panel=3), now=50.0)
+        self.assertIn(3, self.board.visible(now=60.0))
+        self.assertNotIn(3, self.board.visible(
+            now=50.0 + hud_state.SYSTEM_TTL_SECONDS + 1))
+
+    def test_registry_only_while_active(self):
+        self.board.update(HudState(mode="working", title="paso 1",
+                                   detail="web_search", panel=0,
+                                   ts=1_700_000_000), now=10.0)
+        self.assertIn(4, self.board.visible(now=10.0))
+        self.assertIn("· paso 1: web_search", self.board.lines(4)[0])
+        self.board.update(HudState(mode="idle", panel=0), now=11.0)
+        self.assertNotIn(4, self.board.visible(now=12.0))
+
+    def test_lines_capped(self):
+        for index in range(12):
+            self.board.update(HudState(mode="thinking", title=f"f{index}",
+                                       detail="d", panel=2),
+                              now=100.0 + index)
+        self.assertEqual(len(self.board.lines(2)),
+                         hud_state.PanelBoard.MAX_LINES)
+
+
+class PanelLayoutTests(unittest.TestCase):
+    def test_row_right_to_left(self):
+        sizes = [(320, 440), (300, 230), (300, 230)]
+        positions = hud_state.panel_layout(3, 1920, 1080, sizes)
+        self.assertEqual(len(positions), 3)
+        first, second, third = positions
+        self.assertEqual(first[0] + 320, 1920 - 24)
+        self.assertEqual(second[0] + 300 + 12, first[0])
+        self.assertLess(third[0], second[0])
+
+    def test_bottom_aligned(self):
+        positions = hud_state.panel_layout(2, 1920, 1080,
+                                           [(320, 440), (300, 230)])
+        for (x, y), (_, height) in zip(positions,
+                                       [(320, 440), (300, 230)]):
+            self.assertEqual(y + height, 1080 - 24)
+
+    def test_clamped_inside_screen(self):
+        positions = hud_state.panel_layout(5, 900, 600,
+                                           [(320, 440)] * 5)
+        for x, y in positions:
+            self.assertGreaterEqual(x, 24)
+            self.assertGreaterEqual(y, 24)
+
+    def test_count_capped_at_sizes(self):
+        positions = hud_state.panel_layout(9, 1920, 1080, [(300, 230)] * 5)
+        self.assertEqual(len(positions), 5)
+
+
 if __name__ == "__main__":
     unittest.main()
