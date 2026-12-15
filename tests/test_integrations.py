@@ -554,6 +554,46 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("/task/task-3", session.calls[0][1])
         self.assertEqual(session.calls[0][2]["json"]["id"], "task-3")
 
+    def test_ticktick_update_never_moves_lists_or_touches_reminders(self):
+        session = FakeSession([
+            FakeResponse({"id": "task-3", "title": "Actualizada",
+                          "projectId": "project-1", "status": 0}),
+        ])
+        adapter = TickTickAdapter(
+            "tick-token", "project-1", session=session)
+        adapter.update_task(RemoteTask(
+            "task-3", "Actualizada", list_id="project-9"))
+        payload = session.calls[0][2]["json"]
+        self.assertNotIn("projectId", payload)
+        self.assertNotIn("reminders", payload)
+
+    def test_ticktick_update_aura_notifier_still_clears_reminders(self):
+        session = FakeSession([
+            FakeResponse({"id": "task-3", "title": "Actualizada",
+                          "projectId": "project-1", "status": 0}),
+        ])
+        adapter = TickTickAdapter(
+            "tick-token", "project-1", session=session,
+            reminder_notifier="aura")
+        adapter.update_task(RemoteTask(
+            "task-3", "Actualizada", due_utc="2026-10-22T13:00:00+00:00",
+            has_time=True))
+        self.assertEqual(session.calls[0][2]["json"]["reminders"], [])
+
+    def test_ticktick_create_keeps_project_and_reminder_trigger(self):
+        session = FakeSession([
+            FakeResponse({"id": "task-5", "title": "Nueva",
+                          "projectId": "project-1", "status": 0}),
+        ])
+        adapter = TickTickAdapter(
+            "tick-token", "project-1", session=session)
+        adapter.create_task(RemoteTask(
+            "task-5", "Nueva", due_utc="2026-10-22T13:00:00+00:00",
+            has_time=True))
+        payload = session.calls[0][2]["json"]
+        self.assertEqual(payload["projectId"], "project-1")
+        self.assertEqual(payload["reminders"], ["TRIGGER:PT0S"])
+
     def test_ticktick_delete_uses_task_endpoint(self):
         session = FakeSession([FakeResponse({}, 204)])
         adapter = TickTickAdapter("tick-token", session=session)
