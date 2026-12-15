@@ -1301,6 +1301,16 @@ class IntegrationSync:
                                     and selected_project
                                     and mapped_project != selected_project):
                                 continue
+                            if service == "ticktick":
+                                # La tarea dejó de existir en una lista que
+                                # sí fue consultada completa: retirar el
+                                # pendiente local sin recrearlo.
+                                self.task_store.complete(row["id"])
+                                self.db.execute(
+                                    "DELETE FROM task_mapping "
+                                    "WHERE local_task_id=?",
+                                    (row["id"],))
+                                continue
                             missing_remote_links[service] = (
                                 missing_remote_links.get(service, 0) + 1)
                             self._record_mapping_issue(

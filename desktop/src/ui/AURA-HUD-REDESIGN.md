@@ -1,4 +1,27 @@
-# Aura · rediseño del centro de control (con capa v2)
+# Aura · rediseño del centro de control (capas v2 y v3)
+
+## Capa v3: vidrio y HUD (2026-12)
+
+La capa v2 dejó la interfaz plana y ocultó piezas del HUD. La v3 recupera el
+estilo tecnológico pedido, sin tocar la lógica:
+
+- `aura-tokens.css` define la escala única: superficies, radios, espaciado en
+  múltiplos de 4, tipografía, tiempos y variables de vidrio.
+- `aura-glass.css` contiene una sola clase de vidrio (`.glass-panel`) con
+  `backdrop-filter`, borde con luz superior y sombra interior. Las tarjetas del
+  panel la reutilizan.
+- Se restauran las coordenadas, la scanline, los índices y el pie técnico; ya
+  no se ocultan con `display: none`.
+- Ventana principal: `backgroundMaterial: 'acrylic'` y `roundedCorners` en
+  Windows; el fondo del panel es semitransparente para que el material se vea.
+  En Windows 10 el vidrio es solo interno (CSS).
+- Límite de rendimiento: como máximo tres capas con desenfoque visibles a la
+  vez; `contain: paint` en las tarjetas; el desenfoque se apaga con bajo
+  consumo y con `prefers-reduced-motion`.
+- Para revertir la v3: quita los imports de `aura-tokens.css` y
+  `aura-glass.css` en `desktop/src/main.tsx`.
+
+## Capa v2: futurista, limpia y legible
 
 ## Capa v2: futurista, limpia y legible
 

@@ -41,6 +41,9 @@ class FakeDB:
     def audit(self, event, detail):
         self.audits.append((event, detail))
 
+    def query(self, *_args, **_kwargs):
+        return []
+
 
 def make_app(tmp: Path) -> AuraApp:
     app = AuraApp.__new__(AuraApp)
@@ -234,12 +237,47 @@ class AuraCommandTests(unittest.TestCase):
         self.app.integration_sync = Mock()
         self.app.integration_sync.sync.side_effect = RuntimeError("offline")
         self.app.tasks = Mock()
+        self.app.secrets = SimpleNamespace(
+            get_integration_secret=lambda service: "tick-token")
 
-        self.app._task_list_worker("tomorrow", "ticktick")
+        with patch("aura.app.integrations_mod.TickTickAdapter",
+                   side_effect=IntegrationError("TickTick fuera de línea")):
+            self.app._task_list_worker("tomorrow", "ticktick")
 
         self.app.tasks.list_pending.assert_not_called()
-        self.assertIn("No pude actualizar las tareas de TickTick",
+        self.assertIn("No pude consultar TickTick",
                       self.app._messages[-1][1])
+
+    def test_ticktick_live_read_filters_today_without_notion_data(self):
+        zone = get_zone("America/Santiago")
+        today = datetime.now(zone).date()
+        due_today = datetime.combine(
+            today, time(9), tzinfo=zone).astimezone(dt_timezone.utc).isoformat()
+        due_tomorrow = datetime.combine(
+            today + timedelta(days=1), time(9),
+            tzinfo=zone).astimezone(dt_timezone.utc).isoformat()
+        adapter = Mock()
+        adapter.list_tasks.return_value = [
+            SimpleNamespace(
+                id="tt-1", title="Hoy real", status="pending",
+                due_utc=due_today, has_time=True),
+            SimpleNamespace(
+                id="tt-2", title="Mañana real", status="pending",
+                due_utc=due_tomorrow, has_time=True),
+        ]
+        self.app.settings.set("timezone", "America/Santiago")
+        self.app.secrets = SimpleNamespace(
+            get_integration_secret=lambda service: "tick-token")
+        self.app._sync_integrations = Mock()
+
+        with patch("aura.app.integrations_mod.TickTickAdapter",
+                   return_value=adapter):
+            self.app._task_list_worker("today", "ticktick")
+
+        reply = self.app._messages[-1][1]
+        self.assertIn("TickTick", reply)
+        self.assertIn("Hoy real", reply)
+        self.assertNotIn("Mañana real", reply)
 
     def test_ticktick_today_filters_source_and_local_due_date(self):
         zone = get_zone("America/Santiago")
@@ -321,8 +359,19 @@ class AuraCommandTests(unittest.TestCase):
             speak=self.app._reminder_fired,
             notify=self.app._notify_reminder,
             can_speak=self.app._reminder_can_speak,
-            remote_owns=self.app._ticktick_owns_reminder)
+            remote_owns=self.app._ticktick_owns_reminder,
+            external_next=self.app._next_scheduled_event,
+            external_dispatch=self.app._dispatch_scheduled_events)
         scheduler.start.assert_called_once()
+
+    def test_alarm_replay_runs_once_when_reminder_scheduler_starts(self):
+        replay = Mock()
+        self.app._alarm_service_obj = SimpleNamespace(replay_active=replay)
+        with patch("aura.app.reminders_mod.ReminderScheduler"):
+            self.app._reminder_scheduler()
+            self.app._reminder_scheduler()
+
+        replay.assert_called_once_with()
 
     def test_reminder_voice_delivery_respects_mute_and_presence_gates(self):
         say = Mock(return_value=True)

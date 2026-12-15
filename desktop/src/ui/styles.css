@@ -745,6 +745,9 @@ button { color: inherit; }
 .api-key-row button:disabled, .settings-footer button:disabled { opacity: .4; cursor: default; }
 .api-key-row .settings-danger-button { border-color: rgba(225, 113, 120, .25); color: #e89a9e; }
 .settings-key-status { display: block; margin-top: 8px; color: #79b99e; font-size: 7px; letter-spacing: .1em; }
+.integration-check-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.integration-check-row .settings-key-status { margin-top: 0; letter-spacing: .04em; line-height: 1.5; }
+.settings-key-status.settings-check-error { color: #e89a9e; }
 .settings-feedback { margin: 0; padding: 9px 11px; border: 1px solid rgba(97, 229, 185, .2); color: #82dbb9; font-size: 8px; }
 .settings-feedback.is-error { border-color: rgba(255, 119, 126, .27); color: #ff9a9f; }
 .update-card { display: grid; gap: 12px; }

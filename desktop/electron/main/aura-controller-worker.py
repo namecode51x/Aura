@@ -9,6 +9,7 @@ import re
 import sqlite3
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -19,7 +20,10 @@ else:
 sys.path.insert(0, str(repository))
 sys.stdout = sys.stderr
 
+from aura import access  # noqa: E402
 from aura import brain as brain_module  # noqa: E402
+from aura import github_integration  # noqa: E402
+from aura.integration_identity import check_integration  # noqa: E402
 from aura.automation_api import dispatch_routine_action  # noqa: E402
 from aura.integrations import (  # noqa: E402
     integration_task_sources,
@@ -189,7 +193,7 @@ def integration_statuses(controller) -> dict[str, dict[str, bool]]:
     statuses = {}
     for service in (
             "notion", "ticktick", "gmail", "google_calendar",
-            "microsoft_calendar"):
+            "microsoft_calendar", "github"):
         statuses[service] = {
             "connected": bool(controller.secrets.get_integration_secret(service)),
             "configured": bool(config.get(service)),
@@ -607,24 +611,40 @@ def handle_streaming_credential_action(controller, request: dict) -> None:
     })
 
 
+INTEGRATION_ALLOWED_ACTIONS = {
+    "notion": {"connect-notion", "disconnect", "test"},
+    "ticktick": {"connect-ticktick", "disconnect", "test"},
+    "gmail": {"connect-google", "disconnect", "test"},
+    "google_calendar": {"connect-google", "disconnect", "test"},
+    "microsoft_calendar": {"connect-microsoft", "disconnect", "test"},
+    "github": {"connect-github", "disconnect", "test"},
+}
+
+
 def handle_integration_action(controller, request: dict) -> None:
     request_id = request.get("requestId")
     service = request.get("service")
     action = request.get("action")
     if (not isinstance(request_id, str) or len(request_id) != 32
-            or service not in {
-                "notion", "ticktick", "gmail", "google_calendar",
-                "microsoft_calendar"}
-            or action not in {"connect-notion", "connect-ticktick",
-                              "connect-google", "connect-microsoft",
-                              "disconnect"}
-            or (service == "notion" and action != "connect-notion" and action != "disconnect")
-            or (service == "ticktick" and action != "connect-ticktick" and action != "disconnect")
-            or (service in {"gmail", "google_calendar"}
-                and action not in {"connect-google", "disconnect"})
-            or (service == "microsoft_calendar"
-                and action not in {"connect-microsoft", "disconnect"})):
+            or not isinstance(service, str)
+            or service not in INTEGRATION_ALLOWED_ACTIONS
+            or not isinstance(action, str)
+            or action not in INTEGRATION_ALLOWED_ACTIONS[service]):
         emit({"type": "error", "text": "La solicitud de integración no es válida."})
+        return
+
+    if action == "test":
+        result = check_integration(
+            service, controller.settings, controller.secrets)
+        emit({
+            "type": "integration-check-result",
+            "requestId": request_id,
+            "service": service,
+            "ok": result.get("ok") is True,
+            "identity": str(result.get("identity") or ""),
+            "detail": str(result.get("detail") or ""),
+            "error": str(result.get("error") or ""),
+        })
         return
 
     error = ""
@@ -636,6 +656,14 @@ def handle_integration_action(controller, request: dict) -> None:
             if not controller._connect_notion_token(token.strip()):
                 error = (getattr(controller, "_notion_connection_error", "")
                          or "Notion no pudo validar o guardar el token.")
+        elif action == "connect-github":
+            token = request.get("token")
+            if (not isinstance(token, str)
+                    or not github_integration.github_token_format_ok(token)):
+                raise ValueError("El token de GitHub no tiene un formato válido.")
+            if not controller._connect_github_token(token.strip()):
+                error = (getattr(controller, "_github_connection_error", "")
+                         or "GitHub no pudo validar o guardar el token.")
         elif action == "connect-ticktick":
             client_id = request.get("clientId")
             client_secret = request.get("clientSecret")
@@ -748,7 +776,10 @@ def handle_integration_action(controller, request: dict) -> None:
                   ("No se pudo completar la conexión con Microsoft Calendar. "
                    "Revisa la configuración OAuth de la aplicación y vuelve a autorizarla."
                    if service == "microsoft_calendar" else
-                   f"No se pudo completar la conexión con {service}. Revisa la app OAuth de Google y vuelve a autorizarla."))
+                   ("No se pudo completar la conexión con GitHub. Comprueba "
+                    "el token y que tenga acceso a tus repositorios."
+                    if service == "github" else
+                    f"No se pudo completar la conexión con {service}. Revisa la app OAuth de Google y vuelve a autorizarla.")))
         )
 
     statuses = integration_statuses(controller)
@@ -760,6 +791,94 @@ def handle_integration_action(controller, request: dict) -> None:
         "status": statuses[service],
         "error": error,
     })
+
+
+def launchpad_snapshot(controller) -> dict[str, object]:
+    """Lista de destinos abribles: lista permitida + catalogo local."""
+    apps: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add(name: str, source: str) -> None:
+        if len(apps) >= 600:
+            return
+        if not isinstance(name, str):
+            return
+        key = name.strip().lower()
+        if not key or len(key) > 200 or key in seen:
+            return
+        seen.add(key)
+        apps.append({"id": name.strip(), "name": name.strip(), "source": source})
+
+    try:
+        for name in controller.apps.known_names():
+            add(name, "allowlist")
+    except Exception:
+        logging.getLogger("aura.electron").warning(
+            "Allowlist names could not be listed", exc_info=True)
+    try:
+        for item in controller._installed_apps().discover():
+            kind = item.kind if item.kind in {"shortcut", "store", "steam"} else "shortcut"
+            add(item.name, "installed" if kind == "shortcut" else kind)
+    except Exception:
+        logging.getLogger("aura.electron").warning(
+            "Installed app catalog could not be listed", exc_info=True)
+    open_apps_full = False
+    try:
+        open_apps_full = access.is_granted(
+            controller._grants(), access.GRANT_OPEN_APPS_FULL)
+    except Exception:
+        open_apps_full = False
+    return {"apps": apps, "openAppsFull": bool(open_apps_full)}
+
+
+def handle_launchpad_request(controller, request: dict) -> None:
+    request_id = request.get("requestId")
+    if (not isinstance(request_id, str)
+            or not re.fullmatch(r"[a-f0-9]{32}", request_id)):
+        return
+    action = request.get("action")
+    error = ""
+    payload: dict[str, object] = {}
+    try:
+        if action == "launch":
+            name = request.get("name")
+            if (not isinstance(name, str) or not name.strip()
+                    or len(name) > 200
+                    or any(char in name for char in "\r\n\0")):
+                raise ValueError("La aplicación solicitada no es válida.")
+            controller._open_app(name.strip())
+        else:
+            payload = launchpad_snapshot(controller)
+    except Exception as exc:
+        logging.getLogger("aura.electron").warning(
+            "Launchpad request failed: %s", exc)
+        error = str(exc)[:300] if isinstance(exc, ValueError) else (
+            "No se pudo abrir esa aplicación. Revisa el registro de Aura.")
+    emit({
+        "type": "launchpad-result",
+        "requestId": request_id,
+        "apps": payload.get("apps"),
+        "openAppsFull": payload.get("openAppsFull"),
+        "error": error,
+    })
+
+
+def watch_presence(controller) -> None:
+    """Publica el modo de presencia real del controlador (sin inventar datos)."""
+    last = None
+    while True:
+        presence = getattr(controller, "presence_controller", None)
+        if presence is None:
+            state = "disabled"
+        else:
+            try:
+                state = presence.state.mode.value
+            except Exception:
+                state = "disabled"
+        if state != last:
+            last = state
+            emit({"type": "presence", "state": state})
+        time.sleep(5)
 
 
 def main() -> int:
@@ -794,6 +913,15 @@ def main() -> int:
             "reminderNotifier", controller.settings.get("reminder_notifier", "existing"))
         if reminder_notifier not in {"existing", "aura", "ticktick"}:
             raise ValueError("El notificador de recordatorios no es válido.")
+        voice_input_mode = preferences.get("voiceInputMode", "wake_word")
+        if voice_input_mode not in {"wake_word", "push_to_talk"}:
+            raise ValueError("El modo de entrada de voz no es válido.")
+        wake_word = preferences.get("wakeWord", "Aura")
+        if not isinstance(wake_word, str) or not 2 <= len(wake_word.strip()) <= 24:
+            raise ValueError("La palabra de activación no es válida.")
+        microphone_device = preferences.get("microphoneDevice", "")
+        if not isinstance(microphone_device, str) or len(microphone_device) > 120:
+            raise ValueError("El micrófono seleccionado no es válido.")
         if personality not in {"casual", "formal", "playful"}:
             raise ValueError("Personalidad de Aura no válida.")
         if not isinstance(system_prompt, str) or len(system_prompt) > 4000:
@@ -844,6 +972,13 @@ def main() -> int:
             f"{base.strip()}\n\nTe llamas {name}. Tu nombre es fijo y siempre es Aura; "
             f"si te piden otro nombre, conserva Aura. {tone}",
         )
+        controller.settings.set("voice_input_mode", voice_input_mode)
+        controller.settings.set(
+            "wake_word_enabled", voice_input_mode == "wake_word")
+        controller.settings.set(
+            "push_to_talk_enabled", voice_input_mode == "push_to_talk")
+        controller.settings.set("wake_word", wake_word.strip())
+        controller.settings.set("mic_device", microphone_device.strip())
         controller.settings.set("tts_engine", voice_engine)
         controller.settings.set("voice_id", None if voice_id == "default" else voice_id)
         controller.settings.set("edge_voice", voice_id if voice_engine == "edge" else "")
@@ -923,6 +1058,12 @@ def main() -> int:
         name="aura-electron-background-start",
         daemon=True,
     ).start()
+    threading.Thread(
+        target=watch_presence,
+        args=(controller,),
+        name="aura-electron-presence",
+        daemon=True,
+    ).start()
     incoming: queue.Queue[tuple[str, object]] = queue.Queue()
 
     def read_requests() -> None:
@@ -999,6 +1140,13 @@ def main() -> int:
                 continue
             controller.secrets._backend.delete_password("AURA Desktop", provider)
             continue
+        if request.get("type") == "toggle-listening":
+            threading.Thread(
+                target=controller.toggle_listening,
+                name="aura-electron-listen",
+                daemon=True,
+            ).start()
+            continue
         if request.get("type") == "integration-action":
             handle_integration_action(controller, request)
             continue
@@ -1013,6 +1161,14 @@ def main() -> int:
             continue
         if request.get("type") == "alarm-ui-action":
             handle_alarm_ui_action(controller, request)
+            continue
+        if request.get("type") == "launchpad-list":
+            threading.Thread(
+                target=handle_launchpad_request,
+                args=(controller, request),
+                name="aura-electron-launchpad",
+                daemon=True,
+            ).start()
             continue
         if request.get("type") == "automation-action":
             handle_automation_action(controller, request)

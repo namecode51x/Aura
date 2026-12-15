@@ -10,6 +10,30 @@ y el núcleo de Aura como foco visual. El cian queda para estados activos y
 acciones; el brillo y las animaciones son sutiles y respetan el modo de bajo
 consumo y `prefers-reduced-motion`.
 
+## Paleta de comandos y lanzadera
+
+`Ctrl+K` dentro del panel abre la **paleta de comandos**: busca aplicaciones
+instaladas, pantallas de Aura, sitios y comandos en un solo lugar. Se navega
+con las flechas, se abre con Enter y se cierra con Escape.
+
+La sección **Lanzadera** muestra el catálogo local de aplicaciones con tarjetas
+de vidrio y una búsqueda propia. Las dos usan el mismo camino de siempre:
+
+- `aura:get-launchpad` solo lee el catálogo (lista permitida + aplicaciones
+  descubiertas en el equipo). No ejecuta nada.
+- `aura:launch-app` reenvía el nombre al controlador de Python, que aplica el
+  lanzador permitido, el catálogo local y la auditoría SQLite.
+- `aura:palette-command` entrega el texto por el canal normal de comandos, con
+  sus permisos y confirmaciones.
+- `aura:open-section` solo acepta las pantallas conocidas de Aura.
+
+El permiso `open_apps_full` sigue siendo el que decide si se puede salir del
+catálogo local. La paleta no amplía permisos.
+
+El estado de presencia (ACTIVA, ATENTA, DESCANSO, AUSENTE-TRABAJANDO) llega
+desde el controlador y se muestra en el chip de la barra superior. Si la
+presencia está apagada, el chip lo dice.
+
 ## Desarrollo
 
 Desde `desktop/`:

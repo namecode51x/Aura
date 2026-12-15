@@ -267,6 +267,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "google_calendar": False,
         "microsoft_calendar": False,
         "google_drive": False,
+        "github": False,
         "notion_data_source_id": "",
         # pagina (no base de datos) donde caen las notas de "apunta en notion"
         "notion_notes_page_id": "",

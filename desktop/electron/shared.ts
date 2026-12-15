@@ -14,14 +14,41 @@ export interface ScreenSource {
   kind: 'screen' | 'window';
 }
 
-export type WindowAction = 'minimize' | 'maximize' | 'close' | 'fullscreen' | 'hide-quick-bar';
+export type WindowAction = 'minimize' | 'maximize' | 'close' | 'fullscreen' | 'hide-quick-bar' | 'open-palette' | 'close-palette';
+
+export type PresenceState = 'ACTIVA' | 'ATENTA' | 'DESCANSO' | 'AUSENTE-TRABAJANDO' | 'disabled';
+
+export type AuraSection =
+  | 'inicio'
+  | 'chat'
+  | 'lanzadera'
+  | 'tareas'
+  | 'automatizaciones'
+  | 'pantalla'
+  | 'mapa'
+  | 'clima'
+  | 'sistema'
+  | 'configuracion'
+  | 'personalizacion';
+
+export interface LaunchApp {
+  id: string;
+  name: string;
+  source: 'allowlist' | 'installed' | 'store' | 'steam';
+}
+
+export interface LaunchpadSnapshot {
+  apps: LaunchApp[];
+  openAppsFull: boolean;
+  error: string;
+}
 export type PanelAnimation = 'enter' | 'exit';
 export type UpdateStatus = 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'downloaded' | 'error' | 'unsupported';
 export type CommandSource = 'voice' | 'keyboard';
 export type LlmProvider = 'groq' | 'openrouter';
 export type AiProvider = LlmProvider | 'local';
 export type VoiceCallState = 'inactive' | 'waiting' | 'listening' | 'thinking' | 'speaking' | 'paused';
-export type IntegrationService = 'notion' | 'ticktick' | 'gmail' | 'google_calendar' | 'microsoft_calendar';
+export type IntegrationService = 'notion' | 'ticktick' | 'gmail' | 'google_calendar' | 'microsoft_calendar' | 'github';
 export type ReminderNotifier = 'existing' | 'aura' | 'ticktick';
 export type StreamingPlatform = 'twitch' | 'kick';
 export type StreamerPlatform = 'twitch' | 'kick' | 'youtube' | 'tiktok';
@@ -44,6 +71,12 @@ export interface IntegrationStatus {
 }
 
 export type IntegrationStatuses = Record<IntegrationService, IntegrationStatus>;
+
+export interface IntegrationCheck {
+  ok: boolean;
+  identity: string;
+  detail: string;
+}
 
 export type IntegrationTaskSource = 'aura' | 'notion' | 'ticktick';
 export type IntegrationTaskStatus = 'pending' | 'completed';
@@ -219,6 +252,7 @@ export interface UpdateState {
 export interface DesktopPreferences {
   assistantName: 'Aura';
   wakeWord: string;
+  voiceInputMode: 'wake_word' | 'push_to_talk';
   personality: 'casual' | 'formal' | 'playful';
   systemPrompt: string;
   voiceEngine: 'edge' | 'kokoro' | 'sapi';
@@ -338,6 +372,12 @@ export interface AuraDesktopApi {
   setLocationTracking(enabled: boolean): Promise<void>;
   openLocationSettings(): Promise<void>;
   openExternal(url: string): Promise<void>;
+  getLaunchpad(): Promise<LaunchpadSnapshot>;
+  launchApp(id: string, name: string): Promise<void>;
+  runPaletteCommand(text: string): Promise<void>;
+  openSection(section: AuraSection): Promise<void>;
+  onNavigateSection(callback: (section: AuraSection) => void): () => void;
+  onPresence(callback: (state: PresenceState) => void): () => void;
   onLocation(callback: (event: LocationEvent) => void): () => void;
   setDashboardModule(module: 'weather' | 'system', enabled: boolean, refreshIntervalMs?: number): Promise<void>;
   onWeather(callback: (weather: WeatherState) => void): () => void;
@@ -353,6 +393,7 @@ export interface AuraDesktopApi {
   getIntegrationStatuses(): Promise<IntegrationStatuses>;
   onIntegrationStatus(callback: (statuses: IntegrationStatuses) => void): () => void;
   connectNotion(token: string): Promise<IntegrationStatus>;
+  connectGitHub(token: string): Promise<IntegrationStatus>;
   connectTickTick(clientId: string, clientSecret: string): Promise<IntegrationStatus>;
   connectGoogle(service: 'gmail' | 'google_calendar', clientId: string, clientSecret: string): Promise<IntegrationStatus>;
   cancelGoogleOAuth(): Promise<void>;
@@ -367,6 +408,7 @@ export interface AuraDesktopApi {
   addStreamerWatcher(watcher: StreamerWatcher): Promise<StreamerWatcher[]>;
   removeStreamerWatcher(platform: StreamerPlatform, username: string): Promise<StreamerWatcher[]>;
   disconnectIntegration(service: IntegrationService): Promise<IntegrationStatus>;
+  testIntegration(service: IntegrationService): Promise<IntegrationCheck>;
 }
 
 export interface ConversationEvent {

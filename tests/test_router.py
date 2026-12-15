@@ -156,7 +156,7 @@ class RouterTests(unittest.TestCase):
                 ("timer_set", 600),
             "recuérdame en 30 segundos revisar el horno":
                 ("timer_set", 30),
-            "pon una alarma a las 7:30 pm": ("timer_set", None),
+            "pon una alarma a las 7:30 pm": ("alarm_create", None),
             "ve a Chrome": ("focus_window", None),
             "cancela el temporizador": ("timer_cancel", None),
         }

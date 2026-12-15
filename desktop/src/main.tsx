@@ -6,6 +6,9 @@ import './ui/premium-theme.css';
 import './ui/premium-operations.css';
 import './ui/aura-v2.css';
 import './ui/aura-v2-views.css';
+import './ui/aura-tokens.css';
+import './ui/aura-glass.css';
+import './ui/aura-redesign.css';
 
 if (new URLSearchParams(window.location.search).has('mediaWidget')) {
   document.documentElement.classList.add('media-widget-html');

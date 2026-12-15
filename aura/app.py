@@ -25,6 +25,7 @@ from pathlib import Path
 
 from aura import access
 from aura import app_catalog
+from aura import github_integration as github_integration_mod
 from aura import aliases as aliases_mod
 from aura import reminders as reminders_mod
 from aura import hydration as hydration_mod
@@ -33,7 +34,7 @@ from aura import files as files_mod
 from aura import brain as brain_mod
 from aura import audio as audio_mod
 from aura import config, db, dates_es, events as events_mod, hotkey, launcher, \
-    launcher_defaults, integrations as integrations_mod, llm, mediasess, \
+    launcher_defaults, integrations as integrations_mod, intents, llm, mediasess, \
     memory, narration as narration_mod, presence as presence_mod, proactive as \
     proactive_mod, prompt, pronunciation as pronunciation_mod, router, \
     screen as screen_mod, skill_registry, \
@@ -118,7 +119,7 @@ _INTEGRATION_CONNECT_RE = re.compile(
     r"(notion|ticktick)\s*\.?\??$", re.IGNORECASE)
 _INTEGRATION_DISCONNECT_RE = re.compile(
     r"^\s*(?:desconecta|desconectar|desvincula|salir\s+de)\s+"
-    r"(notion|ticktick|gmail|google_calendar)\s*\.?\??$", re.IGNORECASE)
+    r"(notion|ticktick|gmail|google_calendar|github)\s*\.?\??$", re.IGNORECASE)
 _INTEGRATION_FORGET_RE = re.compile(
     r"^\s*(?:borra|elimina|olvida|quita)\s+(?:las\s+)?credenciales\s+"
     r"(?:de\s+)?(notion|ticktick)\s*\.?\??$", re.IGNORECASE)
@@ -132,6 +133,10 @@ _GENERIC_CONNECT_RE = re.compile(
 # una app OAuth. Solo Notion lo ofrece; TickTick sigue por OAuth.
 _INTEGRATION_TOKEN_RE = re.compile(
     r"^\s*notion\s+(?:token|api\s*key|clave)\s*[:=]?\s*(\S+)\s*$",
+    re.IGNORECASE)
+# GitHub usa un token personal (PAT) de la cuenta, como Notion.
+_GITHUB_TOKEN_RE = re.compile(
+    r"^\s*github\s+(?:token|api\s*key|clave|pat)\s*[:=]?\s*(\S+)\s*$",
     re.IGNORECASE)
 # 'busca la playlist X y guardala como Y' -> buscar por web + guardar
 _SPOTIFY_SEARCH_SAVE_RE = re.compile(
@@ -202,6 +207,7 @@ HELP_TEXT = (
     "  - detente / stop talking   cortan el habla al instante\n"
     "  - guarda la clave de groq <clave>   conecta el cerebro IA (Credential Manager)\n"
     "  - guarda la clave de github <token>   updates de repo privado (Credential Manager)\n"
+    "  - github token <token>   conecta tu cuenta de GitHub (repos, issues, avisos)\n"
     "  - guarda que prefiero X en tu memoria   recuerdos aprobados y locales\n"
     "  - que recuerdas de mi / que hiciste hoy / olvida X de tu memoria\n"
     "  - estado del cerebro / prueba el cerebro\n"
@@ -473,7 +479,9 @@ class AuraApp:
         # captura de notas en Notion: texto pendiente y espera del enlace
         self._pending_notion_note: str | None = None
         self._pending_notion_note_target: str | None = None
+        self._pending_notion_note_target_deadline = 0.0
         self._awaiting_notion_page = False
+        self._awaiting_notion_page_deadline = 0.0
         # comandos propios de Aura: confirmación escrita y índice local
         self._pending_aura_confirm = None
         # borrar archivo/carpeta: confirmación ESCRITA (marca files_full)
@@ -1414,6 +1422,13 @@ class AuraApp:
                 and config.get("notion_data_source_id")):
             config["notion"] = True
             repaired.append("notion")
+        try:
+            github_token = self.secrets.get_integration_secret("github")
+        except Exception:
+            github_token = None
+        if github_token and not config.get("github"):
+            config["github"] = True
+            repaired.append("github")
         if repaired:
             self.settings.set("integrations", config)
             self.db.audit("integration_repair",
@@ -1436,7 +1451,7 @@ class AuraApp:
         # de Notion solo leé paginas que cambiaron: ~0 coste.
         self._warm_integration_index()
         interval = max(60, int(self.settings.get(
-            "sync_interval_seconds", 300)))
+            "sync_interval_seconds", 60)))
         self._late(interval * 1000, self._integrations_periodic)
 
     def _schedule_integration_sync(self) -> None:
@@ -2805,6 +2820,20 @@ class AuraApp:
                              name="aura-command", daemon=True).start()
             return
 
+        if _GITHUB_TOKEN_RE.match(cleaned):
+            self._audit(
+                "intent_decision",
+                "intent=github_connect decision=fast_path")
+            self._chat_message("user", "github token ***")
+            if voice:
+                self._chat_message(
+                    "system",
+                    "Por seguridad, pega el token de GitHub en el chat "
+                    "escrito; no lo guardo desde voz.", speak=True)
+                return
+            self._integration_account_command(cleaned)
+            return
+
         secret = self.brain.secret_command(cleaned, allow_write=not voice)
         profile_request = profile_mod.parse_command(cleaned)
         alias_request = aliases_mod.parse_command(cleaned)
@@ -2883,6 +2912,12 @@ class AuraApp:
             if not continue_request:
                 return
             cleaned = memory_request.remaining_text
+
+        # Los estados efímeros de captura (nota de Notion, elección de
+        # destino) caducan y nunca deben secuestrar un saludo u otro tema.
+        self._expire_stale_pending()
+        if intents.is_smalltalk_text(cleaned):
+            self._clear_ephemeral_pending()
 
         if self._handle_notion_note_content(cleaned):
             return
@@ -5290,6 +5325,120 @@ class AuraApp:
 
     def _task_list_worker(self, day: str | None,
                           service: str = "") -> None:
+        if service == "ticktick":
+            token = self.secrets.get_integration_secret("ticktick")
+            if not token:
+                self._chat_message(
+                    "system",
+                    "TickTick no está conectado. Autorízalo desde Ajustes.",
+                    speak=True,
+                )
+                return
+            try:
+                integrations = self.settings.get("integrations", {}) or {}
+                project_id = str(integrations.get("ticktick_project_id") or "")
+                timezone_name = str(self.settings.get(
+                    "timezone", "America/Santiago"))
+                adapter = integrations_mod.TickTickAdapter(
+                    token,
+                    project_id=project_id,
+                    timezone_name=timezone_name,
+                    reminder_notifier=str(
+                        self.settings.get("reminder_notifier", "existing")),
+                )
+                remote_tasks = adapter.list_tasks()
+            except Exception as exc:
+                self.log.warning("live TickTick task read failed", exc_info=True)
+                detail = str(exc)[:140]
+                self._chat_message(
+                    "system",
+                    "No pude consultar TickTick ahora mismo"
+                    + (f" ({detail})" if detail else "")
+                    + ". Reintenta en unos segundos.",
+                    speak=True,
+                )
+                return
+
+            zone = dates_es.get_zone(timezone_name)
+            today = datetime.now(zone).date()
+            offsets = {
+                "today": (0,),
+                "tomorrow": (1,),
+                "day_after_tomorrow": (2,),
+                "today_tomorrow": (0, 1),
+            }.get(day, ())
+            target_dates = {today + timedelta(days=offset)
+                            for offset in offsets}
+            live_pending = []
+            for task in remote_tasks:
+                if task.status != "pending":
+                    continue
+                if day:
+                    if not task.due_utc:
+                        continue
+                    try:
+                        due = datetime.fromisoformat(
+                            str(task.due_utc).replace("Z", "+00:00"))
+                    except ValueError:
+                        continue
+                    if due.tzinfo is None:
+                        due = due.replace(tzinfo=dt_timezone.utc)
+                    if due.astimezone(zone).date() not in target_dates:
+                        continue
+                live_pending.append(task)
+
+            def live_sort_key(task):
+                if not task.due_utc:
+                    return (1, "", task.title.casefold())
+                return (0, str(task.due_utc), task.title.casefold())
+
+            live_pending.sort(key=live_sort_key)
+            labels = {
+                "today": " para hoy",
+                "tomorrow": " para mañana",
+                "day_after_tomorrow": " para pasado mañana",
+                "today_tomorrow": " para hoy y mañana",
+            }
+            if not live_pending:
+                label = labels.get(day, "")
+                self._chat_message(
+                    "aura",
+                    f"No tienes tareas pendientes{label} en TickTick.",
+                )
+            else:
+                lines = []
+                for index, task in enumerate(live_pending[:10], 1):
+                    when = ""
+                    if task.due_utc:
+                        try:
+                            due = datetime.fromisoformat(
+                                str(task.due_utc).replace("Z", "+00:00"))
+                            if due.tzinfo is None:
+                                due = due.replace(tzinfo=dt_timezone.utc)
+                            local_due = due.astimezone(zone)
+                            when = (" — " + (
+                                local_due.strftime("%H:%M")
+                                if task.has_time else "todo el día"))
+                        except ValueError:
+                            pass
+                    lines.append(f"  {index}. {task.title}{when}")
+                more = "" if len(live_pending) <= 10 else (
+                    f"\n  (y {len(live_pending) - 10} más)")
+                reply = (
+                    f"Tareas reales de TickTick{labels.get(day, '')}: "
+                    f"{len(live_pending)} pendiente(s).\n"
+                    + "\n".join(lines)
+                    + more
+                )
+                self._chat_message("aura", reply)
+
+            if not self.settings.get("sync_paused"):
+                threading.Thread(
+                    target=lambda: self._sync_integrations(quiet=True),
+                    name="aura-ticktick-cache-sync",
+                    daemon=True,
+                ).start()
+            return
         if self.settings.get("sync_paused"):
             if service == "ticktick":
                 self._chat_message(
@@ -5323,6 +5472,15 @@ class AuraApp:
     def _reply_pending_list(self, day: str | None = None,
                            sync_remote: bool = True,
                            service: str = "") -> None:
+        if (day or service) and sync_remote and service == "ticktick":
+            self._chat_message("system", "Consultando TickTick ahora…")
+            threading.Thread(
+                target=self._task_list_worker,
+                args=(day, service),
+                name="aura-ticktick-live-read",
+                daemon=True,
+            ).start()
+            return
         if (day or service) and sync_remote:
             if self.settings.get("sync_paused"):
                 if service == "ticktick":
@@ -6231,7 +6389,8 @@ class AuraApp:
     def _integration_display(self, service: str) -> str:
         return {"notion": "Notion", "ticktick": "TickTick",
                 "gmail": "Gmail", "google_calendar": "Google Calendar",
-                "microsoft_calendar": "Microsoft Calendar"}.get(
+                "microsoft_calendar": "Microsoft Calendar",
+                "github": "GitHub"}.get(
                     service, service.capitalize())
 
     def _integration_guidance(self, service: str) -> str:
@@ -6263,6 +6422,24 @@ class AuraApp:
         browser window the service requires; AURA never opens a web UI),
         and the post-connection destination is chosen chatting, by name.
         """
+        match = _GITHUB_TOKEN_RE.match(text)
+        if match:
+            token = match.group(1).strip()
+            if not github_integration_mod.github_token_format_ok(token):
+                self._chat_message(
+                    "system",
+                    "Ese token de GitHub no tiene un formato válido; copia "
+                    "el token personal completo y vuelve a intentarlo.",
+                    speak=True)
+                return True
+            self._chat_message(
+                "system",
+                "Token recibido. Probando la conexión con GitHub...",
+                speak=True)
+            threading.Thread(target=self._connect_github_token,
+                             args=(token,), name="aura-github-token",
+                             daemon=True).start()
+            return True
         match = _INTEGRATION_TOKEN_RE.match(text)
         if match:
             token = match.group(1).strip()
@@ -6359,6 +6536,7 @@ class AuraApp:
                 ("google_drive", "Google Drive"),
                 ("notion", "Notion"),
                 ("ticktick", "TickTick"),
+                ("github", "GitHub"),
             ):
                 enabled = bool(self.settings.get("integrations", {}).get(service, False))
                 state = "conectado" if enabled else "sin configurar"
@@ -6406,6 +6584,38 @@ class AuraApp:
                     self._chat_message("system", "Servidores MCP habilitados: " + ", ".join(connected) + ". Los exijo con skill `mcp.<id>.<tool>` y validación de riesgo.", speak=True)
                 else:
                     self._chat_message("system", "Todavía no tienes servidores MCP habilitados; puedes añadirlos en `mcp_servers` en settings.json.", speak=True)
+                return True
+            if normalized == "github":
+                token = self._github_token()
+                if token:
+                    try:
+                        login = str(github_integration_mod.GitHubClient(
+                            token).validate().get("login") or "")
+                    except Exception:
+                        login = ""
+                    if login:
+                        self._chat_message(
+                            "system",
+                            f"GitHub ya está conectado como @{login}. "
+                            "Pídeme «mis repos de GitHub» o usa la skill "
+                            "github_overview.", speak=True)
+                        return True
+                    self._chat_message(
+                        "system",
+                        "GitHub tiene un token guardado, pero no pude "
+                        "validarlo ahora. Revisa internet o vuelve a "
+                        "conectar tu token.", speak=True)
+                    return True
+                self._chat_message(
+                    "system",
+                    "Para conectar GitHub crea un token personal en "
+                    "https://github.com/settings/tokens (o en "
+                    "https://github.com/settings/tokens?type=beta para uno "
+                    "granular con lectura de repositorios e Issues) y "
+                    "escríbeme: github token <tu token>. También puedes "
+                    "guardarlo desde Ajustes > GitHub. El token queda "
+                    "cifrado en el Administrador de credenciales de "
+                    "Windows y nunca se muestra en el chat.", speak=True)
                 return True
             if normalized in {"notion", "ticktick"}:
                 return self._integration_account_command(f"conecta {normalized}")
@@ -6463,6 +6673,75 @@ class AuraApp:
                 else "No tenia credenciales guardadas.", speak=True)
             return True
         return False
+
+    # -- GitHub: token personal de la cuenta -------------------------------
+    def _connect_github_token(self, token: str) -> bool:
+        """Valida y guarda un token personal de GitHub (Credential Manager)."""
+        self._github_connection_error = ""
+        if not github_integration_mod.github_token_format_ok(token):
+            self._github_connection_error = (
+                "Ese token de GitHub no tiene un formato válido.")
+            self._chat_message(
+                "system", self._github_connection_error, speak=True)
+            return False
+        try:
+            profile = github_integration_mod.GitHubClient(token).validate()
+        except Exception as exc:
+            self.log.warning("github token validation failed", exc_info=True)
+            self.db.audit("integration_token", "service=github ok=false")
+            detail = (str(exc) if isinstance(
+                exc, integrations_mod.IntegrationError)
+                else "No pude validar el acceso a la API de GitHub.")
+            self._github_connection_error = (
+                f"GitHub rechazó el token: {detail} "
+                "Comprueba que sea válido, que no haya vencido y que tenga "
+                "permiso de lectura sobre tus repositorios.")
+            self._chat_message(
+                "system",
+                self._github_connection_error + " No guardé el token.",
+                speak=True)
+            return False
+        try:
+            self.secrets.set_integration_oauth_tokens(
+                "github", token, "", None)
+        except Exception:
+            self.log.warning("github token save failed", exc_info=True)
+            self.db.audit("integration_token", "service=github saved=false")
+            self._github_connection_error = (
+                "GitHub validó el token, pero Windows no pudo guardarlo en "
+                "el Administrador de credenciales.")
+            self._chat_message(
+                "system", self._github_connection_error, speak=True)
+            return False
+        cfg = dict(self.settings.get("integrations", {}) or {})
+        cfg["github"] = True
+        self.settings.set("integrations", cfg)
+        self.db.audit("integration_token", "service=github ok=true")
+        login = str(profile.get("login") or "").strip()
+        self._chat_message(
+            "system",
+            (f"GitHub quedó conectado como @{login}. " if login
+             else "GitHub quedó conectado. ")
+            + "Puedes pedirme «mis repos de GitHub», «notificaciones de "
+            "GitHub» o «usa la skill github_overview». Para desconectar: "
+            "«desconecta GitHub» o Ajustes > GitHub.",
+            speak=True)
+        return True
+
+    def _github_token(self) -> str | None:
+        if not (self.settings.get("integrations", {}) or {}).get("github"):
+            return None
+        try:
+            return self.secrets.get_integration_secret("github")
+        except Exception:
+            self.log.warning("github token read failed", exc_info=True)
+            return None
+
+    def _github_client(self):
+        token = self._github_token()
+        if not token:
+            return None
+        return github_integration_mod.GitHubClient(token)
 
     # -- Notion: notas rapidas (captura) --------------------------------------
     def _connect_notion_token(self, token: str) -> bool:
@@ -6563,6 +6842,38 @@ class AuraApp:
             f"Listo: las notas de Aura irán a tu página de Notion{label}.",
             speak=True)
 
+    _CAPTURE_PENDING_TTL_S = 240.0
+
+    def _clear_ephemeral_pending(self) -> None:
+        """Suelta esperas de captura que no son confirmaciones de seguridad."""
+        self._pending_notion_note_target = None
+        self._pending_notion_note_target_deadline = 0.0
+        self._pending_notion_note = None
+        self._awaiting_notion_page = False
+        self._awaiting_notion_page_deadline = 0.0
+        self._pending_integration_pick = None
+
+    def _expire_stale_pending(self) -> None:
+        now = time.monotonic()
+        deadline = getattr(self, "_pending_notion_note_target_deadline", 0.0)
+        if (deadline and now >= deadline
+                and getattr(self, "_pending_notion_note_target", None) is not None):
+            self._pending_notion_note_target = None
+            self._pending_notion_note_target_deadline = 0.0
+        awaiting_deadline = getattr(self, "_awaiting_notion_page_deadline", 0.0)
+        if (getattr(self, "_awaiting_notion_page", False)
+                and awaiting_deadline and now >= awaiting_deadline):
+            self._awaiting_notion_page = False
+            self._awaiting_notion_page_deadline = 0.0
+            self._pending_notion_note = None
+        pick = getattr(self, "_pending_integration_pick", None)
+        if isinstance(pick, dict):
+            expires = pick.get("expires")
+            if expires and now >= expires:
+                if pick.get("key") == "notion_notes_page_id":
+                    self._pending_notion_note = None
+                self._pending_integration_pick = None
+
     def _flow_notion_note(self, text: str, target: str = "") -> None:
         """Crea una nota en la página de Notion elegida o indicada."""
         body = (text or "").strip()
@@ -6579,12 +6890,15 @@ class AuraApp:
             return
         if not body:
             self._pending_notion_note_target = target or ""
+            self._pending_notion_note_target_deadline = (
+                time.monotonic() + self._CAPTURE_PENDING_TTL_S)
             destination = (f" en «{target}»" if target else " en Notion")
             self._chat_message(
                 "aura", f"Claro. ¿Qué quieres que diga la nota{destination}?",
                 speak=True)
             return
         self._pending_notion_note_target = None
+        self._pending_notion_note_target_deadline = 0.0
         if target and prompt.normalize(target) != "notion":
             self._flow_notion_note_to_page(token, target, body)
             return
@@ -6605,6 +6919,8 @@ class AuraApp:
             return
         if not pages:
             self._awaiting_notion_page = True
+            self._awaiting_notion_page_deadline = (
+                time.monotonic() + self._CAPTURE_PENDING_TTL_S)
             self._chat_message(
                 "system",
                 "Todavía no tengo una página de Notion para notas. Abre la "
@@ -6621,7 +6937,8 @@ class AuraApp:
         shown = pages[:8]
         self._pending_integration_pick = {
             "service": "notion", "key": "notion_notes_page_id",
-            "options": pages}
+            "options": pages,
+            "expires": time.monotonic() + self._CAPTURE_PENDING_TTL_S}
         lines = "\n".join(f"{i + 1}. {p['name']}"
                           for i, p in enumerate(shown))
         self._chat_message(
@@ -6638,13 +6955,24 @@ class AuraApp:
         target = getattr(self, "_pending_notion_note_target", None)
         if target is None:
             return False
+        deadline = getattr(self, "_pending_notion_note_target_deadline", 0.0)
+        if deadline and time.monotonic() >= deadline:
+            self._pending_notion_note_target = None
+            self._pending_notion_note_target_deadline = 0.0
+            return False
+        if intents.is_smalltalk_text(cleaned):
+            self._pending_notion_note_target = None
+            self._pending_notion_note_target_deadline = 0.0
+            return False
         if prompt.normalize(cleaned) in {
                 "cancela", "cancelar", "no", "nada", "dejalo"}:
             self._pending_notion_note_target = None
+            self._pending_notion_note_target_deadline = 0.0
             self._chat_message("system", "De acuerdo, no creé ninguna nota.",
                                speak=True)
             return True
         self._pending_notion_note_target = None
+        self._pending_notion_note_target_deadline = 0.0
         self._flow_notion_note(cleaned, target=target)
         return True
 
@@ -6686,7 +7014,8 @@ class AuraApp:
         self._pending_notion_note = body
         self._pending_integration_pick = {
             "service": "notion", "key": "notion_notes_page_id",
-            "options": matches}
+            "options": matches,
+            "expires": time.monotonic() + self._CAPTURE_PENDING_TTL_S}
         lines = "\n".join(f"{i + 1}. {page['name']}"
                           for i, page in enumerate(matches[:8]))
         self._chat_message(
@@ -6700,6 +7029,7 @@ class AuraApp:
         normalized = prompt.normalize(cleaned)
         if normalized in {"cancela", "cancelar", "no", "nada", "dejalo"}:
             self._awaiting_notion_page = False
+            self._awaiting_notion_page_deadline = 0.0
             self._pending_notion_note = None
             self._chat_message("system", "Vale, no anoté nada en Notion.",
                                speak=True)
@@ -6710,11 +7040,13 @@ class AuraApp:
             # viva la nota para que _flow_notion_page la complete; si es
             # otra cosa, suelta la espera y no guardes un pendiente huerfano.
             self._awaiting_notion_page = False
+            self._awaiting_notion_page_deadline = 0.0
             if not normalized.startswith(("notion pagina",
                                           "usa la pagina de notion")):
                 self._pending_notion_note = None
             return False
         self._awaiting_notion_page = False
+        self._awaiting_notion_page_deadline = 0.0
         pending_note = self._pending_notion_note
         self._pending_notion_note = None
         self._save_notion_notes_page(page_id)
@@ -6769,7 +7101,8 @@ class AuraApp:
             return
         self._pending_integration_pick = {
             "service": "notion", "key": "notion_notes_page_id",
-            "options": matches}
+            "options": matches,
+            "expires": time.monotonic() + self._CAPTURE_PENDING_TTL_S}
         lines = "\n".join(f"{i + 1}. {p['name']}"
                           for i, p in enumerate(matches[:8]))
         self._chat_message(
@@ -7471,7 +7804,8 @@ class AuraApp:
         lines = "\n".join(f"{i + 1}. {o['name']}"
                           for i, o in enumerate(shown))
         self._pending_integration_pick = {
-            "service": service, "key": key, "options": options}
+            "service": service, "key": key, "options": options,
+            "expires": time.monotonic() + self._CAPTURE_PENDING_TTL_S}
         self._chat_message(
             "system",
             f"{display} quedo conectado. Que destino sincronizo?\n"

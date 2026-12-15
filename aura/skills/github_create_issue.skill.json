@@ -1,0 +1,37 @@
+{
+  "name": "Crear issue en GitHub",
+  "description": "Crea un issue en un repositorio de tu cuenta de GitHub conectada. Requiere confirmación escrita antes de publicar.",
+  "aliases": {
+    "es": ["crea un issue en github", "abre un issue en github", "nuevo issue en github"],
+    "en": ["create github issue", "open github issue"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "repo": {
+        "type": "string",
+        "description": "Repositorio con formato propietario/nombre, por ejemplo namecode51x/Aura.",
+        "minLength": 3,
+        "maxLength": 201
+      },
+      "title": {
+        "type": "string",
+        "description": "Título del issue.",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "body": {
+        "type": "string",
+        "description": "Descripción opcional del issue.",
+        "maxLength": 20000
+      }
+    },
+    "required": ["repo", "title"],
+    "additionalProperties": false
+  },
+  "risk_level": 2,
+  "required_permissions": [],
+  "confirmation_required": true,
+  "timeout_seconds": 30,
+  "network_domains": ["api.github.com"]
+}

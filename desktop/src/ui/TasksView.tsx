@@ -24,6 +24,17 @@ export function TasksView() {
 
   useEffect(() => {
     void refresh();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 30_000);
+    const onVisibility = () => {
+      if (!document.hidden) void refresh();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   async function synchronize() {
@@ -63,8 +74,11 @@ export function TasksView() {
       if (filter === 'notion' && !task.sources.includes('notion')) return false;
       if (filter === 'ticktick' && !task.sources.includes('ticktick')) return false;
       if (filter === 'hoy') {
-        const due = task.dueUtc ? task.dueUtc.slice(0, 10) : '';
-        if (task.status !== 'pending' || due !== todayKey) return false;
+        if (task.status !== 'pending' || !task.dueUtc) return false;
+        const due = new Date(task.dueUtc);
+        if (Number.isNaN(due.getTime())) return false;
+        const dueKey = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, '0')}-${String(due.getDate()).padStart(2, '0')}`;
+        if (dueKey !== todayKey) return false;
       }
       if (needle && !`${task.title} ${task.description} ${task.project}`.toLocaleLowerCase().includes(needle)) return false;
       return true;

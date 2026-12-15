@@ -1,0 +1,31 @@
+{
+  "name": "Resumen de GitHub",
+  "description": "Lee tu cuenta de GitHub conectada: repositorios recientes, notificaciones sin leer e issues o pull requests asignados. Solo consulta; nunca modifica nada en GitHub.",
+  "aliases": {
+    "es": ["mis repos de github", "mis repositorios", "notificaciones de github", "mis issues de github", "resumen de github"],
+    "en": ["my github repos", "github notifications", "my github issues", "github overview"]
+  },
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "section": {
+        "type": "string",
+        "description": "Qué consultar: todo, repos, issues o notificaciones.",
+        "enum": ["todo", "repos", "issues", "notificaciones"]
+      },
+      "limit": {
+        "type": "integer",
+        "description": "Máximo de elementos por sección (por defecto 8).",
+        "minimum": 1,
+        "maximum": 20
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "risk_level": 0,
+  "required_permissions": [],
+  "confirmation_required": false,
+  "timeout_seconds": 30,
+  "network_domains": ["api.github.com"]
+}

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { Alarm, AlarmDraft, AuraDesktopApi, AutomationRoutineDraft, CommandSource, ConversationEvent, DesktopPreferences, DesktopState, HydrationSnapshot, IntegrationService, IntegrationStatuses, LocationEvent, LlmProvider, MediaControlAction, MediaState, PanelAnimation, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState, WindowAction } from '../shared';
+import type { Alarm, AlarmDraft, AuraDesktopApi, AuraSection, AutomationRoutineDraft, CommandSource, ConversationEvent, DesktopPreferences, DesktopState, HydrationSnapshot, IntegrationService, IntegrationStatuses, LaunchpadSnapshot, LocationEvent, LlmProvider, MediaControlAction, MediaState, PanelAnimation, PresenceState, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState, WindowAction } from '../shared';
 
 const api: AuraDesktopApi = {
   getState: () => ipcRenderer.invoke('aura:get-state'),
@@ -137,6 +137,20 @@ const api: AuraDesktopApi = {
   setLocationTracking: (enabled) => ipcRenderer.invoke('aura:set-location-tracking', enabled),
   openLocationSettings: () => ipcRenderer.invoke('aura:open-location-settings'),
   openExternal: (url: string) => ipcRenderer.invoke('aura:open-external', url),
+  getLaunchpad: () => ipcRenderer.invoke('aura:get-launchpad'),
+  launchApp: (id: string, name: string) => ipcRenderer.invoke('aura:launch-app', id, name),
+  runPaletteCommand: (text: string) => ipcRenderer.invoke('aura:palette-command', text),
+  openSection: (section: AuraSection) => ipcRenderer.invoke('aura:open-section', section),
+  onNavigateSection: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, section: AuraSection) => callback(section);
+    ipcRenderer.on('aura:navigate-section', listener);
+    return () => ipcRenderer.removeListener('aura:navigate-section', listener);
+  },
+  onPresence: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: PresenceState) => callback(state);
+    ipcRenderer.on('aura:presence', listener);
+    return () => ipcRenderer.removeListener('aura:presence', listener);
+  },
   onLocation: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, location: LocationEvent) => callback(location);
     ipcRenderer.on('aura:location', listener);
@@ -176,6 +190,7 @@ const api: AuraDesktopApi = {
     return () => ipcRenderer.removeListener('aura:integration-status', listener);
   },
   connectNotion: (token: string) => ipcRenderer.invoke('aura:connect-notion', token),
+  connectGitHub: (token: string) => ipcRenderer.invoke('aura:connect-github', token),
   connectTickTick: (clientId: string, clientSecret: string) => ipcRenderer.invoke('aura:connect-ticktick', clientId, clientSecret),
   cancelTickTickOAuth: () => ipcRenderer.invoke('aura:cancel-ticktick-oauth'),
   connectGoogle: (service: 'gmail' | 'google_calendar', clientId: string, clientSecret: string) =>
@@ -199,6 +214,7 @@ const api: AuraDesktopApi = {
   addStreamerWatcher: (watcher) => ipcRenderer.invoke('aura:add-streamer-watcher', watcher),
   removeStreamerWatcher: (platform, username) => ipcRenderer.invoke('aura:remove-streamer-watcher', platform, username),
   disconnectIntegration: (service: IntegrationService) => ipcRenderer.invoke('aura:disconnect-integration', service),
+  testIntegration: (service: IntegrationService) => ipcRenderer.invoke('aura:test-integration', service),
 };
 
 contextBridge.exposeInMainWorld('aura', Object.freeze(api));

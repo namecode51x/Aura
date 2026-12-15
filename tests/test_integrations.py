@@ -645,9 +645,11 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(rows[1]["status"], "completed")
         adapter.update_task.assert_not_called()
 
-    def test_missing_remote_mapping_is_reported_as_warning_without_recreation(self):
+    def test_missing_remote_mapping_is_archived_without_recreation(self):
         adapter = Mock()
         adapter.list_tasks.return_value = []
+        adapter.inaccessible_project_ids = set()
+        adapter.project_id = ""
         self.sync._save_mapping(
             self.local.id, "ticktick",
             RemoteTask("remote-1", "Comprar cafe", list_id="project-1"),
@@ -656,13 +658,18 @@ class SyncTests(unittest.TestCase):
 
         result = self.sync.sync()
 
-        self.assertIn("vínculo(s) remoto(s)", result)
-        self.assertIn("no se recrearon", result)
+        self.assertNotIn("vínculo(s) remoto(s)", result)
         adapter.create_task.assert_not_called()
         state = self.db.query_one(
             "SELECT last_success, last_error FROM sync_state WHERE key='all'")
         self.assertIsNotNone(state["last_success"])
-        self.assertIn("vínculo(s) remoto(s)", state["last_error"])
+        local = self.db.query_one(
+            "SELECT status FROM tasks WHERE id=?", (self.local.id,))
+        self.assertEqual(local["status"], "completed")
+        mapping = self.db.query_one(
+            "SELECT * FROM task_mapping WHERE local_task_id=?",
+            (self.local.id,))
+        self.assertIsNone(mapping)
 
     def test_partial_ticktick_read_does_not_mark_inaccessible_tasks_missing(self):
         adapter = TickTickAdapter(

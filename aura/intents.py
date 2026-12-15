@@ -19,10 +19,44 @@ from __future__ import annotations
 import html
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Optional
 
 from aura.persona import compose_persona_prompt
+
+
+_SMALLTALK_WORDS = frozenset(
+    "hola holi buenas buen buenos dia dias tardes noches hey hello hi que tal "
+    "onda como estas esta va andas aura bro hermano amigo amiga senor senora "
+    "gracias muchas mil adios chao hasta luego nos vemos ok vale perfecto "
+    "genial entendido listo por favor porfa pues entonces y".split())
+_SMALLTALK_STRONG = frozenset(
+    "hola holi buenas hey hello hi dia dias tardes noches tal onda estas "
+    "gracias adios chao luego vemos ok vale perfecto genial entendido listo".split())
+
+
+def is_smalltalk_text(text: str) -> bool:
+    """True para saludos, agradecimientos, despedidas y cortesía breve.
+
+    No incluye afirmaciones/negaciones (esas pertenecen a confirmaciones
+    pendientes) ni mensajes con verbos de acción o nombres de servicios.
+    """
+    raw = unicodedata.normalize("NFKD", text or "")
+    plain = "".join(ch for ch in raw if not unicodedata.combining(ch)).lower()
+    tokens = re.findall(r"[a-z0-9]+", plain)
+    if not tokens or len(tokens) > 6:
+        return False
+    return (all(token in _SMALLTALK_WORDS for token in tokens)
+            and any(token in _SMALLTALK_STRONG for token in tokens))
+
+
+SMALLTALK_NOTE = (
+    "\n\nTURNO SOCIAL: el usuario solo saluda, agradece, se despide o hace "
+    "charla breve. Responde a eso de forma natural y breve. No menciones "
+    "tareas, Notion, TickTick, integraciones, recordatorios ni temas "
+    "anteriores, y no propongas acciones que no pidió."
+)
 
 ACTIONS = ("create_task", "complete_task", "reschedule_task", "list_tasks",
            "chat", "launch_app", "open_url", "open_site", "close_app", "media",
@@ -144,10 +178,17 @@ SYSTEM_PROMPT = (
     "- Tienes el estado de la conversación actual (<estado_conversacion_actual>), "
     "los últimos turnos y recuerdos relevantes: úsalos siempre para mantener "
     "el hilo del tema, resolver referencias ('eso', 'lo anterior', 'ahora sí', "
-    "'otra vez', 'el segundo') y no repetir preguntas ya respondidas."
+    "'otra vez', 'el segundo') y no repetir preguntas ya respondidas.\n"
+    "- Saludos, agradecimientos, despedidas y charla breve -> chat "
+    "(nunca create_task ni notion_write). No menciones Notion, TickTick, "
+    "tareas, integraciones ni temas anteriores si el usuario no los "
+    "menciona en este mensaje."
 )
 
 FEWSHOTS = (
+    ("hola",
+     '{"action": "chat", "reply": "Hola, señor. ¿En qué puedo '
+     'ayudarle?", "confidence": 0.99}'),
     ("hoy tuve reunion con ana",
      '{"action": "chat", "reply": "Espero que saliera bien. Anoto algo de '
      'esa reunion si quieres.", "confidence": 0.9}'),
@@ -272,6 +313,10 @@ STREAM_SYSTEM_PROMPT = (
     "el hilo del tema, resolver referencias ('eso', 'lo anterior', 'ahora sí', "
     "'otra vez', 'y el otro') y no repetir preguntas ya respondidas. Si el "
     "mensaje nuevo es breve o ambiguo, interprétalo dentro del tema activo.\n"
+    "- Saludos, agradecimientos, despedidas y charla breve -> texto "
+    "conversacional, nunca JSON de tarea ni notion_write. No menciones "
+    "Notion, TickTick, tareas, integraciones ni temas anteriores si el "
+    "usuario no los menciona en este mensaje.\n"
 )
 
 # Se añade SOLO cuando el turno viene del micrófono. El modelo ya sabe que
@@ -476,6 +521,8 @@ def build_messages(user_text: str, memory_rules: list[str] | None = None,
         system += listening_note
     if voice:
         system += VOICE_STYLE_PROMPT
+    if is_smalltalk_text(user_text):
+        system += SMALLTALK_NOTE
     return _messages_with_history(system, user_text, history, recall,
                                   session_state=session_state)
 
@@ -510,6 +557,8 @@ def build_stream_messages(user_text: str,
         system += listening_note
     if voice:
         system += VOICE_STYLE_PROMPT
+    if is_smalltalk_text(user_text):
+        system += SMALLTALK_NOTE
     return _messages_with_history(system, user_text, history, recall,
                                   session_state=session_state)
 

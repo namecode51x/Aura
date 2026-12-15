@@ -30,17 +30,8 @@
 .app-shell .titlebar-status { font-size: 11px; }
 .app-shell .page-heading h1 { font-size: 24px; }
 
-/* Inicio: menos adornos */
-.app-shell .dashboard-intro .eyebrow,
-.app-shell .dashboard-intro-copy > p:last-child,
-.app-shell .dashboard-intro-clock > span:last-child,
-.app-shell .core-coordinate,
-.app-shell .core-scanline,
-.app-shell .core-index,
-.app-shell .intel-index,
-.app-shell .priority-index,
-.app-shell .module-card-index,
-.app-shell .dashboard-footer-strip { display: none; }
+/* Inicio: la capa v3 (aura-glass.css) restaura el HUD tecnico y el vidrio.
+   Aqui solo queda la estructura, sin ocultar piezas. */
 .app-shell .aura-dashboard { display: flex; flex-direction: column; gap: 18px; }
 .app-shell .dashboard-command-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr); gap: 16px; }
 .app-shell .dashboard-priority-strip { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }

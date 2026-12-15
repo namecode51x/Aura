@@ -17,6 +17,7 @@ PROVIDER_IDS = ("groq", "openrouter", "elevenlabs", "openai", "github",
 INTEGRATION_IDS = (
     "notion", "ticktick", "spotify", "youtube",
     "gmail", "google_calendar", "microsoft_calendar", "google_drive",
+    "github",
 )
 
 

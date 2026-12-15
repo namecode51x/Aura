@@ -306,9 +306,6 @@ _SCREEN_WATCH = re.compile(
     r"en\s+(?:vivo|tiempo\s+real)"
     r"|vigil(?:a|ame)\s+(?:mi\s+)?pantalla"
     r"|quedate\s+mirando\s+(?:mi\s+)?pantalla)$")
-_SCREEN_STOP = re.compile(
-    r"^(?:deja\s+de\s+(?:mira[r]|ver|espiar|vigilar)(?:\s+(?:mi\s+|la\s+)?pantalla)?"
-    r"|deten\s+el\s+modo\s+vigia|para\s+el\s+modo\s+vigia)$")
 
 # -- ARCHIVOS Y CARPETAS de TU PC (aura/files.py) -----------------------------
 # Solo raices conocidas (escritorio, documentos, descargas, imagenes,

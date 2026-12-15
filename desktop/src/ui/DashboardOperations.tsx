@@ -35,6 +35,7 @@ const integrationLabels = [
   ['ticktick', 'TickTick'],
   ['gmail', 'Gmail'],
   ['google_calendar', 'Google Calendar'],
+  ['github', 'GitHub'],
 ] as const;
 
 function pendingCount(snapshot: IntegrationTaskSnapshot | null): number {

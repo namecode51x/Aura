@@ -7,7 +7,7 @@ import { constants } from 'node:fs';
 import { join, resolve } from 'node:path';
 import * as si from 'systeminformation';
 import { TICKTICK_REDIRECT_URI } from '../shared';
-import type { Alarm, AlarmDraft, ApiKeyStatus, AutomationPreview, AutomationRoutineDraft, AutomationSnapshot, DesktopPreferences, DesktopState, HydrationSnapshot, IntegrationService, IntegrationStatus, IntegrationStatuses, IntegrationTask, IntegrationTaskSnapshot, LocationEvent, LocationState, LlmProvider, ManualLocation, MediaControlAction, MediaState, MicrophoneDevice, MicrophoneStatus, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, TickTickList, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState } from '../shared';
+import type { Alarm, AlarmDraft, ApiKeyStatus, AuraSection, AutomationPreview, AutomationRoutineDraft, AutomationSnapshot, DesktopPreferences, DesktopState, HydrationSnapshot, IntegrationCheck, IntegrationService, IntegrationStatus, IntegrationStatuses, IntegrationTask, IntegrationTaskSnapshot, LaunchApp, LaunchpadSnapshot, LocationEvent, LocationState, LlmProvider, ManualLocation, MediaControlAction, MediaState, MicrophoneDevice, MicrophoneStatus, PresenceState, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, TickTickList, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState } from '../shared';
 import { isHidePanelCommand, isPanelOpenCommand } from './voice-command';
 
 interface UserSettings extends DesktopPreferences {
@@ -45,6 +45,7 @@ const defaultSettings: UserSettings = {
   microphoneMuted: false,
   assistantName: 'Aura',
   wakeWord: 'Aura',
+  voiceInputMode: 'wake_word',
   personality: 'casual',
   systemPrompt: '',
   voiceEngine: 'edge',
@@ -71,6 +72,7 @@ const defaultSettings: UserSettings = {
   localModel: 'local-model',
   streamerWatchers: [],
 };
+const PUSH_TO_TALK_SHORTCUT = 'CommandOrControl+Alt+K';
 const allowedHotkeys = new Set([
   'CommandOrControl+Alt+J',
   'CommandOrControl+Alt+K',
@@ -79,6 +81,7 @@ const allowedHotkeys = new Set([
 const llmProviders: LlmProvider[] = ['groq', 'openrouter'];
 const integrationServices: IntegrationService[] = [
   'notion', 'ticktick', 'gmail', 'google_calendar', 'microsoft_calendar',
+  'github',
 ];
 const emptyIntegrationStatuses: IntegrationStatuses = {
   notion: { connected: false, configured: false },
@@ -86,6 +89,7 @@ const emptyIntegrationStatuses: IntegrationStatuses = {
   gmail: { connected: false, configured: false },
   google_calendar: { connected: false, configured: false },
   microsoft_calendar: { connected: false, configured: false },
+  github: { connected: false, configured: false },
 };
 const emptyStreamingCredentialStatus: StreamingCredentialStatus = {
   twitch: false,
@@ -93,6 +97,11 @@ const emptyStreamingCredentialStatus: StreamingCredentialStatus = {
 };
 const pendingIntegrationRequests = new Map<string, {
   resolve: (status: IntegrationStatus) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}>();
+const pendingIntegrationChecks = new Map<string, {
+  resolve: (check: IntegrationCheck) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
 }>();
@@ -131,9 +140,27 @@ const pendingStreamingCredentialRequests = new Map<string, {
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
 }>();
+interface LaunchpadResponse {
+  apps?: LaunchApp[];
+  openAppsFull?: boolean;
+}
+const pendingLaunchpadRequests = new Map<string, {
+  resolve: (response: LaunchpadResponse) => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+}>();
+const auraSections = new Set<AuraSection>([
+  'inicio', 'chat', 'lanzadera', 'tareas', 'automatizaciones', 'pantalla',
+  'mapa', 'clima', 'sistema', 'configuracion', 'personalizacion',
+]);
+const presenceStates = new Set<PresenceState>([
+  'ACTIVA', 'ATENTA', 'DESCANSO', 'AUSENTE-TRABAJANDO', 'disabled',
+]);
+let presenceState: PresenceState | null = null;
 
 let mainWindow: BrowserWindow | null = null;
 let quickBarWindow: BrowserWindow | null = null;
+let commandPaletteWindow: BrowserWindow | null = null;
 let mediaWidgetWindow: BrowserWindow | null = null;
 let speakingOverlayWindow: BrowserWindow | null = null;
 let mediaWidgetReady = false;
@@ -208,6 +235,7 @@ let integrationStatuses: IntegrationStatuses = {
   gmail: { ...emptyIntegrationStatuses.gmail },
   google_calendar: { ...emptyIntegrationStatuses.google_calendar },
   microsoft_calendar: { ...emptyIntegrationStatuses.microsoft_calendar },
+  github: { ...emptyIntegrationStatuses.github },
 };
 let streamingCredentials: StreamingCredentialStatus = {
   ...emptyStreamingCredentialStatus,
@@ -954,9 +982,32 @@ async function queryMicrophoneDevicesOnce(): Promise<MicrophoneDevice[]> {
   });
 }
 
+function handlePushToTalk(): void {
+  if (settings.microphoneMuted || accessLocked) return;
+  if (!conversationWorker || conversationWorker.killed || !conversationReady) {
+    setStatus('starting', 'El servicio de voz aún está iniciando.');
+    return;
+  }
+  try {
+    conversationWorker.stdin.write(`${JSON.stringify({ type: 'toggle-listening' })}\n`);
+  } catch {
+    setStatus('unavailable', 'No se pudo activar el micrófono desde el atajo.');
+  }
+}
+
 async function startWakeWorker(): Promise<void> {
   if (settings.microphoneMuted) {
     setStatus('muted', 'El micrófono está silenciado.');
+    return;
+  }
+  if (settings.voiceInputMode === 'push_to_talk') {
+    voiceModelAvailable = false;
+    stdoutBuffer = '';
+    if (!globalShortcut.register(PUSH_TO_TALK_SHORTCUT, handlePushToTalk)) {
+      setStatus('unavailable', `No se pudo registrar el atajo ${PUSH_TO_TALK_SHORTCUT} para push-to-talk.`);
+      return;
+    }
+    setStatus('listening', `Push-to-talk listo: pulsa ${PUSH_TO_TALK_SHORTCUT} para encender o apagar el micrófono.`);
     return;
   }
   let command = app.isPackaged
@@ -1043,6 +1094,9 @@ async function startWakeWorker(): Promise<void> {
 }
 
 function stopWakeWorker(): Promise<void> {
+  if (globalShortcut.isRegistered(PUSH_TO_TALK_SHORTCUT)) {
+    globalShortcut.unregister(PUSH_TO_TALK_SHORTCUT);
+  }
   const worker = wakeWorker;
   wakeWorker = null;
   voiceModelAvailable = false;
@@ -1376,6 +1430,31 @@ function parseConversationOutput(chunk: Buffer): void {
         }
         continue;
       }
+      if (event.type === 'integration-check-result'
+        && typeof event.requestId === 'string') {
+        const pending = pendingIntegrationChecks.get(event.requestId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingIntegrationChecks.delete(event.requestId);
+          if (event.ok === true
+            && typeof event.identity === 'string'
+            && typeof event.detail === 'string') {
+            pending.resolve({
+              ok: true,
+              identity: event.identity,
+              detail: event.detail,
+            });
+          } else {
+            pending.reject(new Error(
+              typeof event.error === 'string' && event.error
+                ? event.error
+                : typeof event.detail === 'string' && event.detail
+                  ? event.detail
+                  : 'No se pudo comprobar la conexión.'));
+          }
+        }
+        continue;
+      }
       if (event.type === 'integration-tasks-result'
         && typeof event.requestId === 'string') {
         const pending = pendingIntegrationTaskRequests.get(event.requestId);
@@ -1453,6 +1532,31 @@ function parseConversationOutput(chunk: Buffer): void {
             } else {
               pending.resolve({ snapshot });
             }
+          }
+        }
+        continue;
+      }
+      if (event.type === 'presence'
+        && typeof event.state === 'string'
+        && presenceStates.has(event.state as PresenceState)) {
+        presenceState = event.state as PresenceState;
+        mainWindow?.webContents.send('aura:presence', presenceState);
+        continue;
+      }
+      if (event.type === 'launchpad-result'
+        && typeof event.requestId === 'string') {
+        const pending = pendingLaunchpadRequests.get(event.requestId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          pendingLaunchpadRequests.delete(event.requestId);
+          if (typeof event.error === 'string' && event.error) {
+            pending.reject(new Error(event.error));
+          } else if (Array.isArray(event.apps)) {
+            const apps = parseLaunchApps(event.apps);
+            if (!apps) pending.reject(new Error('El controlador devolvió un catálogo de aplicaciones inválido.'));
+            else pending.resolve({ apps, openAppsFull: event.openAppsFull === true });
+          } else {
+            pending.resolve({});
           }
         }
         continue;
@@ -1537,8 +1641,9 @@ function parseIntegrationStatuses(value: unknown): IntegrationStatuses | null {
   const gmail = parseIntegrationStatus(value.gmail);
   const google_calendar = parseIntegrationStatus(value.google_calendar);
   const microsoft_calendar = parseIntegrationStatus(value.microsoft_calendar);
-  return notion && ticktick && gmail && google_calendar && microsoft_calendar
-    ? { notion, ticktick, gmail, google_calendar, microsoft_calendar } : null;
+  const github = parseIntegrationStatus(value.github);
+  return notion && ticktick && gmail && google_calendar && microsoft_calendar && github
+    ? { notion, ticktick, gmail, google_calendar, microsoft_calendar, github } : null;
 }
 
 function parseIntegrationTask(value: unknown): IntegrationTask | null {
@@ -1953,6 +2058,14 @@ function failPendingIntegrationRequests(message: string): void {
     clearTimeout(pending.timer);
     pending.reject(new Error(message));
     pendingIntegrationRequests.delete(requestId);
+  }
+}
+
+function failPendingIntegrationChecks(message: string): void {
+  for (const [requestId, pending] of pendingIntegrationChecks) {
+    clearTimeout(pending.timer);
+    pending.reject(new Error(message));
+    pendingIntegrationChecks.delete(requestId);
   }
 }
 
@@ -2777,6 +2890,9 @@ function validatePreferences(value: unknown): DesktopPreferences {
   if (!isValidWakeWord(value.wakeWord)) {
     throw new TypeError('La palabra de activación debe tener entre 2 y 24 letras.');
   }
+  if (value.voiceInputMode !== 'wake_word' && value.voiceInputMode !== 'push_to_talk') {
+    throw new TypeError('El modo de entrada de voz seleccionado no es válido.');
+  }
   if (value.personality !== 'casual' && value.personality !== 'formal' && value.personality !== 'playful') {
     throw new TypeError('La personalidad seleccionada no es válida.');
   }
@@ -2857,6 +2973,7 @@ function validatePreferences(value: unknown): DesktopPreferences {
   return {
     assistantName: 'Aura',
     wakeWord: value.wakeWord.trim(),
+    voiceInputMode: value.voiceInputMode,
     personality: value.personality,
     systemPrompt: value.systemPrompt.trim(),
     voiceEngine: value.voiceEngine,
@@ -3520,6 +3637,9 @@ function sendControllerSettings(): void {
     type: 'preferences',
     preferences: {
       assistantName: settings.assistantName,
+      wakeWord: settings.wakeWord,
+      voiceInputMode: settings.voiceInputMode,
+      microphoneDevice: settings.microphoneDevice,
       personality: settings.personality,
       systemPrompt: settings.systemPrompt,
       voiceEngine: settings.voiceEngine,
@@ -3552,7 +3672,7 @@ function sendControllerApiKeys(): void {
 function isIntegrationService(value: unknown): value is IntegrationService {
   return value === 'notion' || value === 'ticktick'
     || value === 'gmail' || value === 'google_calendar'
-    || value === 'microsoft_calendar';
+    || value === 'microsoft_calendar' || value === 'github';
 }
 
 function publishIntegrationStatuses(next: IntegrationStatuses): void {
@@ -3783,7 +3903,7 @@ function automationSnapshot(response: AutomationResponse): AutomationSnapshot {
 function requestControllerIntegration(
   service: IntegrationService,
   action: 'connect-notion' | 'connect-ticktick' | 'connect-google'
-    | 'connect-microsoft' | 'disconnect',
+    | 'connect-microsoft' | 'connect-github' | 'disconnect',
   values: Record<string, unknown> = {},
 ): Promise<IntegrationStatus> {
   if (!conversationWorker || conversationWorker.killed || !conversationReady) {
@@ -3797,7 +3917,8 @@ function requestControllerIntegration(
         : service === 'ticktick' ? 'TickTick'
           : service === 'gmail' ? 'Gmail'
             : service === 'google_calendar' ? 'Google Calendar'
-              : 'Microsoft Calendar';
+              : service === 'github' ? 'GitHub'
+                : 'Microsoft Calendar';
       rejectRequest(new Error(`La conexión con ${label} tardó demasiado. Comprueba internet e inténtalo otra vez.`));
     }, 120_000);
     pendingIntegrationRequests.set(requestId, {
@@ -3817,6 +3938,42 @@ function requestControllerIntegration(
       clearTimeout(timer);
       pendingIntegrationRequests.delete(requestId);
       rejectRequest(new Error('No se pudo enviar la solicitud al controlador de Aura.', { cause: error }));
+    }
+  });
+}
+
+function requestIntegrationCheck(service: IntegrationService): Promise<IntegrationCheck> {
+  if (!conversationWorker || conversationWorker.killed || !conversationReady) {
+    return Promise.reject(new Error('El servicio de Aura aún no está listo. Espera unos segundos y vuelve a intentarlo.'));
+  }
+  const requestId = randomBytes(16).toString('hex');
+  return new Promise((resolveCheck, rejectCheck) => {
+    const timer = setTimeout(() => {
+      pendingIntegrationChecks.delete(requestId);
+      const label = service === 'notion' ? 'Notion'
+        : service === 'ticktick' ? 'TickTick'
+          : service === 'gmail' ? 'Gmail'
+            : service === 'google_calendar' ? 'Google Calendar'
+              : service === 'github' ? 'GitHub'
+                : 'Microsoft Calendar';
+      rejectCheck(new Error(`La comprobación de ${label} tardó demasiado. Comprueba internet e inténtalo otra vez.`));
+    }, 30_000);
+    pendingIntegrationChecks.set(requestId, {
+      resolve: resolveCheck,
+      reject: rejectCheck,
+      timer,
+    });
+    try {
+      conversationWorker!.stdin.write(`${JSON.stringify({
+        type: 'integration-action',
+        requestId,
+        service,
+        action: 'test',
+      })}\n`);
+    } catch (error) {
+      clearTimeout(timer);
+      pendingIntegrationChecks.delete(requestId);
+      rejectCheck(new Error('No se pudo enviar la comprobación al controlador de Aura.', { cause: error }));
     }
   });
 }
@@ -4281,6 +4438,8 @@ async function updatePreferences(value: unknown): Promise<DesktopPreferences> {
   const previous = preferencesSnapshot();
   const wakeWordChanged = next.wakeWord !== settings.wakeWord
     || next.microphoneDevice !== settings.microphoneDevice;
+  const voiceInputChanged = wakeWordChanged
+    || next.voiceInputMode !== settings.voiceInputMode;
   const hotkeyChanged = next.wakeHotkey !== settings.wakeHotkey;
   const mediaPlacementChanged = next.mediaWidgetPlacement !== settings.mediaWidgetPlacement;
   const manualLocationChanged = JSON.stringify(next.manualLocation) !== JSON.stringify(settings.manualLocation);
@@ -4303,6 +4462,7 @@ async function updatePreferences(value: unknown): Promise<DesktopPreferences> {
     throw error;
   }
   broadcastPreferences();
+  if (voiceInputChanged) await restartWakeWorker();
   if (mediaPlacementChanged) positionMediaWidget(next.mediaWidgetPlacement);
   if (manualLocationChanged) {
     reverseGeocodeKey = '';
@@ -4419,7 +4579,9 @@ function createWindow(): void {
     show: false,
     frame: false,
     title: 'Aura',
-    backgroundColor: '#07111b',
+    backgroundColor: '#00000000',
+    backgroundMaterial: process.platform === 'win32' ? 'acrylic' : undefined,
+    roundedCorners: true,
     icon: iconPath(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -4492,6 +4654,7 @@ function createWindow(): void {
   });
   mainWindow.on('ready-to-show', () => {
     mainWindowReady = true;
+    if (presenceState) mainWindow?.webContents.send('aura:presence', presenceState);
     if (accessLocked) showControlPanel();
     else if (pendingWindowOpen === 'control-panel') showControlPanel();
     else if (pendingWindowOpen === 'window' || !startupHidden) showWindow();
@@ -4718,9 +4881,135 @@ function handleWindowAction(action: unknown, sender: Electron.WebContents): void
     case 'hide-quick-bar':
       if (window === quickBarWindow) window.hide();
       return;
+    case 'open-palette':
+      if (window === mainWindow) showCommandPalette();
+      return;
+    case 'close-palette':
+      if (window === commandPaletteWindow) hideCommandPalette();
+      return;
     default:
       throw new TypeError(`Acción de ventana no reconocida: ${action}`);
   }
+}
+
+function createCommandPaletteWindow(): void {
+  const palette = new BrowserWindow({
+    width: 720,
+    height: 520,
+    minWidth: 560,
+    minHeight: 380,
+    show: false,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    transparent: true,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    title: 'Aura · Paleta de comandos',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  commandPaletteWindow = palette;
+  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  hardenWebContents(palette.webContents, devUrl);
+  if (devUrl) {
+    const url = new URL(devUrl);
+    url.searchParams.set('palette', '1');
+    void palette.loadURL(url.toString());
+  } else {
+    void palette.loadFile(join(__dirname, '../renderer/index.html'), {
+      query: { palette: '1' },
+    });
+  }
+  palette.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const area = screen.getDisplayNearestPoint(
+    mainWindow && !mainWindow.isDestroyed()
+      ? mainWindow.getBounds()
+      : screen.getCursorScreenPoint(),
+  ).workArea;
+  palette.setPosition(
+    Math.round(area.x + (area.width - 720) / 2),
+    Math.round(area.y + area.height * 0.18),
+  );
+  palette.once('ready-to-show', () => {
+    if (!palette.isDestroyed()) {
+      palette.show();
+      palette.focus();
+      palette.webContents.focus();
+    }
+  });
+  palette.on('blur', () => {
+    if (commandPaletteWindow === palette && !palette.isDestroyed() && palette.isVisible()) {
+      palette.hide();
+    }
+  });
+  palette.on('close', (event) => {
+    if (!quitting) {
+      event.preventDefault();
+      palette.hide();
+    }
+  });
+  if (commandPaletteWindow === palette) palette.on('closed', () => { commandPaletteWindow = null; });
+}
+
+function showCommandPalette(): void {
+  if (commandPaletteWindow && !commandPaletteWindow.isDestroyed()) {
+    commandPaletteWindow.destroy();
+    commandPaletteWindow = null;
+  }
+  createCommandPaletteWindow();
+}
+
+function hideCommandPalette(): void {
+  commandPaletteWindow?.hide();
+}
+
+function parseLaunchApps(value: unknown): LaunchApp[] | null {
+  if (!Array.isArray(value)) return null;
+  const apps: LaunchApp[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (apps.length >= 600) break;
+    if (!isRecord(item)) continue;
+    if (typeof item.name !== 'string' || !item.name.trim() || item.name.length > 200) continue;
+    if (typeof item.id !== 'string' || !item.id || item.id.length > 300) continue;
+    const source = item.source;
+    if (source !== 'allowlist' && source !== 'installed' && source !== 'store' && source !== 'steam') continue;
+    const key = item.name.trim().toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    apps.push({ id: item.id, name: item.name.trim(), source });
+  }
+  return apps;
+}
+
+function requestLaunchpad(action: 'list' | 'launch', name?: string): Promise<LaunchpadResponse> {
+  if (!conversationWorker || conversationWorker.killed || !conversationReady) {
+    return Promise.reject(new Error('El servicio de Aura aún no está listo. Espera unos segundos y vuelve a intentarlo.'));
+  }
+  const requestId = randomBytes(16).toString('hex');
+  return new Promise((resolveRequest, rejectRequest) => {
+    const timer = setTimeout(() => {
+      pendingLaunchpadRequests.delete(requestId);
+      rejectRequest(new Error(action === 'list'
+        ? 'El catálogo de aplicaciones tardó demasiado. Inténtalo otra vez.'
+        : 'La apertura tardó demasiado; revisa el registro de Aura.'));
+    }, 20_000);
+    pendingLaunchpadRequests.set(requestId, { resolve: resolveRequest, reject: rejectRequest, timer });
+    try {
+      conversationWorker!.stdin.write(`${JSON.stringify({ type: 'launchpad-list', requestId, action, name })}\n`);
+    } catch (error) {
+      clearTimeout(timer);
+      pendingLaunchpadRequests.delete(requestId);
+      rejectRequest(new Error('No se pudo enviar la solicitud al controlador de Aura.', { cause: error }));
+    }
+  });
 }
 
 function quitApplication(): void {
@@ -4736,6 +5025,7 @@ function quitApplication(): void {
   microsoftOAuthServer?.close();
   microsoftOAuthServer = null;
   failPendingIntegrationRequests('Aura se está cerrando.');
+  failPendingIntegrationChecks('Aura se está cerrando.');
   failPendingStreamingCredentialRequests('Aura se está cerrando.');
   void stopWakeWorker();
   stopLocationTracking();
@@ -4766,6 +5056,7 @@ function quitApplication(): void {
   failPendingMediaCommands('Aura se está cerrando.');
   globalShortcut.unregisterAll();
   quickBarWindow?.destroy();
+  commandPaletteWindow?.destroy();
   mediaWidgetWindow?.destroy();
   speakingOverlayWindow?.destroy();
   tray?.destroy();
@@ -4820,6 +5111,56 @@ if (!hasInstanceLock) {
         return setLaunchAtLogin(enabled);
       });
       ipcMain.handle('aura:window-action', (event, action: unknown) => handleWindowAction(action, event.sender));
+      ipcMain.handle('aura:get-launchpad', async (event) => {
+        const sender = BrowserWindow.fromWebContents(event.sender);
+        if (sender !== mainWindow && sender !== commandPaletteWindow) {
+          throw new Error('Solo Aura puede consultar el catálogo de aplicaciones.');
+        }
+        if (accessLocked) throw new Error('Aura está bloqueada. Desbloquéala con tu contraseña personal.');
+        const response = await requestLaunchpad('list');
+        return {
+          apps: response.apps ?? [],
+          openAppsFull: response.openAppsFull === true,
+          error: '',
+        } satisfies LaunchpadSnapshot;
+      });
+      ipcMain.handle('aura:launch-app', async (event, id: unknown, name: unknown) => {
+        const sender = BrowserWindow.fromWebContents(event.sender);
+        if (sender !== mainWindow && sender !== commandPaletteWindow) {
+          throw new Error('Solo Aura puede abrir aplicaciones desde su panel.');
+        }
+        if (typeof id !== 'string' || !id || id.length > 300) {
+          throw new TypeError('La aplicación solicitada no es válida.');
+        }
+        if (typeof name !== 'string' || !name.trim() || name.length > 200
+          || /[\u0000-\u001f\u007f]/.test(name)) {
+          throw new TypeError('El nombre de la aplicación no es válido.');
+        }
+        if (accessLocked) throw new Error('Aura está bloqueada. Desbloquéala con tu contraseña personal.');
+        await requestLaunchpad('launch', name.trim());
+      });
+      ipcMain.handle('aura:palette-command', (event, text: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== commandPaletteWindow) {
+          throw new Error('Solo la paleta de Aura puede enviar comandos.');
+        }
+        if (typeof text !== 'string' || !text.trim() || text.length > 2000) {
+          throw new TypeError('El comando debe ser texto de hasta 2000 caracteres.');
+        }
+        if (accessLocked) throw new Error('Aura está bloqueada. Desbloquéala con tu contraseña personal.');
+        submitCommand(text, 'keyboard');
+        hideCommandPalette();
+      });
+      ipcMain.handle('aura:open-section', (event, section: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== commandPaletteWindow) {
+          throw new Error('Solo la paleta de Aura puede cambiar de pantalla.');
+        }
+        if (typeof section !== 'string' || !auraSections.has(section as AuraSection)) {
+          throw new TypeError('La pantalla solicitada no es válida.');
+        }
+        revealWindow('window');
+        hideCommandPalette();
+        mainWindow?.webContents.send('aura:navigate-section', section as AuraSection);
+      });
       ipcMain.handle('aura:get-update-state', (event) => {
         if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
           throw new Error('Solo el panel principal puede consultar las actualizaciones.');
@@ -5321,6 +5662,17 @@ if (!hasInstanceLock) {
           token: token.trim(),
         });
       });
+      ipcMain.handle('aura:connect-github', (event, token: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede conectar GitHub.');
+        }
+        if (typeof token !== 'string' || !/^[A-Za-z0-9_]{20,512}$/.test(token.trim())) {
+          throw new TypeError('El token de GitHub debe tener entre 20 y 512 caracteres, en una sola línea.');
+        }
+        return requestControllerIntegration('github', 'connect-github', {
+          token: token.trim(),
+        });
+      });
       ipcMain.handle('aura:connect-ticktick', async (event, clientId: unknown, clientSecret: unknown) => {
         if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
           throw new Error('Solo el panel principal puede conectar TickTick.');
@@ -5427,6 +5779,13 @@ if (!hasInstanceLock) {
         if (!isIntegrationService(service)) throw new TypeError('La integración no es válida.');
         return requestControllerIntegration(service, 'disconnect');
       });
+      ipcMain.handle('aura:test-integration', (event, service: unknown) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== mainWindow) {
+          throw new Error('Solo el panel principal puede comprobar integraciones.');
+        }
+        if (!isIntegrationService(service)) throw new TypeError('La integración no es válida.');
+        return requestIntegrationCheck(service);
+      });
 
       startConversationWorker();
       startMediaWorker();
@@ -5458,6 +5817,7 @@ app.on('before-quit', () => {
   microsoftOAuthServer?.close();
   microsoftOAuthServer = null;
   failPendingIntegrationRequests('Aura se está cerrando.');
+  failPendingIntegrationChecks('Aura se está cerrando.');
   failPendingStreamingCredentialRequests('Aura se está cerrando.');
   void stopWakeWorker();
   stopLocationTracking();

@@ -51,6 +51,112 @@ class STTError(RuntimeError):
     """Error de reconocimiento de voz con copy honesto para el usuario."""
 
 
+def _build_microphone(sr, device_index: int):
+    """Micrófono vía sounddevice con tasas alternativas remuestreadas a 16 kHz.
+
+    PyAudio falla en algunos endpoints de Windows (host error) y
+    speech_recognition oculta el fallo con ``'NoneType' object has no
+    attribute 'close'``. sounddevice ya se usa para la palabra de activación
+    y aquí se re-muestrea a 16 kHz si el micrófono solo acepta 44.1/48 kHz.
+    """
+    import queue
+
+    import sounddevice as sd
+
+    from aura import audio_input
+
+    class _SoundDeviceStream:
+        def __init__(self, index: int):
+            self._index = index
+            self._queue: "queue.Queue[bytes]" = queue.Queue()
+            self._buffer = bytearray()
+            self._stream = None
+            self._capture_rate = 0
+            self._resample_state: dict[str, float | int | None] = {}
+
+        def open(self) -> int:
+            errors: list[str] = []
+            for rate in audio_input.try_rates():
+                def _callback(indata, _frames, _time_info, _status) -> None:
+                    self._queue.put(bytes(indata))
+
+                try:
+                    stream = sd.RawInputStream(
+                        samplerate=rate,
+                        blocksize=1024 * rate // 16000,
+                        dtype="int16", channels=1, device=self._index,
+                        callback=_callback)
+                    stream.start()
+                except Exception as exc:
+                    errors.append(f"{rate} Hz: {exc}")
+                    continue
+                self._stream = stream
+                self._capture_rate = rate
+                return rate
+            raise RuntimeError(
+                "no pude abrir el micrófono a ninguna tasa de muestreo ("
+                + "; ".join(errors) + ")")
+
+        def read(self, size: int) -> bytes:
+            if self._stream is None:
+                return b""
+            silent_rate = self._capture_rate or 16000
+            while len(self._buffer) < size:
+                try:
+                    data = self._queue.get(timeout=0.06)
+                except queue.Empty:
+                    silent_frames = max(1, int(round(size * silent_rate / 16000)))
+                    data = b"\x00\x00" * silent_frames
+                if self._capture_rate == 16000:
+                    self._buffer.extend(data)
+                else:
+                    self._buffer.extend(audio_input.resample_pcm16(
+                        data, self._capture_rate, 16000, self._resample_state))
+            chunk = bytes(self._buffer[:size])
+            del self._buffer[:size]
+            return chunk
+
+        def close(self) -> None:
+            stream = self._stream
+            self._stream = None
+            if stream is not None:
+                try:
+                    stream.stop()
+                finally:
+                    stream.close()
+
+    class _AdaptiveMicrophone(sr.AudioSource):
+        SAMPLE_RATE = 16000
+        SAMPLE_WIDTH = 2
+        CHUNK = 1024
+
+        def __init__(self, index: int):
+            self.device_index = index
+            self.stream = None
+            self.capture_rate = 0
+            self._logged_rate = False
+
+        def __enter__(self):
+            stream = _SoundDeviceStream(self.device_index)
+            rate = stream.open()
+            self.stream = stream
+            self.capture_rate = rate
+            if rate != self.SAMPLE_RATE and not self._logged_rate:
+                self._logged_rate = True
+                log.info("stt: capturo a %d Hz y remuestreo a 16 kHz", rate)
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            try:
+                if self.stream is not None:
+                    self.stream.close()
+            finally:
+                self.stream = None
+                self.capture_rate = 0
+
+    return _AdaptiveMicrophone(device_index)
+
+
 class STTListener:
     """Wrapper sobre speech_recognition.
 
@@ -127,7 +233,7 @@ class STTListener:
                 self._microphone = None
                 log.warning("stt sin microfono real: %s", why)
             else:
-                self._microphone = sr.Microphone(device_index=device_index)
+                self._microphone = _build_microphone(sr, device_index)
                 log.info("stt input device: idx=%s name=%r (%s)",
                          device_index, name, why)
         except Exception as exc:  # no microphone / PortAudio error

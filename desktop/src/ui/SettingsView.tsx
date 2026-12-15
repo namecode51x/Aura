@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { TICKTICK_REDIRECT_URI } from '../../electron/shared';
-import type { AiProvider, Alarm, AlarmDraft, ApiKeyStatus, DesktopPreferences, HydrationSnapshot, IntegrationService, IntegrationStatuses, LlmProvider, MicrophoneDevice, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, TickTickList, UpdateState, VoiceIdentityStatus } from '../../electron/shared';
+import type { AiProvider, Alarm, AlarmDraft, ApiKeyStatus, DesktopPreferences, HydrationSnapshot, IntegrationCheck, IntegrationService, IntegrationStatuses, LlmProvider, MicrophoneDevice, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, TickTickList, UpdateState, VoiceIdentityStatus } from '../../electron/shared';
 import { useConversationStore } from './conversation-store';
 
 type SettingsPage = 'configuracion' | 'personalizacion';
@@ -97,6 +97,37 @@ function SettingField({ label, description, children }: {
   );
 }
 
+function IntegrationCheckRow({ label, checking, check, onTest }: {
+  label: string;
+  checking: boolean;
+  check: IntegrationCheck | undefined;
+  onTest: () => void;
+}) {
+  return (
+    <div className="integration-check-row">
+      <button
+        className="settings-action"
+        type="button"
+        disabled={checking}
+        aria-label={`Probar conexión con ${label}`}
+        onClick={onTest}
+      >
+        {checking ? 'COMPROBANDO…' : 'PROBAR CONEXIÓN'}
+      </button>
+      {check && (
+        <small
+          className={`settings-key-status${check.ok ? '' : ' settings-check-error'}`}
+          role="status"
+        >
+          {check.ok
+            ? `${check.identity}${check.detail ? ` · ${check.detail}` : ''}`
+            : `Error: ${check.detail || check.identity || 'no se pudo comprobar la conexión.'}`}
+        </small>
+      )}
+    </div>
+  );
+}
+
 function ExternalHelpLink({ url, children, onError }: {
   url: string;
   children: ReactNode;
@@ -162,7 +193,10 @@ export function SettingsView({
     gmail: { connected: false, configured: false },
     google_calendar: { connected: false, configured: false },
     microsoft_calendar: { connected: false, configured: false },
+    github: { connected: false, configured: false },
   });
+  const [integrationChecks, setIntegrationChecks] = useState<Partial<Record<IntegrationService, IntegrationCheck>>>({});
+  const [checkingIntegrations, setCheckingIntegrations] = useState<Partial<Record<IntegrationService, boolean>>>({});
   const [streamingCredentialStatus, setStreamingCredentialStatus] = useState<StreamingCredentialStatus>({
     twitch: false,
     kick: false,
@@ -188,6 +222,7 @@ export function SettingsView({
   const [auraPassword, setAuraPassword] = useState('');
   const [auraPasswordConfirmation, setAuraPasswordConfirmation] = useState('');
   const [notionToken, setNotionToken] = useState('');
+  const [githubToken, setGithubToken] = useState('');
   const [tickTickClientId, setTickTickClientId] = useState('');
   const [tickTickClientSecret, setTickTickClientSecret] = useState('');
   const [tickTickLists, setTickTickLists] = useState<TickTickList[]>([]);
@@ -209,6 +244,10 @@ export function SettingsView({
     tone: 'local' as AlarmDraft['tone'], snoozeMinutes: 5,
   });
   const dirtyFields = useRef(new Set<keyof DesktopPreferences>());
+  const connectedServicesKey = (Object.keys(integrationStatuses) as IntegrationService[])
+    .filter((service) => integrationStatuses[service].connected)
+    .sort()
+    .join(',');
 
   const applyMicrophoneDevices = (devices: MicrophoneDevice[]) => {
     setMicrophoneDevices(devices);
@@ -274,6 +313,15 @@ export function SettingsView({
       if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
+  useEffect(() => {
+    for (const service of connectedServicesKey.split(',').filter(Boolean) as IntegrationService[]) {
+      if (!integrationChecks[service] && !checkingIntegrations[service]) {
+        void testIntegration(service);
+      }
+    }
+    // Solo se ejecuta cuando cambia la lista de integraciones conectadas.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectedServicesKey]);
   useEffect(() => {
     if (!integrationStatuses.ticktick.connected) {
       setTickTickLists([]);
@@ -607,6 +655,24 @@ export function SettingsView({
     }
   }
 
+  async function connectGitHub() {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const status = await window.aura.connectGitHub(githubToken);
+      setIntegrationStatuses((current) => ({ ...current, github: status }));
+      setGithubToken('');
+      setNotice(status.connected
+        ? 'GitHub conectado. El token quedó guardado en el Administrador de credenciales de Windows.'
+        : 'GitHub no completó la conexión; revisa el token e inténtalo otra vez.');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function connectTickTick() {
     if (tickTickRedirectRegisteredFor !== tickTickClientId.trim()) {
       setError(`Primero registra y guarda ${TICKTICK_REDIRECT_URI} en la configuración de esta app de TickTick.`);
@@ -794,15 +860,40 @@ export function SettingsView({
     try {
       const status = await window.aura.disconnectIntegration(service);
       setIntegrationStatuses((current) => ({ ...current, [service]: status }));
+      setIntegrationChecks((current) => {
+        const next = { ...current };
+        delete next[service];
+        return next;
+      });
       const label = service === 'notion' ? 'Notion'
         : service === 'ticktick' ? 'TickTick'
-          : service === 'microsoft_calendar' ? 'Microsoft Calendar'
-            : service === 'gmail' ? 'Gmail' : 'Google Calendar';
+          : service === 'github' ? 'GitHub'
+            : service === 'microsoft_calendar' ? 'Microsoft Calendar'
+              : service === 'gmail' ? 'Gmail' : 'Google Calendar';
       setNotice(`${label} desconectado y credenciales eliminadas.`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function testIntegration(service: IntegrationService) {
+    setCheckingIntegrations((current) => ({ ...current, [service]: true }));
+    try {
+      const result = await window.aura.testIntegration(service);
+      setIntegrationChecks((current) => ({ ...current, [service]: result }));
+    } catch (reason) {
+      setIntegrationChecks((current) => ({
+        ...current,
+        [service]: {
+          ok: false,
+          identity: '',
+          detail: reason instanceof Error ? reason.message : String(reason),
+        },
+      }));
+    } finally {
+      setCheckingIntegrations((current) => ({ ...current, [service]: false }));
     }
   }
 
@@ -1162,6 +1253,15 @@ export function SettingsView({
               </SettingField>
               <SettingField label={`Volumen · ${Math.round(draft.speechVolume * 100)} %`}>
                 <input type="range" min="0" max="1" step="0.05" value={draft.speechVolume} onChange={(event) => setField('speechVolume', Number(event.target.value))} />
+              </SettingField>
+              <SettingField label="Modo de entrada de voz" description="Palabra de activación: Aura escucha «Aura» localmente. Push-to-talk: pulsa Ctrl+Alt+K para encender o apagar el micrófono. Se aplica al guardar.">
+                <select
+                  value={draft.voiceInputMode}
+                  onChange={(event) => setField('voiceInputMode', event.target.value as DesktopPreferences['voiceInputMode'])}
+                >
+                  <option value="wake_word">Palabra de activación («Aura»)</option>
+                  <option value="push_to_talk">Push-to-talk (Ctrl+Alt+K)</option>
+                </select>
               </SettingField>
               <SettingField label="Micrófono" description="Elige el dispositivo real de entrada. Automático usa el mejor micrófono disponible.">
                 <select value={draft.microphoneDevice} onChange={(event) => setField('microphoneDevice', event.target.value)}>
@@ -1565,6 +1665,71 @@ export function SettingsView({
                 ? integrationStatuses.notion.configured ? 'TOKEN GUARDADO · INTEGRACIÓN ACTIVA' : 'AUTORIZADA · COMPARTE UNA PÁGINA O BASE'
                 : 'SIN CREDENCIALES GUARDADAS'}
             </small>
+            {integrationStatuses.notion.connected && (
+              <IntegrationCheckRow
+                label="Notion"
+                checking={Boolean(checkingIntegrations.notion)}
+                check={integrationChecks.notion}
+                onTest={() => void testIntegration('notion')}
+              />
+            )}
+          </section>
+
+          <section className="settings-card hud-panel">
+            <header className="panel-heading"><span>GITHUB</span><i>{integrationStatuses.github.connected ? 'CONECTADO' : 'SIN CONECTAR'}</i></header>
+            <p className="settings-security-note">
+              Conecta tu cuenta con un token personal (PAT) de GitHub. Crea un token en github.com/settings/tokens: uno clásico con los scopes «repo» y «notifications», o uno granular con acceso de lectura a tus repositorios y lectura/escritura de Issues. Aura lo valida contra la API, lo guarda en el Administrador de credenciales de Windows y nunca lo muestra en el chat.
+            </p>
+            <div className="settings-credential-help">
+              <span>¿Dónde consigo el token de GitHub?</span>
+              <ExternalHelpLink url="https://github.com/settings/tokens" onError={setError}>
+                Abrir tokens de GitHub
+              </ExternalHelpLink>
+              <ExternalHelpLink url="https://github.com/settings/tokens?type=beta" onError={setError}>
+                Tokens granulares
+              </ExternalHelpLink>
+            </div>
+            <SettingField label="Token personal de GitHub">
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={githubToken}
+                maxLength={512}
+                onChange={(event) => setGithubToken(event.target.value)}
+                placeholder={integrationStatuses.github.connected ? 'GitHub ya está conectado · pega otro token para reemplazarlo' : 'ghp_… o github_pat_…'}
+              />
+            </SettingField>
+            <div className="api-key-row">
+              <button
+                className="settings-action"
+                type="button"
+                disabled={busy || githubToken.trim().length < 20}
+                onClick={() => void connectGitHub()}
+              >
+                CONECTAR GITHUB
+              </button>
+              <button
+                className="settings-danger-button"
+                type="button"
+                disabled={busy || !integrationStatuses.github.connected}
+                onClick={() => void disconnectIntegration('github')}
+              >
+                DESCONECTAR
+              </button>
+            </div>
+            <small className="settings-key-status">
+              {integrationStatuses.github.connected
+                ? 'TOKEN GUARDADO · CUENTA CONECTADA'
+                : 'SIN CREDENCIALES GUARDADAS'}
+            </small>
+            {integrationStatuses.github.connected && (
+              <IntegrationCheckRow
+                label="GitHub"
+                checking={Boolean(checkingIntegrations.github)}
+                check={integrationChecks.github}
+                onTest={() => void testIntegration('github')}
+              />
+            )}
           </section>
 
           <section className="settings-card hud-panel">
@@ -1695,6 +1860,14 @@ export function SettingsView({
                 ? integrationStatuses.ticktick.configured ? 'CUENTA AUTORIZADA · SINCRONIZACIÓN ACTIVA' : 'CUENTA AUTORIZADA · ACTIVANDO SINCRONIZACIÓN'
                 : 'SIN AUTORIZACIÓN GUARDADA'}
             </small>
+            {integrationStatuses.ticktick.connected && (
+              <IntegrationCheckRow
+                label="TickTick"
+                checking={Boolean(checkingIntegrations.ticktick)}
+                check={integrationChecks.ticktick}
+                onTest={() => void testIntegration('ticktick')}
+              />
+            )}
           </section>
 
           <section className="settings-card hud-panel">
@@ -1736,6 +1909,22 @@ export function SettingsView({
             <small className="settings-key-status">
               Gmail: {integrationStatuses.gmail.connected ? 'CONECTADO · SOLO LECTURA' : 'SIN AUTORIZACIÓN'} · Calendar: {integrationStatuses.google_calendar.connected ? 'CONECTADO · SOLO LECTURA' : 'SIN AUTORIZACIÓN'}
             </small>
+            {integrationStatuses.gmail.connected && (
+              <IntegrationCheckRow
+                label="Gmail"
+                checking={Boolean(checkingIntegrations.gmail)}
+                check={integrationChecks.gmail}
+                onTest={() => void testIntegration('gmail')}
+              />
+            )}
+            {integrationStatuses.google_calendar.connected && (
+              <IntegrationCheckRow
+                label="Google Calendar"
+                checking={Boolean(checkingIntegrations.google_calendar)}
+                check={integrationChecks.google_calendar}
+                onTest={() => void testIntegration('google_calendar')}
+              />
+            )}
           </section>
 
           <section className="settings-card hud-panel">
@@ -1809,6 +1998,14 @@ export function SettingsView({
                 ? 'CONECTADO · SOLO LECTURA · SONDEO LOCAL CADA 5 MIN'
                 : 'SIN AUTORIZACIÓN GUARDADA'}
             </small>
+            {integrationStatuses.microsoft_calendar.connected && (
+              <IntegrationCheckRow
+                label="Microsoft Calendar"
+                checking={Boolean(checkingIntegrations.microsoft_calendar)}
+                check={integrationChecks.microsoft_calendar}
+                onTest={() => void testIntegration('microsoft_calendar')}
+              />
+            )}
           </section>
         </>
       )}
