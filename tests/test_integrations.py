@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -552,20 +553,42 @@ class AdapterTests(unittest.TestCase):
             "task-3", "Actualizada", list_id="project-1"))
         self.assertEqual(updated.title, "Actualizada")
         self.assertIn("/task/task-3", session.calls[0][1])
-        self.assertEqual(session.calls[0][2]["json"]["id"], "task-3")
+        payload = session.calls[0][2]["json"]
+        self.assertEqual(payload["id"], "task-3")
+        self.assertEqual(payload["projectId"], "project-1")
+        self.assertNotIn("status", payload)
 
-    def test_ticktick_update_never_moves_lists_or_touches_reminders(self):
+    def test_ticktick_update_keeps_current_list_and_never_touches_reminders(
+            self):
         session = FakeSession([
             FakeResponse({"id": "task-3", "title": "Actualizada",
-                          "projectId": "project-1", "status": 0}),
+                          "projectId": "project-9", "status": 0}),
         ])
         adapter = TickTickAdapter(
             "tick-token", "project-1", session=session)
         adapter.update_task(RemoteTask(
             "task-3", "Actualizada", list_id="project-9"))
         payload = session.calls[0][2]["json"]
-        self.assertNotIn("projectId", payload)
+        # La lista actual de la tarea, no la configurada como filtro.
+        self.assertEqual(payload["projectId"], "project-9")
         self.assertNotIn("reminders", payload)
+        self.assertNotIn("status", payload)
+
+    def test_ticktick_update_requires_current_list(self):
+        adapter = TickTickAdapter("tick-token", session=FakeSession([]))
+        with self.assertRaisesRegex(IntegrationError, "lista actual"):
+            adapter.update_task(RemoteTask("task-3", "Sin lista"))
+
+    def test_ticktick_complete_uses_dedicated_endpoint(self):
+        session = FakeSession([FakeResponse(None, 200)])
+        adapter = TickTickAdapter("tick-token", session=session)
+
+        adapter.complete_task("project-2", "task-4")
+
+        self.assertEqual(session.calls[0][0], "POST")
+        self.assertTrue(session.calls[0][1].endswith(
+            "/project/project-2/task/task-4/complete"))
+        self.assertNotIn("json", session.calls[0][2])
 
     def test_ticktick_update_aura_notifier_still_clears_reminders(self):
         session = FakeSession([
@@ -578,7 +601,10 @@ class AdapterTests(unittest.TestCase):
         adapter.update_task(RemoteTask(
             "task-3", "Actualizada", due_utc="2026-10-22T13:00:00+00:00",
             has_time=True))
-        self.assertEqual(session.calls[0][2]["json"]["reminders"], [])
+        payload = session.calls[0][2]["json"]
+        self.assertEqual(payload["reminders"], [])
+        self.assertEqual(payload["projectId"], "project-1")
+        self.assertNotIn("status", payload)
 
     def test_ticktick_create_keeps_project_and_reminder_trigger(self):
         session = FakeSession([
@@ -593,6 +619,7 @@ class AdapterTests(unittest.TestCase):
         payload = session.calls[0][2]["json"]
         self.assertEqual(payload["projectId"], "project-1")
         self.assertEqual(payload["reminders"], ["TRIGGER:PT0S"])
+        self.assertNotIn("status", payload)
 
     def test_ticktick_delete_uses_task_endpoint(self):
         session = FakeSession([FakeResponse({}, 204)])
@@ -847,23 +874,143 @@ class SyncTests(unittest.TestCase):
                          "Comprar cafe molido")
 
     def test_sync_pushes_local_completion_to_ticktick(self):
-        adapter = Mock()
-        baseline = RemoteTask("remote-1", "Comprar cafe")
-        self.sync._save_mapping(self.local.id, "ticktick", baseline, adapter)
-        adapter.list_tasks.return_value = [baseline]
-        adapter.update_task.side_effect = lambda task: task
+        session = FakeSession([
+            FakeResponse({"tasks": [{
+                "id": "remote-1", "title": "Comprar cafe",
+                "projectId": "project-1", "status": 0,
+            }]}),
+            FakeResponse(None, 200),
+            FakeResponse({"tasks": []}),
+        ])
+        adapter = TickTickAdapter(
+            "tick-token", "project-1", session=session)
+        baseline = RemoteTask(
+            "remote-1", "Comprar cafe", list_id="project-1")
+        self.sync._save_mapping(
+            self.local.id, "ticktick", baseline, adapter)
         self.sync.configured_adapters = lambda: [("ticktick", adapter)]
         self.tasks.complete(self.local.id)
 
         self.sync.sync()
 
-        adapter.update_task.assert_called_once()
-        self.assertEqual(adapter.update_task.call_args.args[0].status,
-                         "completed")
+        post_calls = [call for call in session.calls
+                      if call[0] == "POST"]
+        self.assertEqual(len(post_calls), 1)
+        self.assertTrue(post_calls[0][1].endswith(
+            "/project/project-1/task/remote-1/complete"))
+        mapping = self.db.query_one(
+            "SELECT last_state FROM task_mapping WHERE local_task_id=?",
+            (self.local.id,))
+        state = json.loads(mapping["last_state"])
+        self.assertEqual(state["ticktick"]["remote"]["status"], "completed")
+        self.assertEqual(state["ticktick"]["local"]["status"], "completed")
         # TickTick oculta los completados de /project/{id}/data. El siguiente
-        # ciclo debe aceptar el estado remoto ya verificado sin fallar.
+        # ciclo debe aceptar el estado remoto ya verificado sin fallar ni
+        # recrear la tarea.
+        result = self.sync.sync()
+        self.assertIn("Sincronizacion lista", result)
+        self.assertEqual(
+            len([call for call in session.calls if call[0] == "POST"]), 1)
+
+    def test_sync_pushes_ticktick_completion_after_field_update(self):
+        session = FakeSession([
+            FakeResponse({"tasks": [{
+                "id": "remote-1", "title": "Comprar cafe",
+                "projectId": "project-1", "status": 0,
+            }]}),
+            FakeResponse({"id": "remote-1", "title": "Comprar cafe molido",
+                          "projectId": "project-1", "status": 0}),
+            FakeResponse(None, 200),
+        ])
+        adapter = TickTickAdapter(
+            "tick-token", "project-1", session=session)
+        self.sync._save_mapping(
+            self.local.id, "ticktick",
+            RemoteTask("remote-1", "Comprar cafe", list_id="project-1"),
+            adapter)
+        self.db.execute(
+            "UPDATE tasks SET title='Comprar cafe molido' WHERE id=?",
+            (self.local.id,))
+        self.tasks.complete(self.local.id)
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+
+        self.sync.sync()
+
+        self.assertEqual(
+            [call[0] for call in session.calls], ["GET", "POST", "POST"])
+        update_call, complete_call = session.calls[1], session.calls[2]
+        self.assertTrue(update_call[1].endswith("/task/remote-1"))
+        update_payload = update_call[2]["json"]
+        self.assertEqual(update_payload["projectId"], "project-1")
+        self.assertEqual(update_payload["title"], "Comprar cafe molido")
+        self.assertNotIn("status", update_payload)
+        self.assertTrue(complete_call[1].endswith(
+            "/project/project-1/task/remote-1/complete"))
+
+    def test_ticktick_completed_remotely_is_not_recreated_as_pending(self):
+        session = FakeSession([
+            FakeResponse({"tasks": []}),
+            FakeResponse({"tasks": []}),
+        ])
+        adapter = TickTickAdapter(
+            "tick-token", "project-1", session=session)
+        self.sync._save_mapping(
+            self.local.id, "ticktick",
+            RemoteTask("remote-1", "Comprar cafe", list_id="project-1"),
+            adapter)
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+
+        first = self.sync.sync()
+        second = self.sync.sync()
+
+        self.assertIn("Sincronizacion lista", first)
+        self.assertIn("Sincronizacion lista", second)
+        self.assertEqual(
+            [call[0] for call in session.calls], ["GET", "GET"])
+        local = self.db.query_one(
+            "SELECT status FROM tasks WHERE id=?", (self.local.id,))
+        self.assertEqual(local["status"], "completed")
+        self.assertIsNone(self.db.query_one(
+            "SELECT id FROM task_mapping WHERE local_task_id=?",
+            (self.local.id,)))
+
+    def test_completed_local_tasks_without_mapping_are_not_pushed(self):
+        adapter = Mock()
         adapter.list_tasks.return_value = []
-        self.assertIn("Sincronizacion lista", self.sync.sync())
+        adapter.inaccessible_project_ids = set()
+        adapter.project_id = ""
+        self.tasks.complete(self.local.id)
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+
+        result = self.sync.sync()
+
+        self.assertIn("Sincronizacion lista", result)
+        adapter.create_task.assert_not_called()
+
+    def test_stale_ticktick_completion_baseline_still_completes_remote(self):
+        session = FakeSession([
+            FakeResponse({"tasks": [{
+                "id": "remote-1", "title": "Comprar cafe",
+                "projectId": "project-1", "status": 0,
+            }]}),
+            FakeResponse(None, 200),
+        ])
+        adapter = TickTickAdapter(
+            "tick-token", "project-1", session=session)
+        self.tasks.complete(self.local.id)
+        # Baseline viejo/inconsistente: local completada y remoto pendiente.
+        self.sync._save_mapping(
+            self.local.id, "ticktick",
+            RemoteTask("remote-1", "Comprar cafe", list_id="project-1"),
+            adapter)
+        self.sync.configured_adapters = lambda: [("ticktick", adapter)]
+
+        self.sync.sync()
+
+        post_calls = [call for call in session.calls if call[0] == "POST"]
+        self.assertEqual(len(post_calls), 1)
+        self.assertTrue(post_calls[0][1].endswith(
+            "/project/project-1/task/remote-1/complete"))
 
     def test_sync_does_not_overwrite_conflicting_local_and_remote_changes(self):
         adapter = Mock()

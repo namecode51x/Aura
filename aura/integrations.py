@@ -8,7 +8,7 @@ import re
 import threading
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
@@ -204,7 +204,7 @@ def _task_due(value: Any, timezone_name: str = "America/Santiago",
 
 def _request(session: requests.Session, service: str, method: str, url: str,
              *, retryable: bool = False, allow_list: bool = False,
-             **kwargs: Any) -> Any:
+             allow_empty: bool = False, **kwargs: Any) -> Any:
     response = None
     for attempt in range(4):
         try:
@@ -243,12 +243,18 @@ def _request(session: requests.Session, service: str, method: str, url: str,
         raise IntegrationError(f"{service}: fallo de red; intenta de nuevo.")
     if response.status_code == 204:
         return {}
+    if allow_empty and not getattr(response, "content", b""):
+        return {}
     try:
         data = response.json()
     except ValueError as exc:
+        if allow_empty:
+            return {}
         raise IntegrationError(
             f"{service}: respuesta inesperada del servicio."
         ) from exc
+    if allow_empty and data is None:
+        return {}
     if not isinstance(data, dict) and not (
             allow_list and isinstance(data, list)):
         raise IntegrationError(f"{service}: respuesta inesperada del servicio.")
@@ -918,22 +924,25 @@ class TickTickAdapter:
 
         TickTick exige dueDate local con offset y acepta `reminders` como
         triggers. En CREACIÓN conserva su comportamiento previo. En
-        ACTUALIZACIÓN (include_id) nunca envía projectId (mover una tarea
-        de lista es decisión del usuario, no del sync: enviarlo la
-        regresaba a la lista configurada y desordenaba TickTick) y no toca
-        `reminders` salvo que el usuario eligiera explícitamente que Aura
-        sea la que notifica.
+        ACTUALIZACIÓN (include_id) envía la lista ACTUAL de la tarea
+        (projectId es obligatorio para la API; mover de lista es decisión
+        del usuario, no del sync: usar la lista configurada la regresaba
+        a esa lista y desordenaba TickTick) y no toca `reminders` salvo
+        que el usuario eligiera explícitamente que Aura sea la que notifica.
+
+        Nunca envía `status`: completar una tarea va por el endpoint
+        dedicado ``/complete`` y un update de una tarea pendiente jamás
+        debe reabrir una completada en TickTick.
         """
         payload: dict[str, Any] = {
             "title": task.title,
             "content": task.description,
             "isAllDay": task.has_time is False,
-            "status": 2 if task.status == "completed" else 0,
             "timeZone": self.timezone_name,
         }
         if include_id:
             payload["id"] = task.id
-        elif project_id:
+        if project_id:
             payload["projectId"] = project_id
         due = task.due_utc
         if due:
@@ -971,17 +980,39 @@ class TickTickAdapter:
             raise IntegrationError("TickTick: no pude verificar la tarea creada.")
         return created
 
+    def complete_task(self, project_id: str, task_id: str) -> None:
+        """Completa una tarea con el endpoint oficial de TickTick."""
+        project_id = str(project_id or "").strip()
+        task_id = str(task_id or "").strip()
+        if (not project_id or len(project_id) > 128
+                or not task_id or len(task_id) > 128):
+            raise IntegrationError(
+                "TickTick: falta un identificador válido de lista o tarea.")
+        self._call(
+            "POST",
+            "/project/" + quote(project_id, safe="") + "/task/"
+            + quote(task_id, safe="") + "/complete",
+            allow_empty=True,
+        )
+
     def update_task(self, task: RemoteTask) -> RemoteTask:
         # La API oficial actualiza en POST /task/{taskId}; enviar solo
         # POST /task con el id en el cuerpo crea duplicados o falla.
-        # SIN projectId en el cuerpo: el update nunca reubica la tarea de
-        # lista (eso correspondía al usuario, no al sync).
+        # projectId es obligatorio y debe ser la lista ACTUAL de la tarea
+        # (la remota recién leída o la guardada en el mapeo), nunca la
+        # lista configurada como filtro: así el update no reubica la tarea.
+        project_id = str(task.list_id or self.project_id or "").strip()
+        if not project_id:
+            raise IntegrationError(
+                "TickTick: falta la lista actual de la tarea; no la actualicé.")
         data = self._call(
             "POST", f"/task/{quote(task.id, safe='')}",
-            json=self._payload(task, "", include_id=True))
+            json=self._payload(task, project_id, include_id=True))
         updated = self._decode_task(data)
         if updated is None:
             raise IntegrationError("TickTick: no pude verificar la tarea actualizada.")
+        if not updated.list_id:
+            updated = replace(updated, list_id=project_id)
         return updated
 
     def delete_task(self, project_id: str, task_id: str) -> None:
@@ -1249,16 +1280,20 @@ class IntegrationSync:
                                 local_id, message, retry=False)
                             warnings.append(message)
                             continue
+                        ticktick_completion_pending = (
+                            isinstance(adapter, TickTickAdapter)
+                            and local_now.get("status") == "completed"
+                            and remote_now.get("status") == "pending")
                         if remote_changed and not local_changed:
                             self._apply_remote(local_id, remote, adapter)
                             updated += 1
-                        elif local_changed and not remote_changed:
+                        elif ((local_changed or ticktick_completion_pending)
+                                and not remote_changed):
                             local_row = self.db.query_one(
                                 "SELECT * FROM tasks WHERE id=?", (local_id,))
-                            outgoing = self._local_remote_task(
-                                local_row, remote.id, adapter, remote)
                             try:
-                                remote = adapter.update_task(outgoing)
+                                remote = self._push_local_change(
+                                    adapter, local_row, remote)
                             except (IntegrationError, AttributeError, KeyError,
                                     TypeError, ValueError) as exc:
                                 detail = (
@@ -1322,6 +1357,12 @@ class IntegrationSync:
                                 retry=False)
                         continue
                     if services is not None:
+                        continue
+                    if row["status"] == "completed":
+                        # Una tarea completada en Aura no se crea en el
+                        # servicio: en TickTick las completadas quedan
+                        # archivadas fuera de /project/{id}/data y recrearlas
+                        # las revive como pendientes.
                         continue
                     try:
                         outgoing = self._local_remote_task(
@@ -1420,6 +1461,29 @@ class IntegrationSync:
             id=remote_id, title=row["title"], description=row["description"],
             due_utc=row["due_utc"], status=row["status"], url=notion_url,
             list_id=list_id, has_time=bool(row["has_time"]))
+
+    def _push_local_change(self, adapter, local_row,
+                           remote: RemoteTask) -> RemoteTask:
+        outgoing = self._local_remote_task(
+            local_row, remote.id, adapter, remote)
+        if (not isinstance(adapter, TickTickAdapter)
+                or local_row["status"] != "completed"
+                or remote.status == "completed"):
+            return adapter.update_task(outgoing)
+        # TickTick completa por su endpoint dedicado y luego oculta la tarea
+        # de /project/{id}/data. Los demás campos cambiados se actualizan
+        # primero (sin status); jamás se manda status a update.
+        local_now = self._local_snapshot(local_row, adapter)
+        remote_now = self._remote_snapshot(remote, adapter)
+        local_fields = {k: v for k, v in local_now.items() if k != "status"}
+        remote_fields = {k: v for k, v in remote_now.items() if k != "status"}
+        if local_fields != remote_fields:
+            remote = adapter.update_task(outgoing)
+            if remote.status == "completed":
+                return remote
+        adapter.complete_task(
+            str(remote.list_id or outgoing.list_id or ""), remote.id)
+        return replace(remote, status="completed")
 
     @staticmethod
     def _remote_snapshot(task: RemoteTask, adapter) -> dict[str, Any]:
@@ -1540,6 +1604,10 @@ class IntegrationSync:
             "remote": self._remote_snapshot(remote, adapter),
         }
         serialized_state = json.dumps(state, ensure_ascii=False)
+        ticktick_list_id = remote.list_id
+        if (service == "ticktick" and not ticktick_list_id and row
+                and row["ticktick_list_id"]):
+            ticktick_list_id = str(row["ticktick_list_id"])
         if row:
             if service == "notion":
                 self.db.execute(
@@ -1555,7 +1623,7 @@ class IntegrationSync:
                     "UPDATE task_mapping SET ticktick_task_id=?, "
                     "ticktick_list_id=?, title_norm=?, last_state=?, last_synced=?, "
                     "needs_retry=0, last_error=NULL WHERE id=?",
-                    (remote.id, remote.list_id, norm(remote.title),
+                    (remote.id, ticktick_list_id, norm(remote.title),
                      serialized_state, now,
                      row["id"]))
         elif service == "notion":
@@ -1570,7 +1638,7 @@ class IntegrationSync:
                 "INSERT INTO task_mapping (local_task_id, ticktick_task_id, "
                 "ticktick_list_id, title_norm, last_state, last_synced) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (local_id, remote.id, remote.list_id, norm(remote.title),
+                (local_id, remote.id, ticktick_list_id, norm(remote.title),
                  serialized_state, now))
 
     @staticmethod
