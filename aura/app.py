@@ -516,6 +516,7 @@ class AuraApp:
         self._start_connection_wave_check()
         self._start_overlay()          # animacion de voz (proceso aparte)
         self._start_hud()              # panel Jarvis (proceso aparte)
+        self._start_vision()           # camara + gestos (opt-in)
         self._late(250, self._publish_overlay_presence)
         self.tray.start()
         self._reminder_scheduler()
@@ -690,6 +691,49 @@ class AuraApp:
         self.events.subscribe(forward)
         # Paneles con razon de ser: tareas y salud, si hay algo que mostrar.
         self._late(1200, self._hud_seed)
+
+    def _start_vision(self) -> None:
+        """Camara + gestos estilo Jarvis: SOLO con vision_enabled=True.
+
+        Apagado por defecto: la camara es privada. Todo es local (los
+        frames nunca se guardan ni salen a la red); los gestos mueven
+        el foco de los paneles del HUD por UDP loopback.
+        """
+        self._vision_session = None
+        if not self.settings.get("vision_enabled", False):
+            return
+        from aura import camera, hud_state
+
+        def on_event(kind: str, payload) -> None:
+            if kind == "gesture":
+                command = camera.GESTURE_TO_COMMAND.get(payload)
+                if command:
+                    hud_state.send_state(hud_state.HudState(
+                        mode="idle", command=command, ts=time.time()))
+                    self.log.info("gesto de camara: %s -> %s",
+                                  payload, command)
+            elif kind == "presence":
+                self.log.info("camara: %s",
+                              "usuario presente" if payload
+                              else "usuario ausente")
+            elif kind == "error":
+                self.log.warning("vision desactivada: %s", payload)
+
+        try:
+            self._vision_session = camera.VisionSession.start(on_event)
+        except Exception:
+            self.log.warning("no pude iniciar la vision por camara",
+                             exc_info=True)
+            self._vision_session = None
+
+    def _stop_vision(self) -> None:
+        session = getattr(self, "_vision_session", None)
+        if session is not None:
+            try:
+                session.stop()
+            except Exception:
+                pass
+            self._vision_session = None
 
     def _hud_seed(self) -> None:
         """Alimenta MISIONES (tareas) y SISTEMA (integraciones) al arranque.
@@ -1351,6 +1395,7 @@ class AuraApp:
 
     def _shutdown(self) -> None:
         self.log.info("shutting down")
+        self._stop_vision()
         self._stop_microsoft_calendar_monitor()
         reminder_scheduler = getattr(self, "_reminder_scheduler_obj", None)
         if reminder_scheduler is not None:

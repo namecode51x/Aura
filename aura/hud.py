@@ -44,9 +44,10 @@ from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
-from aura.hud_state import (HUD_HOST, HUD_PORT, IDLE_AFTER_SECONDS,
-                            PANEL_BY_ID, PANELS, PANEL_COUNT, HudState,
-                            PanelBoard, decode_state, panel_layout)
+from aura.hud_state import (DISMISS_HOLD_SECONDS, HUD_HOST, HUD_PORT,
+                            IDLE_AFTER_SECONDS, PANEL_BY_ID, PANELS,
+                            PANEL_COUNT, HudState, PanelBoard, decode_state,
+                            panel_layout)
 
 PANEL_SIZE = 320
 TEXT_PANEL_W = 300
@@ -263,6 +264,7 @@ class PanelWindow(QWidget):
         self._accent = _settings_color()
         self._idle_opacity = _settings_opacity()
         self._lines: list[str] = []
+        self._focused = False
 
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint
                             | Qt.WindowType.WindowStaysOnTopHint
@@ -278,14 +280,19 @@ class PanelWindow(QWidget):
     def set_lines(self, lines: list[str]) -> None:
         self._lines = list(lines)[:PanelBoard.MAX_LINES]
 
+    def set_focused(self, focused: bool) -> None:
+        self._focused = bool(focused)
+
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setOpacity(self._idle_opacity)
 
         rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        border_alpha = 200 if self._focused else 70
         pen = QPen(QColor(self._accent.red(), self._accent.green(),
-                          self._accent.blue(), 70), 1)
+                          self._accent.blue(), border_alpha),
+                   2 if self._focused else 1)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(rect, 10.0, 10.0)
@@ -328,23 +335,39 @@ class Controller(QObject):
         self._board = PanelBoard()
         self._windows: dict[int, QWidget] = {}
         self._allow_panels = _panels_enabled()
+        self._focus = 0
+        self._dismissed_until = 0.0
         listener = Listener()
         listener.state_received.connect(self._on_state)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.sync)
         self._timer.start(500)
 
+    def _handle_command(self, command: str, now: float) -> None:
+        if command == "dismiss_panels":
+            self._dismissed_until = now + DISMISS_HOLD_SECONDS
+            self._focus = 0
+        else:
+            movable = [pid for pid in PANEL_BY_ID if pid != 0]
+            if not movable:
+                return
+            step = 1 if command == "focus_next" else -1
+            self._focus = (self._focus + step) % len(movable)
+
     def _sizes(self) -> list[tuple[int, int]]:
         return ([(PANEL_SIZE, PANEL_SIZE + 120)]
                 + [(TEXT_PANEL_W, TEXT_PANEL_H)] * (PANEL_COUNT - 1))
 
     def _on_state(self, state) -> None:
+        if state.command:
+            self._handle_command(state.command, time.monotonic())
+            return
         self._board.update(state, time.monotonic())
 
     def sync(self) -> None:
         now = time.monotonic()
         desired = self._board.visible(now)
-        if not self._allow_panels:
+        if not self._allow_panels or now < self._dismissed_until:
             desired = (0,)
         for panel_id in tuple(self._windows):
             if panel_id not in desired:
@@ -374,6 +397,13 @@ class Controller(QObject):
                 window.set_state(self._board.core())
             else:
                 window.set_lines(self._board.lines(panel_id))
+                window.set_focused(self._focused_panel(wanted) == panel_id)
+
+    def _focused_panel(self, wanted: list[int]) -> int | None:
+        movable = [pid for pid in wanted if pid != 0]
+        if not movable:
+            return None
+        return movable[self._focus % len(movable)]
 
 
 def _watch_parent() -> None:

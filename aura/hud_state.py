@@ -26,8 +26,13 @@ MAX_DETAIL_CHARS = 160
 MAX_TASKS = 5
 IDLE_AFTER_SECONDS = 30.0
 SYSTEM_TTL_SECONDS = 300.0
+DISMISS_HOLD_SECONDS = 90.0
 
 MODES = ("idle", "listening", "thinking", "working", "result", "error")
+
+# Comandos de la consola (llegan por el mismo canal UDP, sin contenido):
+# los gestos de cámara (aura.camera + aura.gestures) los originan.
+COMMANDS = ("focus_next", "focus_prev", "dismiss_panels")
 
 # Los 5 paneles de la consola Jarvis. Cada ventana existe SOLO si tiene
 # una razon de ser (dato fresco que mostrar); sin razon, no se abre.
@@ -76,12 +81,14 @@ class HudState:
     seq: int = 0
     ts: float = 0.0
     panel: int = 0
+    command: str = ""
 
     def clean(self) -> "HudState":
         mode = self.mode if self.mode in MODES else "idle"
         panel = self.panel
         if not isinstance(panel, int) or not (0 <= panel < PANEL_COUNT):
             panel = 0
+        command = self.command if self.command in COMMANDS else ""
         return HudState(
             mode=mode,
             title=self.title[:MAX_DETAIL_CHARS],
@@ -90,6 +97,7 @@ class HudState:
             seq=max(0, int(self.seq)),
             ts=float(self.ts or 0.0),
             panel=panel,
+            command=command,
         )
 
 
@@ -127,6 +135,7 @@ def decode_state(data: bytes) -> HudState | None:
         seq=blob.get("seq") if isinstance(blob.get("seq"), int) else 0,
         ts=blob.get("ts") if isinstance(blob.get("ts"), (int, float)) else 0.0,
         panel=blob.get("panel") if isinstance(blob.get("panel"), int) else 0,
+        command=str(blob.get("command") or ""),
     ).clean()
 
 
