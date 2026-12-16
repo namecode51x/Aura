@@ -60,7 +60,7 @@ SMALLTALK_NOTE = (
 
 ACTIONS = ("create_task", "complete_task", "reschedule_task", "list_tasks",
            "chat", "launch_app", "open_url", "open_site", "open_map",
-           "close_app", "media",
+           "show_aura", "close_app", "media",
            "web_search", "play_music", "spotify_favorite", "work_mode",
            "wrap_up", "notion_write", "notion_lookup",
            "create_folder", "create_file", "append_file", "read_file",
@@ -78,7 +78,7 @@ SYSTEM_PROMPT = (
     "Responde EXCLUSIVAMENTE un JSON, sin texto fuera del JSON, con "
     "esta forma:\n"
     '{"action": "create_task|complete_task|reschedule_task|list_tasks|chat|'
-    'launch_app|open_url|open_site|open_map|close_app|media|web_search|play_music|'
+    'launch_app|open_url|open_site|open_map|show_aura|close_app|media|web_search|play_music|'
     'spotify_favorite|work_mode|wrap_up|notion_write|notion_lookup|'
     'create_folder|create_file|append_file|read_file|delete_file", '
     '"title": "<tarea literal del usuario>", "due_phrase": "<fragmento de '
@@ -125,6 +125,9 @@ SYSTEM_PROMPT = (
     "- Si pide abrir o mostrar el MAPA ('abre el mapa', 'muéstrame el "
     "mapa', 'abre google maps') -> open_map. Es la consola de mapa de Aura, "
     "no una app externa ni una página web.\n"
+    "- Si pide ver a Aura o que aparezca ('quiero verte', 'la quiero ver', "
+    "'muéstrate', 'quiero ver a Aura') -> show_aura. Muestra a Aura en su "
+    "panel; no es una app externa ni una página web.\n"
     "- Si dice 'cierra X'/'mata X' siendo X una APP abierta -> close_app "
     "con app_name igual al nombre corto (no carpetas ni archivos).\n"
     "- Si pide EMPEZAR su jornada o ponerse a trabajar ('es hora de "
@@ -201,6 +204,8 @@ FEWSHOTS = (
      '"due_phrase": "martes", "confidence": 0.85}'),
     ("abre spotify",
      '{"action": "launch_app", "app_name": "spotify", "confidence": 0.9}'),
+    ("quiero verte",
+     '{"action": "show_aura", "confidence": 0.95}'),
     ("abre la pagina de roblox",
      '{"action": "open_site", "arg": "roblox", "confidence": 0.9}'),
     ("pon mi playlist de code",
@@ -246,7 +251,7 @@ STREAM_SYSTEM_PROMPT = (
     "pendiente, abrir una app o un enlace): responde SOLO un JSON, sin "
     "texto alrededor, con esta forma:\n"
     '{"action": "create_task|complete_task|reschedule_task|list_tasks|'
-    'launch_app|open_url|open_site|open_map|close_app|media|web_search|play_music|'
+    'launch_app|open_url|open_site|open_map|show_aura|close_app|media|web_search|play_music|'
     'spotify_favorite|work_mode|wrap_up|notion_write|notion_lookup|'
     'create_folder|create_file|append_file|read_file|delete_file", '
     '"title": "<tarea literal del usuario>", "due_phrase": "<fecha tal '
@@ -284,6 +289,9 @@ STREAM_SYSTEM_PROMPT = (
     "- Si pide abrir o mostrar el MAPA ('abre el mapa', 'muéstrame el "
     "mapa', 'abre google maps') -> open_map. Es la consola de mapa de "
     "Aura, no una app externa ni una página web.\n"
+    "- Si pide ver a Aura o que aparezca ('quiero verte', 'la quiero ver', "
+    "'muéstrate', 'quiero ver a Aura') -> show_aura. Muestra a Aura en su "
+    "panel; no es una app externa ni una página web.\n"
     "- Si dice 'cierra X' siendo X una APP abierta -> close_app.\n"
     "- Si pide EMPEZAR a trabajar o ponerse en modo trabajo ('es hora de "
     "trabajar', 'a darle', 'a chambear', 'modo enfoque') -> work_mode "

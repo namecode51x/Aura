@@ -142,9 +142,11 @@ class ParseIntentTests(unittest.TestCase):
         self.assertIn("launch_app", intents.SYSTEM_PROMPT)
         self.assertIn("open_url", intents.SYSTEM_PROMPT)
         self.assertIn("open_map", intents.SYSTEM_PROMPT)
+        self.assertIn("show_aura", intents.SYSTEM_PROMPT)
         self.assertIn("launch_app", intents.STREAM_SYSTEM_PROMPT)
         self.assertIn("open_url", intents.STREAM_SYSTEM_PROMPT)
         self.assertIn("open_map", intents.STREAM_SYSTEM_PROMPT)
+        self.assertIn("show_aura", intents.STREAM_SYSTEM_PROMPT)
         self.assertIn("sinónimos", intents.SYSTEM_PROMPT)
         self.assertIn("coloquialismos", intents.STREAM_SYSTEM_PROMPT)
         self.assertIn("libro universal", intents.SYSTEM_PROMPT)
@@ -160,6 +162,18 @@ class ParseIntentTests(unittest.TestCase):
         self.assertEqual(result.task.action, "open_map")
         command = Brain._command_for(result)
         self.assertEqual(command.intent, "open_map")
+        self.assertEqual(command.arg, "")
+
+    def test_show_aura_parse_and_command_mapping(self):
+        from aura.brain import Brain
+        result = parse_intent(
+            '{"action": "show_aura", "confidence": 0.95}')
+        self.assertIsNotNone(result)
+        assert result is not None and result.task is not None
+        self.assertEqual(result.action, "show_aura")
+        self.assertEqual(result.task.action, "show_aura")
+        command = Brain._command_for(result)
+        self.assertEqual(command.intent, "show_aura")
         self.assertEqual(command.arg, "")
 
     def test_no_json_returns_none(self):

@@ -181,6 +181,7 @@ def spoken_stream_cut() -> str:
 _ACTION_LABELS = {
     "open_app": "abrir app",
     "open_map": "abrir mapa",
+    "show_aura": "mostrar a Aura",
     "open_url": "abrir enlace",
     "close_app": "cerrar app",
     "work_mode": "iniciar modo trabajo",
@@ -1325,6 +1326,8 @@ class Brain:
             return Command("open_site", arg=task.arg or task.title)
         if task.action == "open_map":
             return Command("open_map")
+        if task.action == "show_aura":
+            return Command("show_aura")
         if task.action == "close_app":
             return Command("close_app", arg=task.app_name or task.title
                            or task.arg)

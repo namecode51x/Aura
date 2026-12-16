@@ -99,6 +99,33 @@ class RouterTests(unittest.TestCase):
                 if command is not None:
                     self.assertNotEqual(command.intent, "open_map", phrase)
 
+    def test_show_aura_phrases(self):
+        for phrase in (
+                "quiero verte", "te quiero ver", "la quiero ver",
+                "quiero verla", "quiero ver a aura", "quiero ver a Aura",
+                "muéstrate", "muéstrame a aura", "muéstrame tu avatar",
+                "enséñame a aura", "preséntate", "aparece",
+                "quiero que aparezcas", "puedes aparecer", "ven aquí",
+                "puedo verte", "me gustaría verte", "déjame verte",
+                "por favor quiero verte", "quiero verte por favor",
+                "aura, quiero verte", "Aura, quiero verte",
+                "i want to see you", "let me see you", "show yourself",
+                "show me aura"):
+            with self.subTest(phrase=phrase):
+                command = router.route(phrase)
+                self.assertIsNotNone(command, phrase)
+                self.assertEqual(command.intent, "show_aura", phrase)
+
+    def test_show_aura_does_not_eat_map_tasks_or_other_requests(self):
+        for phrase in (
+                "quiero ver el mapa", "muéstrame el mapa",
+                "muéstrame las tareas", "enséñame las tareas",
+                "abre el mapa", "quiero ver una película"):
+            with self.subTest(phrase=phrase):
+                command = router.route(phrase)
+                if command is not None:
+                    self.assertNotEqual(command.intent, "show_aura", phrase)
+
     def test_aura_diagnostics_command(self):
         for phrase in (
                 "revisa Aura", "revisar Aura", "diagnóstico de Aura",

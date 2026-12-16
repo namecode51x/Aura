@@ -1353,6 +1353,66 @@ class OpenMapCommandTests(unittest.TestCase):
         self.app._open_map.assert_called_once_with()
 
 
+class ShowAuraCommandTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.app = make_app(Path(self._tmp.name))
+
+    def tearDown(self):
+        try:
+            self.app._knowledge_index_obj.close()
+        except Exception:
+            pass
+        self._tmp.cleanup()
+
+    def test_show_aura_requests_the_home_section_in_the_panel(self):
+        event = Mock()
+        self.app.window = SimpleNamespace(event=event)
+
+        self.app._show_aura()
+
+        event.assert_called_once_with("open_section", "inicio")
+        self.assertIn(
+            ("intent_decision", "intent=show_aura decision=panel_hud"),
+            self.app.db.audits)
+        self.assertEqual(self.app._messages[-1][0], "aura")
+        self.assertIn("Aquí estoy", self.app._messages[-1][1])
+
+    def test_show_aura_without_panel_is_honest(self):
+        self.app.window = None
+
+        self.app._show_aura()
+
+        self.assertIn(
+            ("intent_decision", "intent=show_aura decision=panel_unavailable"),
+            self.app.db.audits)
+        self.assertIn("sección Inicio", self.app._messages[-1][1])
+
+    def test_show_aura_failure_in_bridge_falls_back_with_audit(self):
+        self.app.window = SimpleNamespace(
+            event=Mock(side_effect=RuntimeError("panel offline")))
+
+        self.app._show_aura()
+
+        self.assertEqual(self.app._messages[-1][0], "aura")
+        self.assertIn("sección Inicio", self.app._messages[-1][1])
+        self.assertIn(
+            ("intent_decision", "intent=show_aura decision=panel_unavailable"),
+            self.app.db.audits)
+
+    def test_execute_dispatches_show_aura(self):
+        self.app._handle_assist_command = lambda *_args, **_kwargs: False
+        self.app._show_aura = Mock()
+
+        self.app._execute(router.Command("show_aura"))
+
+        self.app._show_aura.assert_called_once_with()
+
+    def test_router_phrase_reaches_show_aura_command(self):
+        self.assertEqual(router.route("quiero verte").intent, "show_aura")
+        self.assertEqual(router.route("la quiero ver").intent, "show_aura")
+
+
 class GreetingInputTests(unittest.TestCase):
     """«hola aura» y la wake word sola responden sin vaciar el turno."""
 

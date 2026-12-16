@@ -4759,6 +4759,8 @@ class AuraApp:
                            extra_arg=command.slots.get("extra_args") or None)
         elif intent == "open_map":
             self._open_map()
+        elif intent == "show_aura":
+            self._show_aura()
         elif intent == "open_url":
             self._open_url(command.arg)
         elif intent == "open_site":
@@ -5770,6 +5772,29 @@ class AuraApp:
                 "aura",
                 "El mapa está disponible en el panel de Aura, en la "
                 "sección Mapa.")
+
+    def _show_aura(self) -> None:
+        """Muestra a Aura en la sección Inicio del panel de escritorio."""
+        window = getattr(self, "window", None)
+        event = getattr(window, "event", None)
+        shown = False
+        if callable(event):
+            try:
+                event("open_section", "inicio")
+                shown = True
+            except Exception:
+                self.log.warning("no pude mostrar a Aura en el panel",
+                                 exc_info=True)
+        self.db.audit(
+            "intent_decision",
+            f"intent=show_aura decision={'panel_hud' if shown else 'panel_unavailable'}")
+        if shown:
+            self._chat_message("aura", "Aquí estoy, señor.")
+        else:
+            self._chat_message(
+                "aura",
+                "No pude abrir el panel para mostrarme. Puedes verme en la "
+                "sección Inicio de Aura.")
 
     def _open_app(self, alias: str, extra_arg: str | None = None) -> None:
         # 1) lista de siempre (no necesita permiso extra)

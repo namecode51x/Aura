@@ -49,6 +49,38 @@ _OPEN = re.compile(
     r"|ejecut(?:a|ame)\b|arranc(?:a|ame)\b|corre(?:me)?\b"
     r"|open\b|run\b|launch\b|start\b)\s+(?P<alias>.+)$")
 
+# MOSTRAR A AURA: "quiero verte", "la quiero ver", "muéstrate", "aparece".
+# Se resuelve en el fast path para que la orden siempre muestre su panel sin
+# depender del cerebro. No debe tragarse "quiero ver el mapa" ni tareas.
+_SHOW_AURA = re.compile(
+    r"^(?:(?:por\s+favor|porfa|oye|mira|a\s+ver)\s+)*"
+    r"(?:"
+    r"(?:yo\s+)?quiero\s+(?:verte|verla|ver\s+a\s+aura|"
+    r"ver\s+tu\s+(?:holograma|avatar|figura|forma|aspecto))"
+    r"|(?:te|la)\s+quiero\s+ver"
+    r"|me\s+gustaria\s+(?:verte|verla|ver\s+a\s+aura|"
+    r"ver\s+tu\s+(?:holograma|avatar|figura|forma|aspecto))"
+    r"|(?:puedo|podria)\s+(?:verte|verla|ver\s+a\s+aura)"
+    r"|(?:dejame|permiteme)\s+(?:verte|verla|ver\s+a\s+aura)"
+    r"|muestrate(?:\s+(?:a\s+ti|aqui|en\s+pantalla))?"
+    r"|muestrame\s+(?:a\s+aura|a\s+ti|"
+    r"tu\s+(?:holograma|avatar|figura|forma|aspecto))"
+    r"|ensename\s+(?:a\s+aura|"
+    r"tu\s+(?:holograma|avatar|figura|forma|aspecto))"
+    r"|presentate(?:\s+(?:aqui|ante\s+mi))?"
+    r"|aparece(?:te)?(?:\s+(?:aqui|ante\s+mi|en\s+pantalla|en\s+el\s+panel))?"
+    r"|quiero\s+que\s+aparezcas"
+    r"|(?:puedes|podrias)\s+aparecer"
+    r"|ven\s+(?:aqui|aca)"
+    r"|(?:i\s+)?(?:want|wanna)\s+to\s+see\s+(?:you|aura)"
+    r"|let\s+me\s+see\s+(?:you|aura)"
+    r"|can\s+i\s+see\s+(?:you|aura)"
+    r"|show\s+(?:me\s+)?(?:yourself|aura|your\s+(?:hologram|avatar))"
+    r")"
+    r"(?:\s+(?:aqui|a\s+ti|en\s+pantalla|en\s+el\s+escritorio|"
+    r"en\s+el\s+panel))?"
+    r"(?:\s*,?\s*(?:por\s+favor|porfa))?[?.!]*$")
+
 # MAPA INTERNO: "abre el mapa", "muéstrame el mapa", "abre google maps".
 # Se resuelve antes de _OPEN para que el mapa de Aura no se confunda con una
 # app instalada llamada "mapa" ni con "google maps" como app externa.
@@ -1249,6 +1281,8 @@ def route(text: str) -> Optional[Command]:
         return Command("presence_away")
     if _PRESENCE_RETURN.match(view):
         return Command("presence_return")
+    if _SHOW_AURA.match(view):
+        return Command("show_aura")
     routine_spec = _ROUTINE_SPEC.match(raw)
     if routine_spec:
         repeat = int(routine_spec.group("repeat"))
