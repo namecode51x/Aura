@@ -18,6 +18,7 @@ import { QuickBar } from './QuickBar';
 import { MediaWidget } from './MediaWidget';
 import { SpeakingOverlay } from './SpeakingOverlay';
 import { CommandPalette } from './CommandPalette';
+import { TasksHud } from './TasksHud';
 import { HomeView } from './HomeView';
 import { Launchpad } from './Launchpad';
 import { SectionLoading, Sidebar, TitleBar, sectionTitles } from './Shell';
@@ -102,6 +103,10 @@ function isSpeakingOverlay(): boolean {
 
 function isPalette(): boolean {
   return new URLSearchParams(window.location.search).has('palette');
+}
+
+function isTasksHud(): boolean {
+  return new URLSearchParams(window.location.search).has('tasksHud');
 }
 
 /** Precarga los modulos principales durante el tiempo libre del hilo. */
@@ -189,7 +194,7 @@ export function App() {
   const setMicrophoneLevel = useConversationStore((store) => store.setMicrophoneLevel);
 
   useEffect(() => {
-    if (isQuickBar() || isMediaWidget() || isSpeakingOverlay() || isPalette()) return;
+    if (isQuickBar() || isMediaWidget() || isSpeakingOverlay() || isPalette() || isTasksHud()) return;
     let active = true;
     void window.aura.getState().then((next) => {
       if (active) setState(next);
@@ -281,7 +286,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (isQuickBar() || isMediaWidget() || isSpeakingOverlay() || isPalette()) return;
+    if (isQuickBar() || isMediaWidget() || isSpeakingOverlay() || isPalette() || isTasksHud()) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -293,7 +298,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (isQuickBar() || isMediaWidget() || isSpeakingOverlay() || isPalette()) return;
+    if (isQuickBar() || isMediaWidget() || isSpeakingOverlay() || isPalette() || isTasksHud()) return;
     let active = true;
     const clear = window.setTimeout(() => { if (active) setHearing(false); }, 0);
     const unsubscribe = window.aura.onVoicePartial((text) => {
@@ -308,7 +313,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (isQuickBar() || isMediaWidget() || isSpeakingOverlay() || isPalette()) return;
+    if (isQuickBar() || isMediaWidget() || isSpeakingOverlay() || isPalette() || isTasksHud()) return;
     let active = true;
     const updateModules = () => {
       const visible = !document.hidden;
@@ -350,7 +355,7 @@ export function App() {
   }, [activeSection, preferences.modules]);
 
   useEffect(() => {
-    if (isMediaWidget() || isSpeakingOverlay()) return;
+    if (isMediaWidget() || isSpeakingOverlay() || isTasksHud()) return;
     document.documentElement.style.setProperty('--cyan', preferences.accentColor);
     document.documentElement.style.setProperty('--animation-intensity', `${preferences.animationIntensity / 100}`);
   }, [preferences.accentColor, preferences.animationIntensity]);
@@ -387,6 +392,7 @@ export function App() {
   if (isMediaWidget()) return <MediaWidget compact />;
   if (isSpeakingOverlay()) return <SpeakingOverlay />;
   if (isPalette()) return <CommandPalette />;
+  if (isTasksHud()) return <TasksHud />;
 
   function renderSection() {
     switch (activeSection) {

@@ -10,6 +10,12 @@ import './ui/aura-tokens.css';
 import './ui/aura-glass.css';
 import './ui/aura-redesign.css';
 import './ui/aura-map.css';
+import './ui/aura-tasks-hud.css';
+
+if (new URLSearchParams(window.location.search).has('tasksHud')) {
+  document.documentElement.classList.add('tasks-hud-html');
+  document.body.classList.add('tasks-hud-body');
+}
 
 if (new URLSearchParams(window.location.search).has('mediaWidget')) {
   document.documentElement.classList.add('media-widget-html');

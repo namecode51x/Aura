@@ -7,7 +7,7 @@ import { constants } from 'node:fs';
 import { join, resolve } from 'node:path';
 import * as si from 'systeminformation';
 import { TICKTICK_REDIRECT_URI } from '../shared';
-import type { Alarm, AlarmDraft, ApiKeyStatus, AuraSection, AutomationPreview, AutomationRoutineDraft, AutomationSnapshot, DesktopPreferences, DesktopState, HydrationSnapshot, IntegrationCheck, IntegrationService, IntegrationStatus, IntegrationStatuses, IntegrationTask, IntegrationTaskSnapshot, LaunchApp, LaunchpadSnapshot, LocationEvent, LocationState, LlmProvider, ManualLocation, MediaControlAction, MediaState, MicrophoneDevice, MicrophoneStatus, PresenceState, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, TickTickList, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState } from '../shared';
+import type { Alarm, AlarmDraft, ApiKeyStatus, AuraSection, AutomationPreview, AutomationRoutineDraft, AutomationSnapshot, DesktopPreferences, DesktopState, HydrationSnapshot, IntegrationCheck, IntegrationService, IntegrationStatus, IntegrationStatuses, IntegrationTask, IntegrationTaskSnapshot, LaunchApp, LaunchpadSnapshot, LocationEvent, LocationState, LlmProvider, ManualLocation, MediaControlAction, MediaState, MicrophoneDevice, MicrophoneStatus, PresenceState, StreamerPlatform, StreamerWatcher, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, TickTickList, TasksHudPayload, TasksHudRead, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState } from '../shared';
 import { isHidePanelCommand, isPanelOpenCommand } from './voice-command';
 
 interface UserSettings extends DesktopPreferences {
@@ -167,6 +167,11 @@ let mediaWidgetReady = false;
 let mediaWidgetPendingShow = false;
 let speakingOverlayReady = false;
 let speakingOverlayPendingShow = false;
+let tasksHudWindow: BrowserWindow | null = null;
+let tasksHudReady = false;
+let tasksHudPayload: TasksHudPayload | null = null;
+let tasksHudPendingShow = false;
+let tasksHudSpeaking = false;
 let tray: Tray | null = null;
 let wakeWorker: ChildProcessWithoutNullStreams | null = null;
 let conversationWorker: ChildProcessWithoutNullStreams | null = null;
@@ -1424,6 +1429,14 @@ function parseConversationOutput(chunk: Buffer): void {
         mainWindow?.webContents.send('aura:voice-call-state', voiceCallState);
         continue;
       }
+      if (event.type === 'tasks-hud') {
+        // Bloqueada: las tareas no se muestran en pantalla.
+        if (accessLocked) continue;
+        const hudPayload = parseTasksHudPayload(event.payload);
+        if (hudPayload) showTasksHud(hudPayload);
+        else console.error('Aura envió una ventana de tareas inválida.');
+        continue;
+      }
       if (event.type === 'navigate-section') {
         if (typeof event.section === 'string' && auraSections.has(event.section as AuraSection)) {
           navigateToSection(event.section as AuraSection);
@@ -1638,6 +1651,7 @@ function parseConversationOutput(chunk: Buffer): void {
       }
       if (event.type === 'state' && event.state) {
         updateSpeakingOverlay(event.state);
+        updateTasksHudSpeaking(event.state);
       }
       speakingOverlayWindow?.webContents.send('aura:conversation-event', event);
       if (event.type === 'state' && event.state === 'speaking') {
@@ -3448,6 +3462,7 @@ async function lockAura(): Promise<void> {
   }
   accessLocked = true;
   voiceSessionVerified = false;
+  hideTasksHud();
   showControlPanel();
   publishVoiceIdentityStatus({
     state: 'locked',
@@ -4704,6 +4719,185 @@ function createWindow(): void {
   });
 }
 
+// ── Ventana «Tareas de hoy» (HUD) ────────────────────────────────────────────
+// Aura la abre cuando le piden «mira qué tenemos hoy en TickTick». El payload
+// llega del controlador Python con las tareas REALES ya leídas; aquí solo se
+// valida y se muestra. Es una ventana propia, no el panel de control.
+
+const tasksHudDays = new Set<string>(['today', 'tomorrow', 'day_after_tomorrow', 'today_tomorrow']);
+const TASKS_HUD_MAX_ROWS = 60;
+
+function hudText(value: unknown, limit: number): string {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, limit) : '';
+}
+
+function hudInt(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : fallback;
+}
+
+function parseTasksHudPayload(value: unknown): TasksHudPayload | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.day !== 'string' || !tasksHudDays.has(raw.day)) return null;
+  if (!Array.isArray(raw.tasks)) return null;
+  const tasks: TasksHudPayload['tasks'] = [];
+  for (const item of raw.tasks.slice(0, TASKS_HUD_MAX_ROWS)) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const title = hudText(row.title, 200);
+    if (!title) continue;
+    const time = typeof row.time === 'string' && /^\d{2}:\d{2}$/.test(row.time) ? row.time : null;
+    tasks.push({
+      id: hudText(row.id, 64),
+      title,
+      notes: hudText(row.notes, 240),
+      time,
+      allDay: time === null,
+      dayOffset: Math.max(-3650, Math.min(3650, hudInt(row.dayOffset))),
+      dueEpochMs: hudInt(row.dueEpochMs),
+      overdue: row.overdue === true,
+    });
+  }
+  const read: TasksHudRead = raw.read === 'silent' ? 'silent' : 'read';
+  return {
+    day: raw.day as TasksHudPayload['day'],
+    label: hudText(raw.label, 40),
+    dateLabel: hudText(raw.dateLabel, 60),
+    generatedAt: hudInt(raw.generatedAt, Date.now()),
+    timezone: hudText(raw.timezone, 64),
+    zoneOffsetMinutes: Math.max(-14 * 60, Math.min(14 * 60, hudInt(raw.zoneOffsetMinutes))),
+    read,
+    overdueCount: Math.max(0, hudInt(raw.overdueCount)),
+    total: Math.max(tasks.length, hudInt(raw.total, tasks.length)),
+    truncated: Math.max(0, hudInt(raw.truncated)),
+    tasks,
+  };
+}
+
+function positionTasksHud(): void {
+  const window = tasksHudWindow;
+  if (!window || window.isDestroyed()) return;
+  const area = screen.getPrimaryDisplay().workArea;
+  const height = Math.max(420, Math.min(680, area.height - 48));
+  const width = 456;
+  window.setBounds({
+    x: Math.round(area.x + area.width - width - 28),
+    y: Math.round(area.y + Math.max(16, (area.height - height) / 2)),
+    width,
+    height,
+  });
+}
+
+function createTasksHudWindow(): void {
+  tasksHudWindow = new BrowserWindow({
+    width: 456,
+    height: 640,
+    show: false,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    transparent: true,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    title: 'Aura · Tareas de hoy',
+    icon: iconPath(),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  tasksHudWindow.setAlwaysOnTop(true, 'floating');
+  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  hardenWebContents(tasksHudWindow.webContents, devUrl);
+  if (devUrl) {
+    const url = new URL(devUrl);
+    url.searchParams.set('tasksHud', '1');
+    void tasksHudWindow.loadURL(url.toString());
+  } else {
+    void tasksHudWindow.loadFile(join(__dirname, '../renderer/index.html'), {
+      query: { tasksHud: '1' },
+    });
+  }
+  tasksHudWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  tasksHudWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (isMainFrame && errorCode !== -3) {
+      console.error(`No se pudo cargar la ventana de tareas (${errorCode}): ${errorDescription} · ${validatedURL}`);
+    }
+  });
+  let rendererRecoveryAttempted = false;
+  tasksHudWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error('El proceso visual de la ventana de tareas terminó:', details);
+    tasksHudReady = false;
+    if (rendererRecoveryAttempted || quitting || tasksHudWindow?.isDestroyed()) return;
+    rendererRecoveryAttempted = true;
+    setTimeout(() => {
+      if (!tasksHudWindow || tasksHudWindow.isDestroyed() || quitting) return;
+      tasksHudPendingShow = tasksHudPayload !== null;
+      void tasksHudWindow.webContents.reload();
+    }, 500);
+  });
+  tasksHudWindow.on('ready-to-show', () => {
+    tasksHudReady = true;
+    if (tasksHudPendingShow && tasksHudPayload) revealTasksHud();
+  });
+  tasksHudWindow.on('close', (event) => {
+    if (!quitting) {
+      event.preventDefault();
+      hideTasksHud();
+    }
+  });
+  tasksHudWindow.on('closed', () => {
+    tasksHudWindow = null;
+    tasksHudReady = false;
+    tasksHudPendingShow = false;
+  });
+}
+
+function revealTasksHud(): void {
+  const window = tasksHudWindow;
+  if (!window || window.isDestroyed()) return;
+  tasksHudPendingShow = false;
+  positionTasksHud();
+  window.setAlwaysOnTop(true, 'floating');
+  // showInactive: no le roba el teclado a lo que el usuario esté escribiendo.
+  if (!window.isVisible()) window.showInactive();
+  window.moveTop();
+}
+
+function showTasksHud(payload: TasksHudPayload): void {
+  tasksHudPayload = payload;
+  if (!tasksHudWindow || tasksHudWindow.isDestroyed()) createTasksHudWindow();
+  const window = tasksHudWindow;
+  if (!window || window.isDestroyed()) return;
+  if (tasksHudReady) {
+    window.webContents.send('aura:tasks-hud', payload);
+    revealTasksHud();
+  } else {
+    tasksHudPendingShow = true;
+  }
+}
+
+function hideTasksHud(): void {
+  tasksHudPendingShow = false;
+  tasksHudWindow?.hide();
+}
+
+function updateTasksHudSpeaking(state: string): void {
+  const speaking = state === 'speaking';
+  if (speaking === tasksHudSpeaking) return;
+  tasksHudSpeaking = speaking;
+  const window = tasksHudWindow;
+  if (window && !window.isDestroyed() && tasksHudReady) {
+    window.webContents.send('aura:tasks-hud-speaking', speaking);
+  }
+}
+
 function positionMediaWidget(placement: DesktopPreferences['mediaWidgetPlacement']): void {
   const window = mediaWidgetWindow;
   if (!window || window.isDestroyed()) return;
@@ -5244,6 +5438,22 @@ if (!hasInstanceLock) {
           throw new Error('Solo el widget multimedia puede consultar su color.');
         }
         return settings.accentColor;
+      });
+      ipcMain.handle('aura:tasks-hud-get', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== tasksHudWindow) {
+          throw new Error('Solo la ventana de tareas puede consultar sus datos.');
+        }
+        return {
+          payload: accessLocked ? null : tasksHudPayload,
+          accentColor: settings.accentColor,
+          speaking: tasksHudSpeaking,
+        };
+      });
+      ipcMain.handle('aura:tasks-hud-close', (event) => {
+        if (BrowserWindow.fromWebContents(event.sender) !== tasksHudWindow) {
+          throw new Error('Solo la ventana de tareas puede cerrarse a sí misma.');
+        }
+        hideTasksHud();
       });
       ipcMain.handle('aura:submit-command', (event, command: unknown) => {
         if (typeof command !== 'string' || command.length > 2000) {

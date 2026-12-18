@@ -444,6 +444,59 @@ class RouterTests(unittest.TestCase):
                 self.assertEqual(command.slots["day"], day)
                 self.assertEqual(command.slots["service"], service)
 
+    def test_task_day_voice_modifiers_choose_silent_or_read(self):
+        # «no las leas» -> solo ventana; «léelas» -> ventana + voz; sin
+        # modificador no hay slot (Aura abre la ventana y las lee).
+        cases = {
+            "mira qué tenemos hoy en ticktick": "",
+            "mira que tenemos hoy en ticktick por favor": "",
+            "mira qué tenemos hoy en TickTick y no las leas": "silent",
+            "mira que tenemos hoy en ticktick, no las leas": "silent",
+            "mira que tenemos hoy en ticktick pero no me las leas": "silent",
+            "no las leas, mira que tenemos hoy en ticktick": "silent",
+            "mira que tenemos hoy en ticktick sin leerlas": "silent",
+            "mira que tenemos hoy en ticktick solo muéstramelas": "silent",
+            "mira que tenemos hoy en ticktick en silencio": "silent",
+            "mira que tenemos hoy en ticktick y léelas en voz alta": "read",
+            "mira que tenemos hoy en ticktick y leemelas": "read",
+        }
+        for text, mode in cases.items():
+            with self.subTest(text=text):
+                command = router.route(text)
+                self.assertIsNotNone(command, text)
+                self.assertEqual(command.intent, "list_tasks")
+                self.assertEqual(command.slots["day"], "today")
+                self.assertEqual(command.slots["service"], "ticktick")
+                self.assertEqual(command.slots.get("read", ""), mode)
+
+    def test_task_day_phrases_with_article_or_show_verbs(self):
+        # antes «mira las tareas de hoy en ticktick» caía en una BÚSQUEDA de
+        # contenido y «muéstrame las tareas de hoy» listaba todo sin día.
+        for text in ("mira las tareas de hoy en ticktick",
+                     "muéstrame las tareas de hoy en ticktick",
+                     "abre las tareas de hoy",
+                     "léeme las tareas de hoy"):
+            with self.subTest(text=text):
+                command = router.route(text)
+                self.assertIsNotNone(command, text)
+                self.assertEqual(command.intent, "list_tasks")
+                self.assertEqual(command.slots["day"], "today")
+        tomorrow = router.route("qué tengo mañana en ticktick y no las leas")
+        self.assertEqual(tomorrow.slots["day"], "tomorrow")
+        self.assertEqual(tomorrow.slots["read"], "silent")
+
+    def test_voice_modifiers_do_not_hijack_other_commands(self):
+        # el modificador solo cuenta si lo que queda ES una consulta de día
+        self.assertIsNone(router.route("no las leas"))
+        self.assertEqual(router.route("mis tareas").slots.get("read", ""), "")
+        self.assertEqual(router.route("lee el documento de hoy").intent,
+                         "read_file")
+        self.assertEqual(
+            router.route("crea una tarea para hoy comprar pan").intent,
+            "create_task")
+        self.assertEqual(router.route("busca gym en mi ticktick").intent,
+                         "content_lookup")
+
     def test_ticktick_task_actions_keep_their_service_and_target(self):
         cases = {
             "mis tareas de TickTick": (

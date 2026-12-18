@@ -48,6 +48,7 @@ from aura import config, db, dates_es, events as events_mod, hotkey, launcher, \
 from aura import commands as aura_commands
 from aura import diagnostics as diagnostics_mod
 from aura import day_planner as day_planner_mod
+from aura import tasks_hud as tasks_hud_mod
 from aura.voice_call import CallState, VoiceCallSession
 from aura.version import VERSION
 from aura.window import NullWindow
@@ -4859,7 +4860,8 @@ class AuraApp:
         elif intent == "list_tasks":
             self._reply_pending_list(
                 day=command.slots.get("day"),
-                service=command.slots.get("service", ""))
+                service=command.slots.get("service", ""),
+                read=command.slots.get("read", ""))
         elif intent == "complete_task":
             self._flow_complete(
                 command.arg, service=command.slots.get("service", ""))
@@ -5483,15 +5485,45 @@ class AuraApp:
             "system", "Cambio sincronizado con " + destinations + ". "
             + result)
 
+    def _show_tasks_hud(self, payload: dict) -> bool:
+        """Abre la ventana «Tareas de hoy» (HUD). False si no hay ventana.
+
+        Solo existe en el escritorio Electron; la ruta Qt heredada y las
+        pruebas no tienen `show_tasks_hud` y siguen con la respuesta en chat.
+        """
+        show = getattr(getattr(self, "window", None), "show_tasks_hud", None)
+        if not callable(show):
+            return False
+        try:
+            shown = bool(show(payload))
+        except Exception:
+            self.log.warning("no pude abrir la ventana de tareas",
+                             exc_info=True)
+            shown = False
+        self.db.audit(
+            "intent_decision",
+            f"intent=list_tasks decision={'tasks_hud' if shown else 'chat_only'}")
+        return shown
+
+    def _speak_task_brief(self, text: str) -> None:
+        """Lee en voz alta el resumen de la ventana (nunca si hay silencio)."""
+        tts = getattr(self, "tts", None)
+        if tts is None or not (text or "").strip():
+            return
+        tts.say(self._spoken(text, max_sentences=None))
+
     def _task_list_worker(self, day: str | None,
-                          service: str = "") -> None:
+                          service: str = "", read: str = "") -> None:
+        # «no las leas» -> ni la lista ni los avisos de error se dicen en voz
+        # alta; la ventana (o el chat) lo muestra igual.
+        quiet = read == "silent"
         if service == "ticktick":
             token = self.secrets.get_integration_secret("ticktick")
             if not token:
                 self._chat_message(
                     "system",
                     "TickTick no está conectado. Autorízalo desde Ajustes.",
-                    speak=True,
+                    speak=not quiet,
                 )
                 return
             try:
@@ -5515,7 +5547,7 @@ class AuraApp:
                     "No pude consultar TickTick ahora mismo"
                     + (f" ({detail})" if detail else "")
                     + ". Reintenta en unos segundos.",
-                    speak=True,
+                    speak=not quiet,
                 )
                 return
 
@@ -5559,11 +5591,35 @@ class AuraApp:
                 "day_after_tomorrow": " para pasado mañana",
                 "today_tomorrow": " para hoy y mañana",
             }
+            # Ventana «Tareas de hoy»: se abre con la lista REAL ya leída.
+            # Sin modificador de voz Aura además la lee; con «no las leas» solo
+            # se muestra. Sin ventana (Qt heredado) queda el chat de siempre.
+            hud_payload = None
+            hud_shown = False
+            if day in tasks_hud_mod.HUD_DAYS:
+                try:
+                    hud_payload = tasks_hud_mod.build_payload(
+                        remote_tasks, day, zone, read=read)
+                    hud_shown = (hud_payload is not None
+                                 and self._show_tasks_hud(hud_payload))
+                except Exception:
+                    self.log.warning("no pude preparar la ventana de tareas",
+                                     exc_info=True)
+                    hud_payload, hud_shown = None, False
+            chat_speak: bool | None = None   # None = lo de siempre (habla)
+            brief = ""
+            if quiet:
+                chat_speak = False
+            elif hud_shown:
+                chat_speak = False           # habla el resumen, no la lista
+                brief = tasks_hud_mod.spoken_brief(hud_payload)
+
             if not live_pending:
                 label = labels.get(day, "")
                 self._chat_message(
                     "aura",
                     f"No tienes tareas pendientes{label} en TickTick.",
+                    speak=chat_speak,
                 )
             else:
                 lines = []
@@ -5590,7 +5646,9 @@ class AuraApp:
                     + "\n".join(lines)
                     + more
                 )
-                self._chat_message("aura", reply)
+                self._chat_message("aura", reply, speak=chat_speak)
+            if brief:
+                self._speak_task_brief(brief)
 
             if not self.settings.get("sync_paused"):
                 threading.Thread(
@@ -5631,12 +5689,16 @@ class AuraApp:
 
     def _reply_pending_list(self, day: str | None = None,
                            sync_remote: bool = True,
-                           service: str = "") -> None:
+                           service: str = "",
+                           read: str = "") -> None:
+        # `read`: "silent" = solo la ventana, sin voz; "read"/"" = ventana y
+        # lectura en voz alta. Solo lo usa la consulta en vivo de TickTick.
+        worker_args = (day, service, read) if read else (day, service)
         if (day or service) and sync_remote and service == "ticktick":
             self._chat_message("system", "Consultando TickTick ahora…")
             threading.Thread(
                 target=self._task_list_worker,
-                args=(day, service),
+                args=worker_args,
                 name="aura-ticktick-live-read",
                 daemon=True,
             ).start()
@@ -5675,7 +5737,7 @@ class AuraApp:
                     "Consultando TickTick ahora…" if service == "ticktick"
                     else "Consultando tus tareas conectadas ahora…")
                 threading.Thread(
-                    target=self._task_list_worker, args=(day, service),
+                    target=self._task_list_worker, args=worker_args,
                     name="aura-task-list-sync", daemon=True).start()
                 return
         pend = self.tasks.list_pending()

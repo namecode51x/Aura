@@ -22,6 +22,7 @@ html.quickbar-html, body.quickbar-body, body.quickbar-body #root { min-width: 0;
 html.quickbar-html { height: 100%; }
 html.media-widget-html, body.media-widget-body, body.media-widget-body #root { width: 100%; min-width: 0; min-height: 0; height: 100%; background: transparent; }
 html.speaking-overlay-html, body.speaking-overlay-body, body.speaking-overlay-body #root { width: 100%; min-width: 0; min-height: 0; height: 100%; background: transparent; }
+html.tasks-hud-html, body.tasks-hud-body, body.tasks-hud-body #root { width: 100%; min-width: 0; min-height: 0; height: 100%; background: transparent; }
 button, input { font: inherit; }
 button { color: inherit; }
 .renderer-failure { display: grid; width: 100%; height: 100%; align-content: center; justify-items: start; gap: 12px; padding: clamp(24px, 6vw, 72px); background: radial-gradient(ellipse at 70% 40%, rgba(12, 72, 101, .19), transparent 49%), #07111b; }

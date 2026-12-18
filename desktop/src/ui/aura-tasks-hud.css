@@ -1,0 +1,344 @@
+/* Ventana «Tareas de hoy» (HUD). Prefijo th-.
+   Vidrio oscuro con borde fino del acento de Aura (--cyan), esquinas cortadas
+   en lugar de tarjetas redondeadas, y un día dibujado como línea de tiempo:
+   el anillo mide cuánto del día ha pasado y «ahora» se mueve sobre la lista. */
+
+.th-root {
+  --th-accent: var(--cyan, #54d9ff);
+  --th-line: color-mix(in srgb, var(--th-accent) 40%, transparent);
+  --th-faint: color-mix(in srgb, var(--th-accent) 14%, transparent);
+  --th-soft: color-mix(in srgb, var(--th-accent) 7%, transparent);
+  --th-glow: color-mix(in srgb, var(--th-accent) 34%, transparent);
+  --th-text: #eaf4fb;
+  --th-muted: #8ea7bc;
+  --th-dim: #5f7589;
+  --th-danger: #f07b83;
+  --th-amber: #f2bd72;
+  --th-font: 'Bahnschrift', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --th-cut: 18px;
+
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 14px;                 /* aire para el brillo exterior */
+  font-family: var(--th-font);
+  color: var(--th-text);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.th-root *, .th-root *::before, .th-root *::after { box-sizing: border-box; }
+
+/* Marco: capa exterior = borde (degradado del acento) con esquinas cortadas;
+   capa interior = vidrio, inset 1px con el mismo corte. */
+.th-frame {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(155deg,
+    color-mix(in srgb, var(--th-accent) 85%, #fff) 0%,
+    var(--th-line) 22%,
+    var(--th-faint) 60%,
+    color-mix(in srgb, var(--th-accent) 55%, transparent) 100%);
+  clip-path: polygon(
+    var(--th-cut) 0, 100% 0, 100% calc(100% - var(--th-cut)),
+    calc(100% - var(--th-cut)) 100%, 0 100%, 0 var(--th-cut));
+  filter: drop-shadow(0 0 16px var(--th-glow));
+  animation: th-boot 520ms cubic-bezier(.2, .9, .2, 1) both;
+}
+
+.th-glass {
+  position: absolute;
+  inset: 1px;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  background:
+    radial-gradient(120% 60% at 12% 0%, color-mix(in srgb, var(--th-accent) 20%, transparent), transparent 62%),
+    repeating-linear-gradient(0deg, transparent 0 23px, color-mix(in srgb, var(--th-accent) 5%, transparent) 23px 24px),
+    linear-gradient(170deg, rgba(14, 28, 44, .93), rgba(5, 11, 19, .96));
+  clip-path: polygon(
+    calc(var(--th-cut) - 1px) 0, 100% 0, 100% calc(100% - var(--th-cut) + 1px),
+    calc(100% - var(--th-cut) + 1px) 100%, 0 100%, 0 calc(var(--th-cut) - 1px));
+}
+
+/* Barrido de luz lento: una banda que recorre el cristal. */
+.th-glass::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; top: -90px;
+  height: 90px;
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--th-accent) 9%, transparent), transparent);
+  pointer-events: none;
+  animation: th-sweep 8s linear infinite;
+}
+
+/* ── Cabecera ─────────────────────────────────────────────────────────── */
+.th-head {
+  position: relative;
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  padding: 18px 16px 12px 20px;
+  -webkit-app-region: drag;      /* la ventana se arrastra desde aquí */
+}
+
+.th-ring { position: relative; width: 112px; height: 112px; }
+.th-ring svg { width: 100%; height: 100%; overflow: visible; }
+.th-ring-ticks {
+  fill: none;
+  stroke: var(--th-line);
+  stroke-width: 3.5;
+  stroke-dasharray: 1 5.84;
+  transform-origin: 60px 60px;
+  animation: th-spin 90s linear infinite;
+}
+.th-ring-track { fill: none; stroke: var(--th-faint); stroke-width: 4; }
+.th-ring-arc { fill: none; stroke: var(--th-accent); stroke-width: 4; transition: stroke-dasharray 900ms ease; }
+.th-ring-inner {
+  fill: none;
+  stroke: var(--th-line);
+  stroke-width: 1;
+  stroke-dasharray: 38 182;
+  transform-origin: 60px 60px;
+  animation: th-spin 9s linear infinite reverse;
+}
+.th-ring-dot { fill: #fff; animation: th-dot 2.4s ease-in-out infinite; }
+.th-ring-core {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+}
+.th-ring-core b { font-size: 34px; font-weight: 300; line-height: 1; font-variant-numeric: tabular-nums; }
+.th-ring-core span { margin-top: 3px; font-size: 10.5px; color: var(--th-muted); letter-spacing: .02em; }
+
+.th-clock {
+  font-size: 46px;
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: .01em;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 22px var(--th-glow);
+}
+.th-clock small {
+  margin-left: 4px;
+  font-size: 18px;
+  color: var(--th-accent);
+  font-weight: 400;
+  vertical-align: baseline;
+}
+.th-date { margin-top: 5px; font-size: 13.5px; color: var(--th-muted); }
+.th-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.th-chip {
+  padding: 3px 9px 3px 8px;
+  font-size: 11.5px;
+  color: var(--th-muted);
+  border: 1px solid var(--th-faint);
+  background: var(--th-soft);
+  clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+}
+.th-chip.is-next { color: var(--th-text); border-color: var(--th-line); }
+.th-chip.is-danger { color: var(--th-danger); border-color: color-mix(in srgb, var(--th-danger) 45%, transparent); background: color-mix(in srgb, var(--th-danger) 10%, transparent); }
+
+.th-close {
+  align-self: start;
+  display: grid;
+  place-items: center;
+  width: 28px; height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--th-muted);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: color 140ms, border-color 140ms, background 140ms;
+}
+.th-close svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.th-close:hover { color: var(--th-text); border-color: var(--th-line); background: var(--th-soft); }
+.th-close:focus-visible { outline: 2px solid var(--th-accent); outline-offset: 2px; }
+
+/* ── Franja de voz ────────────────────────────────────────────────────── */
+.th-voice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 20px;
+  padding: 7px 0;
+  font-size: 12px;
+  color: var(--th-muted);
+  border-top: 1px solid var(--th-faint);
+  border-bottom: 1px solid var(--th-faint);
+}
+.th-voice svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
+.th-voice.is-speaking { color: var(--th-text); }
+.th-eq { display: inline-flex; align-items: center; gap: 2px; height: 14px; }
+.th-eq i { width: 2px; height: 3px; background: var(--th-dim); transform-origin: center; }
+.th-voice.is-speaking .th-eq i { background: var(--th-accent); animation: th-eq 900ms ease-in-out infinite; }
+.th-eq i:nth-child(2) { animation-delay: -.7s; }
+.th-eq i:nth-child(3) { animation-delay: -.35s; }
+.th-eq i:nth-child(4) { animation-delay: -.55s; }
+.th-eq i:nth-child(5) { animation-delay: -.15s; }
+
+/* ── Línea de tiempo ──────────────────────────────────────────────────── */
+.th-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 6px 20px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--th-line) transparent;
+}
+.th-body::-webkit-scrollbar { width: 6px; }
+.th-body::-webkit-scrollbar-thumb { background: var(--th-line); }
+
+.th-list { position: relative; margin: 0; padding: 0; list-style: none; }
+.th-list::before {                 /* la columna vertebral del día */
+  content: '';
+  position: absolute;
+  top: 0; bottom: 0;
+  left: 66px;
+  width: 1px;
+  background: linear-gradient(180deg, transparent, var(--th-line) 8%, var(--th-line) 92%, transparent);
+}
+
+.th-list > li { animation: th-scan-in 420ms ease both; animation-delay: calc(var(--i, 0) * 38ms); }
+
+.th-task, .th-now {
+  display: grid;
+  grid-template-columns: 56px 21px minmax(0, 1fr);
+  align-items: start;
+  margin-bottom: 8px;
+}
+
+.th-when {
+  padding-top: 11px;
+  font-size: 13px;
+  line-height: 1.1;
+  text-align: right;
+  color: var(--th-muted);
+  font-variant-numeric: tabular-nums;
+}
+.th-task.is-allday .th-when { font-size: 10.5px; line-height: 1.15; padding-top: 10px; color: var(--th-dim); }
+
+.th-node {
+  position: relative;
+  justify-self: center;
+  width: 9px; height: 9px;
+  margin-top: 12px;
+  background: #07111b;
+  border: 1.5px solid var(--th-accent);
+  transform: rotate(45deg);
+}
+
+.th-card {
+  min-width: 0;
+  padding: 8px 11px 9px;
+  background: var(--th-soft);
+  border: 1px solid var(--th-faint);
+  border-left: 2px solid var(--th-line);
+  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 0 100%);
+}
+.th-card-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.th-card b { min-width: 0; font-size: 14.5px; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
+.th-rel { flex: none; font-size: 11px; color: var(--th-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.th-card p {
+  display: -webkit-box;
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--th-muted);
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+/* Estados */
+.th-task.is-past { opacity: .5; }
+.th-task.is-past .th-node { background: var(--th-dim); border-color: var(--th-dim); }
+.th-task.is-past .th-card b { font-weight: 400; }
+.th-task.is-allday .th-node { border-style: dashed; }
+
+.th-task.is-overdue .th-node { border-color: var(--th-danger); }
+.th-task.is-overdue .th-card { border-left-color: var(--th-danger); background: color-mix(in srgb, var(--th-danger) 7%, transparent); }
+.th-task.is-overdue .th-rel { color: var(--th-danger); }
+.th-task.is-overdue .th-when { color: var(--th-danger); }
+
+.th-task.is-next .th-node { background: var(--th-accent); box-shadow: 0 0 12px var(--th-accent); }
+.th-task.is-next .th-when { color: var(--th-text); }
+.th-task.is-next .th-card {
+  background: color-mix(in srgb, var(--th-accent) 13%, transparent);
+  border-color: var(--th-line);
+  border-left: 2px solid var(--th-accent);
+  animation: th-next 2.6s ease-in-out infinite;
+}
+.th-task.is-next .th-rel { color: var(--th-accent); }
+
+/* Línea «ahora» */
+.th-now { align-items: center; margin: 2px 0 10px; }
+.th-now .th-when { padding-top: 0; color: var(--th-accent); font-size: 12px; }
+.th-now .th-node { margin-top: 0; background: var(--th-accent); box-shadow: 0 0 14px var(--th-accent); animation: th-dot 2s ease-in-out infinite; }
+.th-now-line { position: relative; height: 1px; background: linear-gradient(90deg, var(--th-accent), transparent 92%); box-shadow: 0 0 10px var(--th-glow); }
+.th-now-line b { position: absolute; right: 0; top: -9px; font-size: 11px; font-weight: 400; color: var(--th-accent); font-variant-numeric: tabular-nums; }
+
+/* Encabezados de grupo */
+.th-group {
+  display: grid;
+  grid-template-columns: 56px 21px minmax(0, 1fr);
+  align-items: center;
+  margin: 4px 0 8px;
+  font-size: 12.5px;
+  color: var(--th-muted);
+}
+.th-group span { grid-column: 1 / 3; text-align: right; padding-right: 10px; padding-left: 0; color: var(--th-text); font-weight: 500; }
+.th-group em { grid-column: 3; justify-self: start; padding-left: 2px; font-style: normal; font-size: 11px; color: var(--th-dim); font-variant-numeric: tabular-nums; }
+.th-group.is-danger span { color: var(--th-danger); }
+
+.th-more { padding: 4px 0 8px 77px; font-size: 12px; color: var(--th-dim); }
+
+/* Vacío: dice qué hacer, no se disculpa */
+.th-empty { display: grid; justify-items: center; gap: 8px; padding: 46px 18px 20px; text-align: center; }
+.th-empty svg { width: 54px; height: 54px; fill: none; stroke: var(--th-accent); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 8px var(--th-glow)); }
+.th-empty b { font-size: 16px; font-weight: 500; }
+.th-empty span { max-width: 290px; font-size: 12.5px; line-height: 1.5; color: var(--th-muted); }
+
+/* ── Pie ──────────────────────────────────────────────────────────────── */
+.th-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 20px;
+  padding: 9px 0 14px;
+  font-size: 11.5px;
+  color: var(--th-dim);
+  border-top: 1px solid var(--th-faint);
+}
+.th-live { display: inline-block; width: 6px; height: 6px; margin-right: 8px; background: var(--th-accent); border-radius: 50%; box-shadow: 0 0 8px var(--th-accent); animation: th-dot 2.4s ease-in-out infinite; }
+.th-hint { color: var(--th-dim); }
+
+/* ── Movimiento ───────────────────────────────────────────────────────── */
+@keyframes th-boot {
+  0%   { opacity: 0; transform: scale(.96); filter: drop-shadow(0 0 0 transparent) brightness(2.2); }
+  60%  { opacity: 1; }
+  100% { transform: none; filter: drop-shadow(0 0 16px var(--th-glow)) brightness(1); }
+}
+@keyframes th-sweep { to { transform: translateY(820px); } }
+@keyframes th-spin { to { transform: rotate(360deg); } }
+@keyframes th-dot { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@keyframes th-eq { 0%, 100% { height: 3px; } 50% { height: 14px; } }
+@keyframes th-scan-in {
+  0%   { opacity: 0; transform: translateX(-8px); }
+  45%  { opacity: .35; }
+  60%  { opacity: .15; }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes th-next {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  50%      { box-shadow: 0 0 18px -2px var(--th-glow); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .th-root *, .th-root *::before, .th-root *::after { animation: none !important; transition: none !important; }
+}

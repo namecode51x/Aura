@@ -144,7 +144,7 @@ _TASKS_DAY = re.compile(
     r"^(?:"
     r"(?:que\s+)?(?:tareas?|pendientes?)\s+(?:tenemos|tengo|hay|tocan)\s+"
     r"(?:para\s+|de\s+)?"
-    r"|(?:mis?\s+)?(?:tareas?|pendientes?)"
+    r"|(?:(?:mis?|las)\s+)?(?:tareas?|pendientes?)"
     r"(?:\s+(?:de|para))?\s+"
     r")(?P<day>hoy|manana|pasado\s+manana)"
     r"(?:\s+(?:o|y)\s+manana)?"
@@ -152,7 +152,44 @@ _TASKS_DAY = re.compile(
 _TASK_QUERY_PREFIX = re.compile(
     r"^(?:(?:oye|mira|a\s+ver|aver|por\s+favor|porfa|"
     r"dime|revisa(?:me)?|(?:le\s+)?pregunto|"
-    r"(?:le\s+)?pregunta(?:me)?)\s+)+")
+    r"(?:le\s+)?pregunta(?:me)?|"
+    r"muestra(?:me)?|ensena(?:me)?|abre(?:me)?|lee(?:me)?|"
+    r"quiero\s+ver|dejame\s+ver|necesito\s+ver)\s+)+")
+
+# VOZ al pedir las tareas de un dia ("mira que tenemos hoy en ticktick ..."):
+#   - "no las leas", "sin leerlas", "solo muestramelas", "en silencio"
+#     -> solo la ventana, Aura no habla ("silent").
+#   - "leemelas", "y leelas", "en voz alta" -> ventana + lectura ("read").
+# Sin modificador Aura abre la ventana y las lee (el comportamiento de
+# siempre ya hablaba la lista). El texto sin el modificador solo se usa para
+# reconocer la consulta; el original sigue su camino si no era de tareas.
+_TASK_JOINER = r"(?:(?:,|\.|;|\by\b|\bpero\b|\btambien\b|\bademas\b)\s*)*"
+_TASK_SILENT = re.compile(
+    _TASK_JOINER +
+    r"\b(?:"
+    r"no\s+(?:me\s+)?(?:las|los|lo)\s+(?:leas|digas|dictes)"
+    r"|que\s+no\s+(?:me\s+)?(?:las|los|lo)\s+(?:leas|digas|dictes)"
+    r"|no\s+(?:me\s+)?(?:hables|leas|digas)"
+    r"|sin\s+(?:leer(?:me)?(?:las|los|lo)?|decir(?:me)?(?:las|los|lo)?"
+    r"|hablar|voz|sonido)"
+    r"|(?:solo|solamente|unicamente|nada\s+mas)\s+(?:quiero\s+|necesito\s+)?"
+    r"(?:muestra(?:me)?(?:las|los|lo)?|mostrar(?:me)?(?:las|los|lo)?"
+    r"|ver(?:las|los|lo)?|la\s+ventana)"
+    r"|en\s+silencio"
+    r")\b(?:\s+en\s+voz\s+alta)?"
+    r"(?:\s*(?:por\s+favor|porfa|gracias))?")
+_TASK_READ = re.compile(
+    _TASK_JOINER +
+    r"\b(?:"
+    r"(?:quiero\s+que\s+)?(?:me\s+)?(?:las|los|lo)\s+(?:leas|digas|dictes)"
+    r"|lee(?:me)?(?:las|los|lo)"
+    r"|dime(?:las|los|lo)|di(?:las|los|lo)"
+    r"|en\s+voz\s+alta"
+    r")\b(?:\s*(?:por\s+favor|porfa|gracias))?")
+_TASK_TRAILING_POLITE = re.compile(
+    r"\s+(?:por\s+favor|porfa|gracias)(?=[?.!]*$)")
+_TASK_DANGLING_CONJ_END = re.compile(r"\s+(?:y|e|pero)(?=[?.!]*$)")
+_TASK_DANGLING_CONJ_START = re.compile(r"^(?:y|e|pero)\s+")
 _HYDRATION_ENABLE = re.compile(
     r"^(?:activa(?:r)?|enciende|inicia)\s+(?:los\s+)?"
     r"(?:recordatorios?\s+(?:de\s+)?(?:agua|hidratacion)|hidratacion)"
@@ -1057,6 +1094,28 @@ def _is_list_intent(view: str) -> bool:
     return list_view in _LIST_SOLO
 
 
+def _task_voice_mode(view: str) -> tuple[str, str]:
+    """(consulta sin modificadores de voz, "silent" | "read" | "").
+
+    "silent" gana sobre "read": «no las leas» contiene «las leas».
+    """
+    cleaned = view
+    mode = ""
+    if _TASK_SILENT.search(cleaned):
+        cleaned = _TASK_SILENT.sub(" ", cleaned)
+        mode = "silent"
+    if _TASK_READ.search(cleaned):
+        cleaned = _TASK_READ.sub(" ", cleaned)
+        mode = mode or "read"
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s+([,.;?!])", r"\1", cleaned)
+    cleaned = _TASK_TRAILING_POLITE.sub("", cleaned)
+    cleaned = cleaned.strip(" ,;")
+    cleaned = _TASK_DANGLING_CONJ_END.sub("", cleaned)
+    cleaned = _TASK_DANGLING_CONJ_START.sub("", cleaned)
+    return cleaned.strip(" ,;"), mode
+
+
 def _task_list_day(view: str) -> str | None:
     """Fecha solicitada al listar tareas, o None si no es una consulta de día."""
     query = _TASK_QUERY_PREFIX.sub("", view).strip()
@@ -1519,12 +1578,13 @@ def route(text: str) -> Optional[Command]:
     if _INDEX_STATUS.match(view):
         return Command("index_status")
 
-    task_day = _task_list_day(view)
+    task_view, task_voice = _task_voice_mode(view)
+    task_day = _task_list_day(task_view)
     if task_day:
-        return Command("list_tasks", slots={
-            "day": task_day,
-            "service": "ticktick",
-        })
+        task_slots = {"day": task_day, "service": "ticktick"}
+        if task_voice:
+            task_slots["read"] = task_voice
+        return Command("list_tasks", slots=task_slots)
 
     # busca X en (mi) notion/ticktick / que dice mi notion de X: primero
     # que las demas busquedas, y solo si no es orden de ESCRITURA.

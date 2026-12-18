@@ -44,3 +44,7 @@ class NullWindow:
 
     def event(self, _name: str, _value: str) -> None:
         pass
+
+    def show_tasks_hud(self, _payload: dict) -> bool:
+        """Sin ventana de escritorio no hay HUD: el controlador usa el chat."""
+        return False

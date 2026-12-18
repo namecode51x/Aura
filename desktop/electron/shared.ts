@@ -111,6 +111,42 @@ export interface IntegrationTaskSnapshot {
   tickTickListsError?: string;
 }
 
+/** Una tarea REAL de TickTick tal como la dibuja la ventana «Tareas de hoy». */
+export interface TasksHudTask {
+  id: string;
+  title: string;
+  notes: string;
+  /** «HH:MM» en la zona de Aura, o null si es de todo el día. */
+  time: string | null;
+  allDay: boolean;
+  /** Días desde hoy (negativo = atrasada). */
+  dayOffset: number;
+  dueEpochMs: number;
+  overdue: boolean;
+}
+
+export type TasksHudRead = 'read' | 'silent';
+
+export interface TasksHudPayload {
+  day: 'today' | 'tomorrow' | 'day_after_tomorrow' | 'today_tomorrow';
+  label: string;
+  dateLabel: string;
+  generatedAt: number;
+  timezone: string;
+  zoneOffsetMinutes: number;
+  read: TasksHudRead;
+  overdueCount: number;
+  total: number;
+  truncated: number;
+  tasks: TasksHudTask[];
+}
+
+export interface TasksHudSnapshot {
+  payload: TasksHudPayload | null;
+  accentColor: string;
+  speaking: boolean;
+}
+
 export interface HydrationSnapshot {
   enabled: boolean;
   wakeTime: string;
@@ -359,6 +395,10 @@ export interface AuraDesktopApi {
   closeMediaWidget(): Promise<void>;
   getMediaWidgetAccentColor(): Promise<string>;
   onMediaWidgetAccent(callback: (color: string) => void): () => void;
+  getTasksHud(): Promise<TasksHudSnapshot>;
+  closeTasksHud(): Promise<void>;
+  onTasksHud(callback: (payload: TasksHudPayload) => void): () => void;
+  onTasksHudSpeaking(callback: (speaking: boolean) => void): () => void;
   sendConversation(text: string, voice?: boolean): Promise<void>;
   testVoice(): Promise<void>;
   getMicrophoneDevices(): Promise<MicrophoneDevice[]>;

@@ -115,6 +115,11 @@ class ElectronWindowBridge:
     def speaking(self, speaking: bool) -> None:
         emit({"type": "state", "state": "speaking" if speaking else "idle"})
 
+    def show_tasks_hud(self, payload: dict) -> bool:
+        """Pide a Electron abrir la ventana «Tareas de hoy» con estos datos."""
+        emit({"type": "tasks-hud", "payload": payload})
+        return True
+
     _SECTIONS = frozenset({
         "inicio", "chat", "lanzadera", "tareas", "automatizaciones",
         "pantalla", "mapa", "clima", "sistema", "configuracion",

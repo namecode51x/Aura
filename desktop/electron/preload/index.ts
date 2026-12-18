@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { Alarm, AlarmDraft, AuraDesktopApi, AuraSection, AutomationRoutineDraft, CommandSource, ConversationEvent, DesktopPreferences, DesktopState, HydrationSnapshot, IntegrationService, IntegrationStatuses, LaunchpadSnapshot, LocationEvent, LlmProvider, MediaControlAction, MediaState, PanelAnimation, PresenceState, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState, WindowAction } from '../shared';
+import type { Alarm, AlarmDraft, AuraDesktopApi, AuraSection, AutomationRoutineDraft, CommandSource, ConversationEvent, DesktopPreferences, DesktopState, HydrationSnapshot, IntegrationService, IntegrationStatuses, LaunchpadSnapshot, LocationEvent, LlmProvider, MediaControlAction, MediaState, PanelAnimation, PresenceState, StreamingCredentialStatus, StreamingPlatform, SystemMetrics, TasksHudPayload, UpdateState, VoiceCallState, VoiceIdentityStatus, WeatherState, WindowAction } from '../shared';
 
 let pendingNavigateSection: AuraSection | null = null;
 let navigateSectionHandler: ((section: AuraSection) => void) | null = null;
@@ -127,6 +127,18 @@ const api: AuraDesktopApi = {
     const listener = (_event: Electron.IpcRendererEvent, color: string) => callback(color);
     ipcRenderer.on('aura:media-widget-accent', listener);
     return () => ipcRenderer.removeListener('aura:media-widget-accent', listener);
+  },
+  getTasksHud: () => ipcRenderer.invoke('aura:tasks-hud-get'),
+  closeTasksHud: () => ipcRenderer.invoke('aura:tasks-hud-close'),
+  onTasksHud: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: TasksHudPayload) => callback(payload);
+    ipcRenderer.on('aura:tasks-hud', listener);
+    return () => ipcRenderer.removeListener('aura:tasks-hud', listener);
+  },
+  onTasksHudSpeaking: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, speaking: boolean) => callback(speaking);
+    ipcRenderer.on('aura:tasks-hud-speaking', listener);
+    return () => ipcRenderer.removeListener('aura:tasks-hud-speaking', listener);
   },
   sendConversation: (text, voice = false) => ipcRenderer.invoke('aura:send-conversation', text, voice),
   testVoice: () => ipcRenderer.invoke('aura:test-voice'),

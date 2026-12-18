@@ -90,6 +90,9 @@ principio de la frase. El **modo Jarvis** (persona formal de mayordomo,
 | `aprueba trabajo <número>` | inicia la confirmación normal, solo por escrito |
 | `cancela trabajo <número>` / `para todo` | cancela un trabajo o activa el freno global persistente |
 | `reanuda cola` | quita el freno mientras Aura sigue ausente |
+| `mira qué tenemos hoy en TickTick` | abre la ventana «Tareas de hoy» (HUD de vidrio, no el panel de control) con las tareas reales de TickTick y Aura las lee |
+| `… y no las leas` / `sin leerlas` / `solo muéstramelas` | abre la ventana sin voz; también vale con «mañana» o «hoy y mañana» |
+| `… y léelas` / `en voz alta` | ventana y lectura en voz alta (es lo que hace por defecto) |
 | `recuérdame <algo> a las <hora>` | crea un recordatorio persistente, independiente de proactividad |
 | `mis recordatorios` / `pospón 10 minutos` / `hecho` | lista, pospone o atiende un recordatorio |
 | `cancela el recordatorio <número>` | cancela el recordatorio numerado |
@@ -100,6 +103,29 @@ principio de la frase. El **modo Jarvis** (persona formal de mayordomo,
 Las acciones que conceden permisos o tocan el índice exigen una **frase escrita
 exacta** (`CONFIRMO INDEXAR <ruta>`, `CONFIRMO QUITAR <ruta>`,
 `CONFIRMO BORRAR EL INDICE`), válida un minuto. **Por voz se rechazan siempre.**
+
+### 3.0 Ventana «Tareas de hoy»
+
+Al pedir las tareas de un día con TickTick conectado, el controlador lee la
+lista REAL en vivo (`_task_list_worker`) y `aura/tasks_hud.py` arma el payload
+y el guion hablado. Electron abre una ventana propia, sin marco, siempre al
+frente y sin robar el foco (`showInactive`), con el estilo de vidrio del
+panel: anillo con el avance del día, línea «ahora» sobre la línea de tiempo,
+cuenta atrás a la próxima tarea, atrasadas aparte y tareas ya pasadas
+atenuadas. Se cierra con la X o con Esc, y se arrastra desde la cabecera.
+
+- Voz: sin modificador Aura lee un resumen corto (las horas van como «a las
+  09:00» para que el motor las diga bien) y el equalizador solo se mueve
+  mientras habla de verdad. Con «no las leas» no habla ni los avisos de error.
+- Sin ventana de escritorio (ruta Qt) o si Electron no la abre, queda la
+  respuesta en el chat de siempre.
+- Privacidad: si Aura está bloqueada la ventana no se abre y se oculta al
+  bloquear. El texto de las tareas viaja como dato y se pinta como texto.
+- Solo muestra campos que TickTick devolvió (título, notas, fecha y hora).
+- Verificado: pruebas de router, payload y controlador (+31), typecheck,
+  puerta de seguridad y build de Electron, y captura del renderer en
+  Chromium con IPC simulado. **No** se ha visto en Electron real sobre
+  Windows ni con una cuenta de TickTick conectada.
 
 ### 3.1 Estados de presencia — Fase 1
 

@@ -279,6 +279,200 @@ class AuraCommandTests(unittest.TestCase):
         self.assertIn("Hoy real", reply)
         self.assertNotIn("Mañana real", reply)
 
+    # -- ventana «Tareas de hoy» (HUD) y modo de voz -------------------------
+
+    def _live_ticktick_app(self, *, with_window=True, window_result=True):
+        """App con TickTick en vivo, ventana HUD y voz simuladas."""
+        zone = get_zone("America/Santiago")
+        today = datetime.now(zone).date()
+
+        def due_at(offset, hour):
+            return datetime.combine(
+                today + timedelta(days=offset), time(hour),
+                tzinfo=zone).astimezone(dt_timezone.utc).isoformat()
+
+        adapter = Mock()
+        adapter.list_tasks.return_value = [
+            SimpleNamespace(id="a", title="Repaso SQL", status="pending",
+                            due_utc=due_at(0, 9), has_time=True,
+                            description="capítulo 4"),
+            SimpleNamespace(id="b", title="Llamar a Pedro", status="pending",
+                            due_utc=due_at(0, 18), has_time=True,
+                            description=""),
+            SimpleNamespace(id="c", title="Mañana real", status="pending",
+                            due_utc=due_at(1, 9), has_time=True,
+                            description=""),
+        ]
+        self.app.settings.set("timezone", "America/Santiago")
+        self.app.secrets = SimpleNamespace(
+            get_integration_secret=lambda service: "tick-token")
+        self.app._sync_integrations = Mock()
+        self.app.tts = Mock()
+        self.app._spoken = lambda text, max_sentences=None: text
+        if with_window:
+            self.app.window = SimpleNamespace(
+                show_tasks_hud=Mock(return_value=window_result))
+        return adapter
+
+    def _run_worker(self, adapter, day="today", read=""):
+        with patch("aura.app.integrations_mod.TickTickAdapter",
+                   return_value=adapter):
+            self.app._task_list_worker(day, "ticktick", read)
+
+    def test_today_opens_the_hud_and_reads_a_brief_by_default(self):
+        adapter = self._live_ticktick_app()
+        self._run_worker(adapter)
+
+        show = self.app.window.show_tasks_hud
+        show.assert_called_once()
+        payload = show.call_args.args[0]
+        self.assertEqual(payload["day"], "today")
+        self.assertEqual(payload["read"], "read")
+        self.assertEqual([t["title"] for t in payload["tasks"]],
+                         ["Repaso SQL", "Llamar a Pedro"])
+        # el chat conserva la lista, pero la VOZ es el resumen (no los «1.»)
+        role, reply, kw = self.app._messages[-1]
+        self.assertEqual(role, "aura")
+        self.assertIn("Repaso SQL", reply)
+        self.assertIs(kw.get("speak"), False)
+        self.app.tts.say.assert_called_once()
+        said = self.app.tts.say.call_args.args[0]
+        self.assertTrue(said.startswith("Para hoy tienes 2 tareas"))
+        self.assertIn("a las 09:00", said)
+        self.assertNotIn("Mañana real", said)
+
+    def test_no_las_leas_opens_the_hud_without_speaking(self):
+        adapter = self._live_ticktick_app()
+        self._run_worker(adapter, read="silent")
+
+        self.app.window.show_tasks_hud.assert_called_once()
+        payload = self.app.window.show_tasks_hud.call_args.args[0]
+        self.assertEqual(payload["read"], "silent")
+        self.app.tts.say.assert_not_called()
+        self.assertIs(self.app._messages[-1][2].get("speak"), False)
+        self.assertIn("Repaso SQL", self.app._messages[-1][1])
+
+    def test_explicit_read_speaks_like_the_default(self):
+        adapter = self._live_ticktick_app()
+        self._run_worker(adapter, read="read")
+
+        self.assertEqual(
+            self.app.window.show_tasks_hud.call_args.args[0]["read"], "read")
+        self.app.tts.say.assert_called_once()
+
+    def test_empty_day_still_opens_the_hud_and_says_so(self):
+        adapter = self._live_ticktick_app()
+        adapter.list_tasks.return_value = []
+        self._run_worker(adapter)
+
+        self.app.window.show_tasks_hud.assert_called_once()
+        self.assertEqual(
+            self.app.window.show_tasks_hud.call_args.args[0]["tasks"], [])
+        self.assertIn("No tienes tareas pendientes para hoy",
+                      self.app._messages[-1][1])
+        said = self.app.tts.say.call_args.args[0]
+        self.assertIn("No tienes tareas pendientes para hoy", said)
+
+    def test_without_a_desktop_window_the_chat_behaves_as_before(self):
+        adapter = self._live_ticktick_app(with_window=False)
+        self._run_worker(adapter)
+
+        # sin HUD: la respuesta en chat habla ella sola (speak por defecto)
+        self.assertIsNone(self.app._messages[-1][2].get("speak"))
+        self.app.tts.say.assert_not_called()
+        self.assertIn("Repaso SQL", self.app._messages[-1][1])
+
+    def test_without_a_desktop_window_silent_still_means_silent(self):
+        adapter = self._live_ticktick_app(with_window=False)
+        self._run_worker(adapter, read="silent")
+
+        self.assertIs(self.app._messages[-1][2].get("speak"), False)
+        self.app.tts.say.assert_not_called()
+
+    def test_window_refusing_the_hud_falls_back_to_the_spoken_chat(self):
+        adapter = self._live_ticktick_app(window_result=False)
+        self._run_worker(adapter)
+
+        self.assertIsNone(self.app._messages[-1][2].get("speak"))
+        self.app.tts.say.assert_not_called()
+
+    def test_a_hud_failure_never_breaks_the_chat_reply(self):
+        adapter = self._live_ticktick_app()
+        self.app.window.show_tasks_hud.side_effect = RuntimeError("ipc roto")
+        self._run_worker(adapter)
+
+        self.assertIn("Repaso SQL", self.app._messages[-1][1])
+        self.assertIsNone(self.app._messages[-1][2].get("speak"))
+        self.app.tts.say.assert_not_called()
+
+    def test_hud_is_only_for_day_queries(self):
+        adapter = self._live_ticktick_app()
+        self._run_worker(adapter, day=None)
+
+        self.app.window.show_tasks_hud.assert_not_called()
+
+    def test_tomorrow_uses_the_same_window_with_its_own_label(self):
+        adapter = self._live_ticktick_app()
+        self._run_worker(adapter, day="tomorrow")
+
+        payload = self.app.window.show_tasks_hud.call_args.args[0]
+        self.assertEqual(payload["label"], "MAÑANA")
+        self.assertEqual([t["title"] for t in payload["tasks"]],
+                         ["Mañana real"])
+        self.assertTrue(
+            self.app.tts.say.call_args.args[0].startswith("Para mañana"))
+
+    def test_silent_mode_also_silences_ticktick_error_notices(self):
+        adapter = self._live_ticktick_app()
+        adapter.list_tasks.side_effect = IntegrationError("sin red")
+        self._run_worker(adapter, read="silent")
+        self.assertIs(self.app._messages[-1][2].get("speak"), False)
+        self.app.window.show_tasks_hud.assert_not_called()
+
+        self._run_worker(adapter)
+        self.assertIs(self.app._messages[-1][2].get("speak"), True)
+
+        self.app.secrets = SimpleNamespace(
+            get_integration_secret=lambda service: "")
+        self._run_worker(adapter, read="silent")
+        self.assertIs(self.app._messages[-1][2].get("speak"), False)
+        self._run_worker(adapter)
+        self.assertIs(self.app._messages[-1][2].get("speak"), True)
+
+    def test_voice_mode_travels_from_the_router_to_the_worker(self):
+        self.app._handle_assist_command = lambda command, voice: False
+        self.app._reply_pending_list = Mock()
+        for text, read in (
+                ("mira que tenemos hoy en ticktick y no las leas", "silent"),
+                ("mira que tenemos hoy en ticktick y leemelas", "read"),
+                ("mira que tenemos hoy en ticktick", "")):
+            with self.subTest(text=text):
+                self.app._reply_pending_list.reset_mock()
+                self.app._execute(router.route(text))
+                self.app._reply_pending_list.assert_called_once_with(
+                    day="today", service="ticktick", read=read)
+
+    def test_voice_mode_reaches_the_background_thread(self):
+        self.app.settings.set("sync_paused", False)
+        with patch("aura.app.threading.Thread") as thread:
+            self.app._reply_pending_list(
+                day="today", service="ticktick", read="silent")
+            self.assertEqual(thread.call_args.kwargs["args"],
+                             ("today", "ticktick", "silent"))
+            self.app._reply_pending_list(day="today", service="ticktick")
+            self.assertEqual(thread.call_args.kwargs["args"],
+                             ("today", "ticktick"))
+
+    def test_hud_list_matches_the_chat_list(self):
+        adapter = self._live_ticktick_app()
+        self._run_worker(adapter, day="today_tomorrow")
+
+        payload = self.app.window.show_tasks_hud.call_args.args[0]
+        chat = self.app._messages[-1][1]
+        for row in payload["tasks"]:
+            self.assertIn(row["title"], chat)
+        self.assertEqual(len(payload["tasks"]), 3)
+
     def test_ticktick_today_filters_source_and_local_due_date(self):
         zone = get_zone("America/Santiago")
         today = datetime.now(zone).date()
