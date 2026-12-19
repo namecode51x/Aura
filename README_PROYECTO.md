@@ -127,6 +127,25 @@ atenuadas. Se cierra con la X o con Esc, y se arrastra desde la cabecera.
   Chromium con IPC simulado. **No** se ha visto en Electron real sobre
   Windows ni con una cuenta de TickTick conectada.
 
+### 3.0.1 Continuidad de la conversación
+
+Las órdenes que resuelve el router (sin pasar por el modelo) entraban a la
+memoria corta solo como «[Accion ya ejecutada: …]»: el modelo no sabía qué
+había mostrado Aura, y una orden fallida figuraba igual como ejecutada. Ahora,
+`_capture_action_reply` anota en ese mismo turno lo que Aura mostró (hasta 4
+mensajes en 45 s; los avisos del sistema entran como «Aviso:» y los mensajes
+de progreso, «Consultando…», no). Un turno nuevo del usuario cierra la
+captura, y todo pasa por el texto ya redactado de secretos. Con eso «¿y la
+segunda?» o «muévela a mañana» tienen la lista a la vista.
+
+Seguimiento de día: tras consultar las tareas de un día, «¿y mañana?», «y para
+pasado mañana» o «y qué hay hoy» repiten la consulta con ese día durante 10
+minutos y heredan el modo de voz («no las leas» se mantiene salvo que pidas
+«léelas»). Exige la «y» inicial: «mañana» a secas no se interpreta.
+
+Pruebas: +13 (router y controlador), incluido el caso de punta a punta con
+TickTick simulado. No se probó con el modelo real ni con voz física.
+
 ### 3.1 Estados de presencia — Fase 1
 
 La máquina de presencia guarda el estado y las transiciones en SQLite y en la

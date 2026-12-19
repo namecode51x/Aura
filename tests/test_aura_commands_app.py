@@ -12,7 +12,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from aura import commands, day_planner, knowledge, router, skill_registry
+from aura import brain as brain_mod
+from aura import commands, conversation, day_planner, knowledge, router, \
+    skill_registry
 from aura.app import AuraApp
 from aura.db import Database
 from aura.dates_es import get_zone
@@ -1772,6 +1774,174 @@ class GreetingInputTests(unittest.TestCase):
         self.assertIn("no logré captar", self.app._messages[-1][1])
         self.assertEqual(
             self.app.presence_controller.user_activity.call_count, 0)
+
+
+class ConversationContinuityTests(unittest.TestCase):
+    """Tras una orden rápida, la memoria corta guarda lo que Aura MOSTRÓ."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.app = make_app(Path(self._tmp.name))
+        self.convo = conversation.ConversationMemory()
+        self.app.brain = SimpleNamespace(
+            llm=None, conversation=self.convo,
+            remember=self.convo.add_exchange,
+            remember_result=self.convo.update_last_assistant)
+        self.shown = []
+        self.app.window = SimpleNamespace(
+            post=lambda action: action(),
+            append=lambda role, text: self.shown.append((role, text)))
+        self.app.db = SimpleNamespace(
+            add_message=lambda role, text: None, audit=lambda *a: None)
+        self.app.tts = Mock()
+        # el chat REAL (make_app lo sustituye por un registrador)
+        self.app._chat_message = AuraApp._chat_message.__get__(self.app)
+        self.app._action_turn = None
+        self.app._last_task_query = None
+
+    def tearDown(self):
+        try:
+            self.app._knowledge_index_obj.close()
+        except Exception:
+            pass
+        self._tmp.cleanup()
+
+    def _start_action(self, text="qué tenemos hoy en ticktick"):
+        command = router.route(text)
+        described = brain_mod.describe_command(command)
+        self.convo.add_exchange(text, described)
+        self.app._open_action_turn(described)
+        return command
+
+    def test_the_real_reply_replaces_the_bare_action_label(self):
+        self._start_action()
+        self.app._chat_message("system", "Consultando TickTick ahora…")
+        self.app._chat_message(
+            "aura",
+            "Tareas reales de TickTick para hoy: 2 pendiente(s).\n"
+            "  1. Repaso SQL — 09:00\n  2. Llamar a Pedro — 18:00")
+
+        turns = self.convo.messages()
+        self.assertEqual([t["role"] for t in turns], ["user", "assistant"])
+        said = turns[-1]["content"]
+        self.assertIn("Accion ya ejecutada", said)
+        self.assertIn("Repaso SQL", said)
+        self.assertIn("Llamar a Pedro", said)
+        self.assertNotIn("Consultando", said)        # progreso: no es respuesta
+        # y el chat se pintó igual que siempre
+        self.assertEqual(self.shown[-1][0], "aura")
+
+    def test_a_failure_is_remembered_as_a_warning_not_a_success(self):
+        self._start_action()
+        self.app._chat_message(
+            "system", "No pude consultar TickTick ahora mismo (sin red). "
+            "Reintenta en unos segundos.", speak=True)
+
+        said = self.convo.messages()[-1]["content"]
+        self.assertRegex(said, r"(?i)Aviso: .*no pude consultar TickTick")
+
+    def test_replies_after_the_next_user_turn_do_not_stick_to_the_old_action(self):
+        self._start_action()
+        self.app._chat_message("aura", "Primera respuesta.")
+        self.app._close_action_turn()                 # llega un turno nuevo
+        self.app._chat_message("aura", "Recordatorio: beber agua.")
+
+        said = self.convo.messages()[-1]["content"].casefold()
+        self.assertIn("primera respuesta", said)
+        self.assertNotIn("beber agua", said)
+
+    def test_capture_expires_and_is_capped(self):
+        self._start_action()
+        for index in range(self.app.ACTION_TURN_MAX_PARTS + 3):
+            self.app._chat_message("aura", f"parte {index}")
+        said = self.convo.messages()[-1]["content"]
+        self.assertIn(f"parte {self.app.ACTION_TURN_MAX_PARTS - 1}", said)
+        self.assertNotIn(f"parte {self.app.ACTION_TURN_MAX_PARTS}", said)
+
+        self._start_action("qué tenemos hoy en ticktick")
+        self.app._action_turn["deadline"] = 0.0         # ya venció
+        self.app._chat_message("aura", "llegó tarde")
+        self.assertNotIn("llegó tarde", self.convo.messages()[-1]["content"])
+
+    def test_nothing_is_captured_without_an_open_action(self):
+        self.convo.add_exchange("hola", "Hola, señor.")
+        self.app._chat_message("aura", "Aviso proactivo cualquiera.")
+        self.assertEqual(self.convo.messages()[-1]["content"], "Hola, señor.")
+
+    def test_secrets_are_redacted_before_they_reach_the_memory(self):
+        self._start_action()
+        secret = "gsk_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4"
+        self.app._chat_message("aura", f"Tu clave es {secret} listo.")
+        said = self.convo.messages()[-1]["content"]
+        self.assertNotIn(secret, said)
+
+    def test_a_memory_failure_never_breaks_the_chat(self):
+        self._start_action()
+        self.app.brain.remember_result = Mock(side_effect=RuntimeError("boom"))
+        self.app._chat_message("aura", "Esto igual se muestra.")
+        self.assertEqual(self.shown[-1][0], "aura")
+        self.assertIn("esto igual se muestra", self.shown[-1][1].casefold())
+
+    def test_live_ticktick_list_is_what_the_model_remembers(self):
+        # El caso real: «mira qué tenemos hoy en ticktick» -> ventana + voz,
+        # y el siguiente «¿y la segunda?» ya tiene la lista a la vista.
+        zone = get_zone("America/Santiago")
+        today = datetime.now(zone).date()
+
+        def due_at(hour):
+            return datetime.combine(
+                today, time(hour), tzinfo=zone).astimezone(
+                    dt_timezone.utc).isoformat()
+
+        adapter = Mock()
+        adapter.list_tasks.return_value = [
+            SimpleNamespace(id="a", title="Repaso SQL", status="pending",
+                            due_utc=due_at(9), has_time=True, description=""),
+            SimpleNamespace(id="b", title="Llamar a Pedro", status="pending",
+                            due_utc=due_at(18), has_time=True, description=""),
+        ]
+        self.app.settings.set("timezone", "America/Santiago")
+        self.app.secrets = SimpleNamespace(
+            get_integration_secret=lambda service: "tick-token")
+        self.app._sync_integrations = Mock()
+        self.app.window.show_tasks_hud = Mock(return_value=True)
+
+        command = self._start_action("mira que tenemos hoy en ticktick")
+        with patch("aura.app.integrations_mod.TickTickAdapter",
+                   return_value=adapter):
+            self.app._task_list_worker("today", "ticktick", "")
+
+        said = self.convo.messages()[-1]["content"]
+        self.assertEqual(command.intent, "list_tasks")
+        self.assertIn("Repaso SQL", said)
+        self.assertIn("Llamar a Pedro", said)
+        self.app.window.show_tasks_hud.assert_called_once()
+
+    def test_followup_day_uses_the_last_day_query_and_its_voice_mode(self):
+        self.assertIsNone(self.app._followup_task_query("y mañana?"))
+        today = router.route("mira que tenemos hoy en ticktick y no las leas")
+        self.app._note_task_query(today)
+
+        followup = self.app._followup_task_query("y mañana?")
+        self.assertEqual(followup.intent, "list_tasks")
+        self.assertEqual(followup.slots["day"], "tomorrow")
+        self.assertEqual(followup.slots["read"], "silent")
+
+    def test_followup_day_is_forgotten_after_another_command_or_time(self):
+        self.app._note_task_query(router.route("qué tenemos hoy en ticktick"))
+        self.assertIsNotNone(self.app._followup_task_query("y mañana?"))
+
+        self.app._note_task_query(router.route("abre spotify"))
+        self.assertIsNone(self.app._followup_task_query("y mañana?"))
+
+        self.app._note_task_query(router.route("qué tenemos hoy en ticktick"))
+        self.app._last_task_query["expires"] = 0.0
+        self.assertIsNone(self.app._followup_task_query("y mañana?"))
+        self.assertIsNone(self.app._last_task_query)
+
+    def test_a_plain_task_list_without_day_keeps_no_followup_context(self):
+        self.app._note_task_query(router.route("mis tareas"))
+        self.assertIsNone(self.app._followup_task_query("y mañana?"))
 
 
 if __name__ == "__main__":

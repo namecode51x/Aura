@@ -278,6 +278,18 @@ _KEYS_NO = ("no", "cancelar", "mejor no", "dejalo", "ignora")
 
 
 class AuraApp:
+    # Continuidad de la charla: tras una orden que resuelve el router, lo que
+    # Aura MUESTRA como respuesta se anota en la memoria corta (ver
+    # `_capture_action_reply`), y la última consulta de tareas permite el
+    # seguimiento «¿y mañana?» (ver `_followup_task_query`). Valores de clase
+    # para que las apps armadas sin __init__ (pruebas) no fallen.
+    ACTION_TURN_WINDOW_S = 45.0
+    ACTION_TURN_MAX_PARTS = 4
+    TASK_FOLLOWUP_WINDOW_S = 600.0
+    _action_turn: dict | None = None
+    _action_turn_lock = threading.Lock()
+    _last_task_query: dict | None = None
+
     def __init__(self, window_factory=NullWindow) -> None:
         self._arg_parser = argparse.ArgumentParser(prog="AURA Desktop")
         self._arg_parser.add_argument("--show-window", action="store_true")
@@ -2159,6 +2171,7 @@ class AuraApp:
         profile_values = profile_store.get() if profile_store is not None else None
         if role == "aura" or (role == "system" and speak):
             text = persona.address_user(text, profile_values)
+        self._capture_action_reply(role, text)
 
         def deliver() -> None:
             if persist:
@@ -2853,6 +2866,9 @@ class AuraApp:
                     self.tray.notify(
                         "No pude guardar el estado de presencia en SQLite.")
         self._typing_until = 0.0
+        # Un turno nuevo cierra la captura de la respuesta de la orden anterior
+        # (si no, un aviso proactivo posterior se le pegaría).
+        self._close_action_turn()
         if cleaned:
             # A new command supersedes low-priority narration still running.
             # Guardia: tests viejos arman la app sin __init__.
@@ -3181,14 +3197,19 @@ class AuraApp:
         command = router.route_file_followup(
             cleaned, recent_name, recent_folder_name)
         if command is None:
+            command = self._followup_task_query(cleaned)
+        if command is None:
             command = router.route(cleaned)
         if command is not None:
             self._audit("intent_decision",
                         f"intent={command.intent} decision=fast_path")
             # El turno entra a la memoria corta aunque no haya LLM: el
             # siguiente "y ahora?" / "cierralo" necesita saber que esto pasó.
-            self.brain.remember(cleaned,
-                                brain_mod.describe_command(command))
+            # La respuesta real que Aura muestre se agrega a este mismo turno.
+            described = brain_mod.describe_command(command)
+            self.brain.remember(cleaned, described)
+            self._open_action_turn(described)
+            self._note_task_query(command)
             threading.Thread(target=self._execute, args=(command, voice),
                              name="aura-handler", daemon=True).start()
             return
@@ -3567,6 +3588,72 @@ class AuraApp:
             self.brain.recall_error = None
         if result.command is None and result.source == "llm":
             self._maybe_learn_facts()
+
+    # -- continuidad: lo que Aura mostró tras una orden rápida -----------------
+    def _open_action_turn(self, label: str) -> None:
+        """Abre la captura de la respuesta real de una orden del router."""
+        with self._action_turn_lock:
+            self._action_turn = {
+                "label": label, "parts": [],
+                "deadline": time.monotonic() + self.ACTION_TURN_WINDOW_S}
+
+    def _close_action_turn(self) -> None:
+        with self._action_turn_lock:
+            self._action_turn = None
+
+    def _capture_action_reply(self, role: str, text: str) -> None:
+        """Anota en la memoria corta lo que Aura mostró tras una orden rápida.
+
+        Antes el modelo solo veía «[Accion ya ejecutada: listar pendientes]»:
+        sin la lista real, «¿y la segunda?» o «muévela a mañana» no tenían de
+        qué colgarse, y si la orden fallaba igual figuraba como ejecutada.
+        Los avisos del sistema se anotan como avisos; los mensajes de
+        progreso («Consultando…») no. Nunca debe romper el chat.
+        """
+        try:
+            clean = (text or "").strip()
+            if role not in ("aura", "system") or not clean:
+                return
+            if role == "system" and clean.endswith(("…", "...")):
+                return
+            with self._action_turn_lock:
+                turn = self._action_turn
+                if turn is None:
+                    return
+                if (time.monotonic() > turn["deadline"]
+                        or len(turn["parts"]) >= self.ACTION_TURN_MAX_PARTS):
+                    self._action_turn = None
+                    return
+                turn["parts"].append(
+                    ("Aviso: " if role == "system" else "") + clean)
+                combined = (turn["label"] + "\nAura mostró:\n"
+                            + "\n".join(turn["parts"]))
+            self._remember_assistant_result(combined)
+        except Exception:
+            self.log.debug("no pude anotar la respuesta en la memoria corta",
+                           exc_info=True)
+
+    def _note_task_query(self, command) -> None:
+        """Recuerda la última consulta de tareas por día (para «¿y mañana?»)."""
+        if command.intent != "list_tasks":
+            self._last_task_query = None
+            return
+        day = command.slots.get("day")
+        if not day or command.slots.get("service") != "ticktick":
+            return
+        self._last_task_query = {
+            "day": day, "read": command.slots.get("read", ""),
+            "expires": time.monotonic() + self.TASK_FOLLOWUP_WINDOW_S}
+
+    def _followup_task_query(self, cleaned: str):
+        context = self._last_task_query
+        if not context:
+            return None
+        if time.monotonic() > context["expires"]:
+            self._last_task_query = None
+            return None
+        return router.route_task_followup(
+            cleaned, context["day"], context["read"])
 
     def _remember_turn(self, user_text: str, assistant_text: str) -> None:
         brain = getattr(self, "brain", None)

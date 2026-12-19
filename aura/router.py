@@ -1094,10 +1094,12 @@ def _is_list_intent(view: str) -> bool:
     return list_view in _LIST_SOLO
 
 
-def _task_voice_mode(view: str) -> tuple[str, str]:
+def _task_voice_mode(view: str, keep_leading_conj: bool = False
+                     ) -> tuple[str, str]:
     """(consulta sin modificadores de voz, "silent" | "read" | "").
 
     "silent" gana sobre "read": «no las leas» contiene «las leas».
+    `keep_leading_conj` conserva la «y» inicial (seguimientos: «y mañana»).
     """
     cleaned = view
     mode = ""
@@ -1112,8 +1114,47 @@ def _task_voice_mode(view: str) -> tuple[str, str]:
     cleaned = _TASK_TRAILING_POLITE.sub("", cleaned)
     cleaned = cleaned.strip(" ,;")
     cleaned = _TASK_DANGLING_CONJ_END.sub("", cleaned)
-    cleaned = _TASK_DANGLING_CONJ_START.sub("", cleaned)
+    if not keep_leading_conj:
+        cleaned = _TASK_DANGLING_CONJ_START.sub("", cleaned)
     return cleaned.strip(" ,;"), mode
+
+
+# SEGUIMIENTO de una consulta de tareas ya hecha: «y mañana?», «y para
+# mañana», «y qué hay pasado mañana». Exige la «y» inicial: «mañana» a secas
+# puede ser la respuesta a cualquier otra pregunta.
+_TASK_FOLLOWUP = re.compile(
+    r"^y\s+(?:(?:que\s+)?(?:hay|tengo|tenemos|toca|me\s+toca)\s+)?"
+    r"(?:(?:para|de|el)\s+)?(?P<day>hoy|manana|pasado\s+manana)"
+    r"(?:\s+(?:que\s+)?(?:hay|tengo|tenemos|toca|me\s+toca))?"
+    r"(?:\s+(?:tambien|igual))?"
+    r"(?:\s+(?:en|de)\s+(?:mi\s+)?ticktick)?[?.!]*$")
+_TASK_FOLLOWUP_DAYS = {
+    "hoy": "today", "manana": "tomorrow", "pasado manana": "day_after_tomorrow",
+}
+
+
+def route_task_followup(text: str, recent_day: str = "",
+                        recent_read: str = "") -> Optional[Command]:
+    """«¿y mañana?» justo después de listar las tareas de otro día.
+
+    Solo actúa si el controlador dice que hubo una consulta de día reciente
+    (`recent_day`); hereda el modo de voz de esa consulta si el usuario no
+    pide otro.
+    """
+    if not recent_day:
+        return None
+    raw = prompt_mod.strip_wake_prefix(text or "").strip()
+    raw = raw.lstrip("¡¿").strip()
+    view, voice = _task_voice_mode(ascii_light(raw), keep_leading_conj=True)
+    match = _TASK_FOLLOWUP.match(view)
+    if match is None:
+        return None
+    day = _TASK_FOLLOWUP_DAYS[re.sub(r"\s+", " ", match.group("day"))]
+    slots = {"day": day, "service": "ticktick"}
+    mode = voice or (recent_read if recent_read in ("read", "silent") else "")
+    if mode:
+        slots["read"] = mode
+    return Command("list_tasks", slots=slots)
 
 
 def _task_list_day(view: str) -> str | None:

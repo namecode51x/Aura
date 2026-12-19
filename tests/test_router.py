@@ -485,6 +485,42 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(tomorrow.slots["day"], "tomorrow")
         self.assertEqual(tomorrow.slots["read"], "silent")
 
+    def test_task_followup_needs_a_recent_day_query_and_the_leading_y(self):
+        cases = {
+            "y mañana?": "tomorrow",
+            "y para mañana": "tomorrow",
+            "y qué hay mañana": "tomorrow",
+            "y mañana qué tengo": "tomorrow",
+            "y pasado mañana": "day_after_tomorrow",
+            "y hoy?": "today",
+        }
+        for text, day in cases.items():
+            with self.subTest(text=text):
+                command = router.route_task_followup(text, "today")
+                self.assertIsNotNone(command, text)
+                self.assertEqual(command.intent, "list_tasks")
+                self.assertEqual(command.slots["day"], day)
+                self.assertEqual(command.slots["service"], "ticktick")
+        # sin consulta reciente no hay a qué seguir
+        self.assertIsNone(router.route_task_followup("y mañana?", ""))
+        # «mañana» a secas o dentro de otra frase NO es seguimiento
+        for text in ("mañana", "y mañana voy al gym", "y la segunda?",
+                     "y qué tal"):
+            with self.subTest(text=text):
+                self.assertIsNone(router.route_task_followup(text, "today"))
+
+    def test_task_followup_inherits_or_overrides_the_voice_mode(self):
+        silent = router.route_task_followup("y mañana?", "today", "silent")
+        self.assertEqual(silent.slots["read"], "silent")
+        spoken = router.route_task_followup(
+            "y pasado mañana, léelas", "today", "silent")
+        self.assertEqual(spoken.slots["read"], "read")
+        quiet = router.route_task_followup(
+            "y mañana y no las leas", "today", "read")
+        self.assertEqual(quiet.slots["read"], "silent")
+        plain = router.route_task_followup("y mañana?", "today", "")
+        self.assertNotIn("read", plain.slots)
+
     def test_voice_modifiers_do_not_hijack_other_commands(self):
         # el modificador solo cuenta si lo que queda ES una consulta de día
         self.assertIsNone(router.route("no las leas"))
